@@ -1,6 +1,6 @@
 ---
 status: draft
-stepsCompleted: []
+stepsCompleted: [1]
 inputDocuments:
   - docs/planning-artifacts/prds/prd-picoloco-2026-11-29/prd.md
   - docs/planning-artifacts/prds/prd-picoloco-2026-11-29/addendum.md
