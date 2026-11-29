@@ -141,3 +141,541 @@ A household member can use the deployed LAN console to see live playback, choose
 **FRs covered:** FR1–FR13.
 
 **Delivery guardrails:** Completion requires live commands confirmed by later playback state; visible failures rather than false success; credentials absent from browser responses and version control; local fallback assets; and evidence for the hardware budgets, 48-hour endurance and watchdog recovery. Map UX and cross-cutting NFRs into story acceptance criteria rather than treating them as deferred polish.
+
+### Story 1.1: Scaffold secret-free Pico and host builds
+
+As a contributor,
+I want a reproducible Pico firmware and host-test foundation,
+So that the device can be built and core behavior tested without real credentials.
+
+**Acceptance Criteria:**
+
+**Given** a clean checkout and the supported host toolchain  
+**When** I configure and build the `host` preset  
+**Then** `src/core` and `src/ports` compile as C++20 and the GoogleTest 1.18.0 host suite runs with fakes  
+**And** core code has no Mongoose or Pico SDK dependencies.
+
+**Given** the supported Pico SDK 2.3.1 toolchain  
+**When** I configure and build the `pico2_w` preset  
+**Then** it produces firmware for `PICO_BOARD=pico2_w` and `PICO_PLATFORM=rp2350-arm-s`  
+**And** Mongoose 7.24 is vendored under `third_party/mongoose/`.
+
+**Given** the firmware target  
+**When** it is compiled and linked  
+**Then** `src/adapters/mongoose_config.h` sets `MG_ARCH=MG_ARCH_PICOSDK`, `MG_ENABLE_TCPIP=1`, `MG_ENABLE_DRIVER_PICO_W=1`, `MG_ENABLE_LWIP=0`, `MG_TLS=MG_TLS_BUILTIN`, `MG_OTA=MG_OTA_NONE` and `MG_ENABLE_PACKED_FS=1`  
+**And** Mongoose is the only network, TLS, HTTP and JSON stack, linked only with the allowed Pico libraries (`pico_cyw43_driver`, `pico_cyw43_arch_none` and `pico_rand`), with no lwIP or mbedTLS libraries.
+
+**Given** no `config.local` exists  
+**When** the firmware is configured, built and booted  
+**Then** it builds with empty config and reports `unprovisioned`  
+**And** generated config headers remain in the ignored build directory and `config.local` is git-ignored.
+
+**Given** the firmware starts  
+**When** its event loop runs  
+**Then** application work is driven on core 0 by one non-blocking `mg_mgr_poll(&mgr, 10)` loop  
+**And** the v1 build does not use FreeRTOS, core 1 application code or blocking network calls in handlers.
+
+**Given** the project is scaffolded  
+**When** its source layout is inspected  
+**Then** the architecture's `src/core/`, `src/ports/`, `src/adapters/`, `src/app/`, `web/`, `tools/` and `tests/` directories exist  
+**And** the host build can test core and ports independently of Pico hardware.
+
+### Story 1.2: Generate private Spotify provisioning config
+
+As George,
+I want the PC authorization helper to create the Pico's private Spotify configuration,
+So that I can provision one Spotify account without a login screen or credentials exposed on the device's web console.
+
+**Acceptance Criteria:**
+
+**Given** George has a Spotify application client ID and an eligible Premium account  
+**When** he runs the one-off PC authorization helper  
+**Then** it uses Authorization Code with PKCE and a loopback callback bound to `127.0.0.1`  
+**And** it requests `user-read-playback-state` and `user-modify-playback-state` without requiring a client secret.
+
+**Given** Spotify authorization succeeds  
+**When** the helper writes the provisioning file  
+**Then** it emits the keys `WIFI_SSID`, `WIFI_PASSWORD`, `SPOTIFY_CLIENT_ID` and `SPOTIFY_REFRESH_TOKEN` in the expected `config.local` format  
+**And** it does not print or expose credential values in browser-visible output.
+
+**Given** a fresh or existing working tree  
+**When** provisioning config and generated headers are created  
+**Then** `config.local` and generated headers are excluded from version control, while `config.local.example` contains only placeholder values  
+**And** generated headers are written only under the ignored build directory.
+
+**Given** a user opens the Pico console after provisioning  
+**When** they use the console  
+**Then** there is no Spotify login or on-device setup screen  
+**And** the browser receives no Wi-Fi credentials, client ID or refresh token.
+
+### Story 1.3: Bring the Pico online over trusted Wi-Fi
+
+As George,
+I want the Pico to join my home network and establish trusted time and TLS,
+So that it can communicate with Spotify securely and remain discoverable on the LAN.
+
+**Acceptance Criteria:**
+
+**Given** valid Wi-Fi credentials are available through `ports::ConfigStore`  
+**When** the Pico boots  
+**Then** its Mongoose Pico W driver joins the configured network without blocking the event loop  
+**And** Wi-Fi loss and recovery are handled through driver events rather than a blocking retry loop.
+
+**Given** the Pico has booted  
+**When** network time is initialized and maintained  
+**Then** Mongoose SNTP synchronizes against `pool.ntp.org` on boot and every six hours  
+**And** no Spotify TLS connection is started before the first successful time sync, with the system remaining in `starting` until then.
+
+**Given** a Spotify TLS connection is opened  
+**When** the server certificate is validated  
+**Then** the connection uses the bundled roots for `api.spotify.com` and `accounts.spotify.com`, validates the hostname, and never skips verification  
+**And** at most one keep-alive TLS connection per host is retained and upstream requests have a 10-second deadline.
+
+**Given** the Pico is connected to the LAN  
+**When** a browser or owner looks for it  
+**Then** the Mongoose mDNS responder advertises `picoloco.local`  
+**And** the Pico's IP address is printed on USB stdio as a fallback.
+
+### Story 1.4: Preserve provisioned credentials safely across restarts
+
+As George,
+I want configuration and rotated refresh credentials to survive restarts and interrupted writes,
+So that the Pico recovers safely and a redeployment with new credentials takes effect.
+
+**Acceptance Criteria:**
+
+**Given** the Pico boots with two reserved flash sectors  
+**When** the config store reads its records  
+**Then** it selects the highest-sequence valid record after checking magic, layout version and CRC32  
+**And** the firmware image is prevented from overlapping the reserved sectors at `0x3FE000` and `0x3FF000`.
+
+**Given** the compiled `config_generation` is absent from storage or differs from the stored generation  
+**When** the Pico initializes its config store  
+**Then** compiled provisioning values supersede stored values and are written as a new valid record  
+**And** a redeployment with changed credentials is not overridden by stale saved credentials.
+
+**Given** the compiled and stored config generations match  
+**When** the Pico boots  
+**Then** the highest valid stored record supplies the persisted refresh token  
+**And** a torn or interrupted write leaves the previous valid record available after reboot.
+
+**Given** a refresh token needs to be persisted  
+**When** the store writes a new record  
+**Then** it writes the other sector with sequence `seq + 1` and a CRC32  
+**And** only the store adapter calls flash erase/program, inside `flash_safe_execute` from RAM-resident code.
+
+### Story 1.5: Renew Spotify access and handle expired authorization
+
+As George,
+I want Spotify access tokens renewed safely and revoked authorization reported clearly,
+So that playback remains available while authorization is valid and does not retry forever when reauthorization is needed.
+
+**Acceptance Criteria:**
+
+**Given** the Pico has valid Spotify refresh credentials  
+**When** an access token is within 300 seconds of expiry  
+**Then** `core::TokenManager` refreshes it using the Spotify refresh-token grant and client ID without a client secret  
+**And** the access token exists only in RAM and credentials are exposed only inside adapter request construction.
+
+**Given** an upstream Spotify request returns 401  
+**When** the scheduler handles the response  
+**Then** it runs one token refresh and retries the original request once  
+**And** no parallel or repeated refresh path is started for that request.
+
+**Given** Spotify returns a replacement refresh token  
+**When** token renewal succeeds  
+**Then** the new refresh token is persisted through `ports::ConfigStore`  
+**And** if Spotify omits a replacement token, the previously stored token is retained.
+
+**Given** Spotify rejects the refresh token with `invalid_grant`  
+**When** the token manager processes the response  
+**Then** it latches `auth_expired` and stops upstream calls until boot with a new config generation  
+**And** the console-facing state reports authorization expiry without exposing token values.
+
+**Given** diagnostics or logs are generated  
+**When** token-related events are recorded  
+**Then** credentials and upstream response bodies are never serialized, formatted or echoed.
+
+### Story 1.6: See live playback and progress
+
+As a household member,
+I want to see the current track, playback status, output and progress in PicoLoco,
+So that I know what is playing without opening Spotify.
+
+**Acceptance Criteria:**
+
+**Given** the Pico has completed time sync and Spotify authorization  
+**When** the poller requests the current playback state  
+**Then** it parses the response into the single cached `PlaybackModel` snapshot and exposes it through `GET /api/state` with `v:1`, snake_case keys and millisecond time fields  
+**And** browser state reads use the cache and never start an upstream Spotify request.
+
+**Given** Spotify reports a track as playing or paused  
+**When** the browser renders the snapshot  
+**Then** the Now Playing surface shows title, artist, artwork or local fallback, active output, status, elapsed time and duration  
+**And** progress advances locally only while playing and is clamped to the track duration.
+
+**Given** Spotify reports no current playback  
+**When** the poller updates the snapshot  
+**Then** status is `idle`, `track` is `null`, `progress_ms` is `0`, and stale track/device presentation is cleared  
+**And** `/api/state` still returns a v1 snapshot rather than treating idle as an HTTP error.
+
+**Given** one upstream playback poll is in flight  
+**When** the next poll deadline is reached  
+**Then** no overlapping poll starts, and the next scheduled poll is about 2.5 seconds after the previous poll settles  
+**And** the snapshot's `age_ms` reflects the last successful playback response.
+
+**Given** artwork has no URL or fails to load  
+**When** the Now Playing stage renders  
+**Then** it uses a deterministic, locally served themed fallback cover and remains functional without external artwork  
+**And** no essential style, script, font or artwork is loaded from a CDN.
+
+### Story 1.7: Control playback with confirmed outcomes
+
+As a household member,
+I want to play, pause, skip and return to the previous track from PicoLoco,
+So that I can control shared playback without mistaking an accepted command for a completed change.
+
+**Acceptance Criteria:**
+
+**Given** an eligible playback state and an available active device  
+**When** a person activates Play/Pause, Previous or Next by button or supported shortcut  
+**Then** the console submits the matching command and marks that control pending  
+**And** the Play/Pause label and icon continue to reflect only the last confirmed playback state.
+
+**Given** a valid transport command is accepted by the Pico API  
+**When** it is queued for Spotify  
+**Then** the endpoint responds `202` with `v:1` and a `command_id`  
+**And** the command state advances through `queued` and `sent` to `done` or `failed`, where `done` means Spotify accepted the command, not that playback changed.
+
+**Given** a later poll confirms the expected playback change  
+**When** the console receives that snapshot  
+**Then** it clears the pending state and reports the confirmed outcome  
+**And** if the change is still unconfirmed after about 3 seconds, the toast says `Still waiting for Spotify…`; after about 10 seconds pending clears and a visible failure note appears.
+
+**Given** a transport command is rejected or fails upstream  
+**When** the failure is received  
+**Then** the pending state clears and a plain-language failure toast and persistent failure note appear  
+**And** the failure remains available after the toast disappears.
+
+**Given** multiple transport commands arrive before dispatch  
+**When** a newer command of the same class replaces a queued command  
+**Then** the queued command is marked `superseded` and the latest one is retained  
+**And** an in-flight command is not cancelled and only one upstream request is active at a time.
+
+### Story 1.8: Find and select a playback device
+
+As a household member,
+I want to see available Spotify Connect devices and transfer playback to an eligible one,
+So that I can choose where the shared music plays and know which output is active.
+
+**Acceptance Criteria:**
+
+**Given** Spotify has available Connect devices  
+**When** device discovery updates the cached snapshot  
+**Then** the snapshot lists each device's opaque ID, name, type, active, restricted and volume-capability state, capped at 16 devices  
+**And** device discovery refreshes every 10 seconds and does not make browser reads trigger upstream calls.
+
+**Given** the device list is displayed  
+**When** the console renders it  
+**Then** each card shows the device name/type and the grid shows the available count  
+**And** an empty list says `No devices found — open Spotify on your phone, computer, or speaker.`  
+**And** a restricted device is visibly disabled, identified as `Restricted`, and cannot be selected.
+
+**Given** a person selects an eligible non-active device  
+**When** the Pico accepts the transfer request  
+**Then** `POST /api/device?id=<id>` responds `202` with a command ID and the card shows `Connecting…`  
+**And** the device is shown as Active only after a later playback snapshot reports it as active.
+
+**Given** a person taps the active device or tries to select a restricted device  
+**When** the card receives the interaction  
+**Then** tapping the active device does nothing and restricted selection reports that it cannot be controlled  
+**And** the device is not falsely marked active.
+
+**Given** a requested transfer is not confirmed or fails  
+**When** the confirmation deadline expires or the command fails  
+**Then** the prior confirmed device remains selected and a plain-language failure is shown  
+**And** the pending device state clears within about 10 seconds.
+
+**Given** a device card is active or restricted  
+**When** assistive technology reads the card  
+**Then** active selection is represented with `aria-pressed` and a restricted card has `aria-disabled` plus an accessible description.
+
+### Story 1.9: Adjust volume and mute playback
+
+As a household member,
+I want to change a supported device's volume and mute it,
+So that I can adjust listening level from the console using touch, pointer or keyboard.
+
+**Acceptance Criteria:**
+
+**Given** the active device supports volume and reports a volume value  
+**When** a person adjusts the fader  
+**Then** its value maps to an integer from 0 to 100 and `POST /api/volume?percent=<value>` requests that setting  
+**And** pointer dragging uses capture, sends are debounced by about 120 ms, a final value is sent on release, and polls do not overwrite an active drag.
+
+**Given** the fader has keyboard focus  
+**When** the person presses Left/Down or Right/Up  
+**Then** volume changes in steps of five, Home sets 0 and End sets 100  
+**And** these keys adjust the fader rather than triggering track navigation.
+
+**Given** the person activates Mute by button or the `M` shortcut  
+**When** the active device supports volume  
+**Then** the console sets volume to 0 and remembers the last nonzero value  
+**And** unmute restores that value or 50% if none is known, while any positive volume clears the muted state.
+
+**Given** a volume or mute command is pending  
+**When** a poll confirms it or the command fails  
+**Then** the readout stays pending until confirmation and displays the confirmed value afterwards  
+**And** on failure the fader/readout revert to the confirmed value and a visible failure message appears.
+
+**Given** the active device has no volume support, reports null volume, or is missing  
+**When** the volume controls render  
+**Then** the fader and mute are disabled, the readout shows `—`, and the helper says `Volume not available on this device.`  
+**And** the controls do not invent a volume value or send an unsupported command.
+
+**Given** assistive technology or keyboard input is used  
+**When** volume controls are read or operated  
+**Then** the fader exposes slider role, current value/value text and disabled state, and mute exposes its pressed state  
+**And** the relevant controls remain reachable with visible focus and a 44px hit area.
+
+### Story 1.10: Keep Live and Simulator modes synchronized
+
+As a household member,
+I want Live playback to stay current and Simulator to remain clearly separate,
+So that external Spotify changes appear in the console without demo actions affecting real playback.
+
+**Acceptance Criteria:**
+
+**Given** the console is in Live mode and the page is visible  
+**When** a state poll settles  
+**Then** the next browser poll is scheduled about 2.5 seconds later and browser polls never overlap  
+**And** polling pauses while the tab is hidden and runs immediately when it becomes visible again.
+
+**Given** a person requests Sync  
+**When** a poll is already in flight or none is active  
+**Then** the browser waits for the in-flight poll or requests `POST /api/sync` for a fresh snapshot  
+**And** the server merges Sync into an in-flight upstream poll and never starts overlapping upstream polls.
+
+**Given** the console is deployed  
+**When** it first loads  
+**Then** it starts in Live mode and shows `Connected to Live Pico API` only after a successful Live response  
+**And** reading `/api/state` does not independently trigger an upstream Spotify request.
+
+**Given** the person switches between Live and Simulator  
+**When** a response from the previous mode arrives late  
+**Then** that response is ignored and cannot overwrite the current mode's state  
+**And** Simulator uses only client-side fake state and never sends playback commands to the Pico.
+
+**Given** Simulator is active  
+**When** playback is shown  
+**Then** the console visibly identifies Simulator mode so no one mistakes simulated playback for live Spotify state.
+
+### Story 1.11: Understand status and diagnostics
+
+As George,
+I want a diagnostics drawer that explains connection health and recent API activity,
+So that I can troubleshoot the Pico without exposing credentials or relying on transient toasts.
+
+**Acceptance Criteria:**
+
+**Given** the Pico is serving the console  
+**When** a person opens Diagnostics  
+**Then** the drawer shows mode, connection/error status, a manual Sync control and the last console API payload  
+**And** it is collapsed by default, reflects open state with `aria-expanded`, and collapsed contents are inert and out of tab order.
+
+**Given** the Pico exposes `GET /api/diag`  
+**When** diagnostics are requested  
+**Then** the v1 response includes uptime, reset reason, Wi-Fi/SNTP/Spotify status, backoff state, memory high-water marks, connection counts, the last 20 upstream outcomes and the bounded log ring  
+**And** upstream paths omit query strings and no upstream response body or credential is returned.
+
+**Given** actions or errors occur  
+**When** the console reports them  
+**Then** one short toast at a time communicates pending, acceptance, completion or failure distinctly  
+**And** persistent conditions and retained errors remain visible in Diagnostics after the toast disappears.
+
+**Given** the Diagnostics drawer is open  
+**When** a screen reader encounters its status banner and last payload  
+**Then** the banner does not announce repeatedly on each poll and the payload contains no tokens or credentials  
+**And** technical details remain in the drawer while main-surface messages remain plain and user-friendly.
+
+**Given** the last API payload is displayed  
+**When** the JSON is rendered in the drawer  
+**Then** keys, strings, numbers and booleans use the specified syntax colors  
+**And** the drawer uses two columns at widths of 840px and above.
+
+### Story 1.12: Recover from Spotify and network failures
+
+As a household member,
+I want PicoLoco to explain service failures and recover automatically when it can,
+So that temporary problems do not require a redeployment and failures are never mistaken for success.
+
+**Acceptance Criteria:**
+
+**Given** Spotify returns HTTP 429  
+**When** the Pico handles the response  
+**Then** it honors `Retry-After`, reports `rate_limited` and the remaining `retry_after_s`, and blocks affected commands until retry is allowed  
+**And** if `Retry-After` is absent, it uses bounded backoff.
+
+**Given** Wi-Fi, DNS, TCP, TLS, Spotify 5xx or a request timeout fails transiently  
+**When** the shared retry policy handles the failure  
+**Then** it applies exponential backoff from 1 second to a 60-second cap with jitter and resets after success  
+**And** Wi-Fi reconnects and polling resumes automatically without requiring redeployment.
+
+**Given** an upstream request is started  
+**When** it does not complete  
+**Then** it is bounded by the 10-second deadline and produces a visible error outcome rather than hanging indefinitely  
+**And** only one upstream request is active at a time.
+
+**Given** no playback, no active device, a restricted device, unsupported volume or expired authorization is reported  
+**When** the console updates its state  
+**Then** it uses the appropriate v1 status/error code, disables only affected controls and shows a plain-language explanation  
+**And** expired authorization stops upstream calls until new configuration is deployed rather than retrying indefinitely.
+
+**Given** the Pico becomes unreachable from the browser and later responds again  
+**When** the console polls  
+**Then** controls are disabled while unreachable, client retries back off, and the next successful response restores Live state with a `Back online` announcement  
+**And** the persistent drawer retains the last error after recovery.
+
+**Given** the Pico is unreachable, Spotify is unavailable or authorization expires  
+**When** the main surface presents the blocking condition  
+**Then** it says respectively `Can't reach picoloco` / `Check the Wi-Fi. Retrying…`, `Spotify isn't responding` / `Retrying…`, or `Spotify needs re-authorizing` / `George has to update the Pico.`  
+**And** the red status remains visible until recovery, while authorization expiry does not trigger a page retry loop.
+
+### Story 1.13: Apply the responsive PicoLoco visual design and themes
+
+As a household member,
+I want PicoLoco to look and feel like the designed hi-fi console on my screen,
+So that the playback controls remain clear and enjoyable on both phone and desktop.
+
+**Acceptance Criteria:**
+
+**Given** the console is rendered in its default theme  
+**When** its styles are applied  
+**Then** it uses the DESIGN.md Catppuccin Macchiato palette, system font stacks, tabular mono readouts, glass surfaces, ambient backdrop and specified spacing/radius/component tokens  
+**And** it loads no web fonts, icon fonts or external scripts/styles.
+
+**Given** a viewport is narrower than 840px, at least 840px, or at most 350px  
+**When** the console layout adapts  
+**Then** it uses the stacked mobile layout below 840px, the two-bay studio layout at 840px and above, and a one-column device grid at 350px and below  
+**And** there is no horizontal overflow from 320px upward.
+
+**Given** the console is displayed on desktop or mobile  
+**When** the component styling renders  
+**Then** it follows the designed hi-fi chassis, header/mDNS badge, artwork sleeve and vinyl stage, progress rail, transport and volume controls, device cards, debug dock, diagnostics drawer and toast treatments  
+**And** unsupported `backdrop-filter` falls back to a solid chassis background.
+
+**Given** playback is playing, paused, idle or blocked by an error  
+**When** the status LED is rendered  
+**Then** it is green and pulsing for playing/connected, steady peach for paused/pending/connecting, off for idle, and steady red for an active error  
+**And** each state is also identified with text, never color alone.
+
+**Given** the Now Playing stage is rendered  
+**When** playback changes between playing and paused  
+**Then** the vinyl slides out and spins at the specified 14-second turn while playing, then tucks in while paused  
+**And** the five-bar visualizer moves while playing and freezes at the specified paused appearance.
+
+**Given** the person activates the theme control or presses `T`  
+**When** the theme changes  
+**Then** Macchiato and Latte switch consistently across all theme tokens, the choice is stored across reloads, and a toast names the selected theme  
+**And** the default is Macchiato with no `prefers-color-scheme` override, and fallback artwork regenerates in the chosen theme.
+
+**Given** artwork is missing or pixel sampling is blocked  
+**When** the ambient color is selected  
+**Then** it uses the generated fallback cover's main color or the documented default mauve  
+**And** the same fallback art and ambient presentation work without an external artwork service.
+
+**Given** the console runs in a supported browser  
+**When** it is served over plain HTTP on the LAN  
+**Then** the layout and controls work in current Safari (iOS/macOS), Chrome and Firefox without a service worker or offline cache.
+
+### Story 1.14: Make console interactions accessible
+
+As a household member who uses a keyboard or assistive technology,
+I want every console state and control to be perceivable and operable,
+So that I can control playback without relying on pointer input, color alone or motion.
+
+**Acceptance Criteria:**
+
+**Given** the console is rendered in Macchiato or Latte  
+**When** status, secondary text and keyboard focus are shown  
+**Then** status colors are always paired with text, Latte uses the specified text-safe status colors and `subtext1-latte`, and every control has a visible `:focus-visible` ring using the theme's focus color  
+**And** the status and focus contrast meet the design's stated minimums.
+
+**Given** the user navigates with a keyboard  
+**When** focus moves through the page or a global shortcut is pressed  
+**Then** controls follow the specified reading order, shortcuts are Space/Left/Right/M/T, and modifiers, form fields and auto-repeat suppress global shortcuts  
+**And** a focused button keeps Space/Enter, a focused device card uses Space for selection, and a focused fader owns its arrow keys.
+
+**Given** a screen reader encounters playback, progress, controls, devices or theme/mode state  
+**When** it reads their accessible semantics  
+**Then** controls expose their specified labels/pressed/busy/disabled values, the slider and progress expose current value text, and status changes announce through the polite toast region  
+**And** blocking-state and external track-change announcements occur once while the diagnostics banner does not chatter on every poll.
+
+**Given** controls are displayed on touch or keyboard devices  
+**When** the user targets or operates them  
+**Then** interactive targets are at least 44px except the specified diagnostics mode/Sync controls, and pending/disabled/hover/pressed/focus states are distinguishable without relying on color alone.
+
+**Given** the device or browser enables reduced motion  
+**When** playback, drawer, toast, theme or status changes occur  
+**Then** vinyl spin/slide, visualizer bounce, LED pulse, toast slide, drawer/chevron motion and color fades are removed and state changes appear instantly.
+
+**Given** any main-surface status or action message is shown  
+**When** the message is read by a guest  
+**Then** the wording is plain and friendly, technical details stay in Diagnostics, the page has `lang="en"`, `main`, labelled sections and only one `h1`  
+**And** the browser does not intercept modified shortcuts or shortcut input while the user is typing in a form field.
+
+### Story 1.15: Verify Pico resource budgets and reliability
+
+As George,
+I want the deployed Pico to stay within its hardware limits and recover from a hang,
+So that the console can run continuously without exhausting memory or requiring an unplanned restart.
+
+**Acceptance Criteria:**
+
+**Given** a Release firmware image and packed console assets are built  
+**When** flash use is measured  
+**Then** firmware plus packed assets meet the architecture's 2 MB budget and the complete image stays within 4 MB flash  
+**And** the reserved config sectors remain excluded from the image.
+
+**Given** the firmware runs on Pico 2 W  
+**When** peak memory is measured including static, stack high-water and heap high-water  
+**Then** the architecture budget target is at most 400 KB of the 520 KB SRAM, and total use never exceeds 520 KB  
+**And** diagnostics expose the measured high-water marks.
+
+**Given** a normal connected-use endurance run  
+**When** playback polling, periodic commands and token renewals run for 48 hours  
+**Then** the Pico has no unplanned reboot or memory exhaustion  
+**And** sustained allocations do not cause continuing memory growth.
+
+**Given** a Debug build is deliberately hung using `POST /api/debug/hang`  
+**When** the 8-second watchdog expires  
+**Then** the Pico reboots and `/api/diag` reports the watchdog reset reason  
+**And** the debug hang endpoint is compiled out of Release builds.
+
+**Given** a build or endurance measurement is performed  
+**When** results are assessed  
+**Then** the evidence records the memory/flash measurements and test outcome  
+**And** freshness or command speed is not improved by overlapping polls, excessive Spotify requests or exceeding resource budgets.
+
+### Story 1.16: Resolve firmware licensing before release
+
+As the repository maintainer,
+I want the project's release materials to disclose Mongoose's GPLv2 impact accurately,
+So that PicoLoco is not released with a misleading MIT-only license statement.
+
+**Acceptance Criteria:**
+
+**Given** Mongoose 7.24 is vendored in the repository  
+**When** a release is prepared  
+**Then** `LICENSE` and `README.md` explicitly disclose that the firmware is GPLv2-encumbered as required by the architecture  
+**And** the current MIT notice is not presented as the firmware's sole applicable license.
+
+**Given** Mongoose is distributed with the project  
+**When** its license and attribution notices are reviewed  
+**Then** the vendored Mongoose copyright and license notices are preserved  
+**And** the release materials distinguish the Mongoose notice from PicoLoco's own project license statement.
+
+**Given** the first public release has not yet been prepared  
+**When** project documentation is reviewed for this gate  
+**Then** no release is marked ready until the GPLv2 disclosure and notices are present  
+**And** firmware binaries containing private credentials are not published.
