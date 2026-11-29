@@ -1,0 +1,118 @@
+cmake_minimum_required(VERSION 4.3)
+
+option(PICOLOCO_HOST "Build the host test suite instead of the Pico 2 W firmware" OFF)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT PICOLOCO_HOST)
+    # Pico SDK 2.3.1 relies on CMAKE_<LANG>_LINK_FLAGS applying to executables
+    # only (it adds -nostdlib there for try_compile). CMake 4.3's NEW behavior
+    # breaks the toolchain's compiler check, so keep the OLD behavior.
+    cmake_policy(SET CMP0210 OLD)
+
+    # == DO NOT EDIT THE FOLLOWING LINES for the Raspberry Pi Pico VS Code Extension to work ==
+    if(WIN32)
+        set(USERHOME $ENV{USERPROFILE})
+    else()
+        set(USERHOME $ENV{HOME})
+    endif()
+    set(sdkVersion 2.3.1)
+    set(toolchainVersion 15_2_Rel1)
+    set(picotoolVersion 2.3.1)
+    set(picoVscode ${USERHOME}/.pico-sdk/cmake/pico-vscode.cmake)
+    if (EXISTS ${picoVscode})
+        include(${picoVscode})
+    endif()
+    # ====================================================================================
+    set(PICO_BOARD pico2_w CACHE STRING "Board type")
+    set(PICO_PLATFORM rp2350-arm-s CACHE STRING "Pico Platform")
+
+    include(pico_sdk_import.cmake)
+
+    project(picoloco C CXX ASM)
+    pico_sdk_init()
+
+    if(NOT CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL "15.2.1")
+        message(FATAL_ERROR
+            "picoloco requires Arm GNU Toolchain 15.2.Rel1 (g++ 15.2.1); found ${CMAKE_CXX_COMPILER_VERSION}")
+    endif()
+    if(NOT PICO_SDK_VERSION_STRING STREQUAL "2.3.1")
+        message(FATAL_ERROR "picoloco requires Pico SDK 2.3.1; found ${PICO_SDK_VERSION_STRING}")
+    endif()
+else()
+    project(picoloco C CXX)
+endif()
+
+find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+
+# Pure core: C++ standard headers only, no exceptions or RTTI, in both builds.
+add_library(picoloco_core STATIC
+    src/core/boot_status.cpp
+    src/core/status.cpp
+)
+target_include_directories(picoloco_core PUBLIC ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(picoloco_core PRIVATE -fno-exceptions -fno-rtti)
+
+add_library(picoloco_ports INTERFACE)
+target_link_libraries(picoloco_ports INTERFACE picoloco_core)
+
+# Build-dir-only configuration header (AD-6). Always runs; rewrites only on change.
+set(PICOLOCO_GENERATED_DIR ${CMAKE_BINARY_DIR}/generated)
+add_custom_target(picoloco_config ALL
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gen_config.py
+            --config ${CMAKE_SOURCE_DIR}/config.local
+            --output ${PICOLOCO_GENERATED_DIR}/picoloco_config.h
+    BYPRODUCTS ${PICOLOCO_GENERATED_DIR}/picoloco_config.h
+    COMMENT "Generating picoloco_config.h"
+    VERBATIM
+)
+
+if(NOT PICOLOCO_HOST)
+    add_executable(picoloco
+        src/app/main.cpp
+        src/adapters/store/compiled_config_store.cpp
+        third_party/mongoose/mongoose.c
+    )
+    add_dependencies(picoloco picoloco_config)
+    target_include_directories(picoloco PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/src/adapters
+        ${CMAKE_SOURCE_DIR}/third_party/mongoose
+    )
+    # Only the compiled-config adapter may see the generated header.
+    set_source_files_properties(src/adapters/store/compiled_config_store.cpp
+        PROPERTIES INCLUDE_DIRECTORIES ${PICOLOCO_GENERATED_DIR})
+    target_compile_options(picoloco PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
+    target_link_libraries(picoloco PRIVATE
+        picoloco_core
+        picoloco_ports
+        pico_stdlib
+        pico_cyw43_driver
+        pico_cyw43_arch_none
+        pico_rand
+    )
+    pico_enable_stdio_usb(picoloco 1)
+    pico_enable_stdio_uart(picoloco 0)
+    pico_add_extra_outputs(picoloco)
+    add_custom_command(TARGET picoloco POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -DMAP_FILE=$<TARGET_FILE_DIR:picoloco>/picoloco.elf.map
+                -P ${CMAKE_SOURCE_DIR}/tools/check_no_lwip.cmake
+        COMMENT "Checking the link map for lwIP and mbedTLS"
+        VERBATIM
+    )
+
+    # cyw43_driver always lists the CYW43 lwIP glue. pico_cyw43_arch_none builds
+    # it with CYW43_LWIP=0, so it is empty; drop it to keep lwIP out of the
+    # link entirely (AD-1).
+    get_target_property(cyw43_driver_sources cyw43_driver INTERFACE_SOURCES)
+    list(FILTER cyw43_driver_sources EXCLUDE REGEX "/cyw43_lwip\\.c$")
+    set_target_properties(cyw43_driver PROPERTIES INTERFACE_SOURCES "${cyw43_driver_sources}")
+else()
+    enable_testing()
+    add_subdirectory(tests)
+endif()

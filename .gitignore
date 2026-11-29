@@ -71,3 +71,6 @@ Testing/
 .github/agents/
 .agents/skills/
 _bmad/
+
+# Local provisioning credentials (AD-6)
+config.local

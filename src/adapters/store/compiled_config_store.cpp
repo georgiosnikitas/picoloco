@@ -1,0 +1,31 @@
+#include "adapters/store/compiled_config_store.hpp"
+
+#include <cstddef>
+#include <string_view>
+
+// Generated into the build directory by tools/gen_config.py. This is the only
+// file that may include it.
+#include "picoloco_config.h"
+
+namespace picoloco::adapters::store {
+namespace {
+
+template <std::size_t Capacity, std::size_t Size>
+void load(core::Secret<Capacity>& secret, const char (&value)[Size]) {
+  static_assert(Size - 1 <= Capacity, "generated config value exceeds its Secret capacity");
+  // Cannot fail: the capacity is proven above.
+  static_cast<void>(secret.assign(std::string_view(value, Size - 1)));
+}
+
+}  // namespace
+
+CompiledConfigStore::CompiledConfigStore() {
+  load(config_.wifi_ssid, generated::kWifiSsid);
+  load(config_.wifi_password, generated::kWifiPassword);
+  load(config_.client_id, generated::kSpotifyClientId);
+  load(config_.refresh_token, generated::kSpotifyRefreshToken);
+}
+
+const core::ProvisionedConfig& CompiledConfigStore::config() const { return config_; }
+
+}  // namespace picoloco::adapters::store

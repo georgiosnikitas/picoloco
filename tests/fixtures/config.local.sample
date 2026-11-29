@@ -1,0 +1,9 @@
+# Test fixture for compiled_config_store_test: obviously fake values only.
+# Blank lines and comment lines are ignored; whitespace around keys and
+# values is stripped; values split on the first '='.
+
+WIFI_SSID = FAKE "ssid" ?
+WIFI_PASSWORD=fake\pass=word??=
+  # indented comment
+SPOTIFY_CLIENT_ID=fake-client-id-café
+SPOTIFY_REFRESH_TOKEN = fake-refresh-token-Ωμέγα-🎵#not-a-comment
