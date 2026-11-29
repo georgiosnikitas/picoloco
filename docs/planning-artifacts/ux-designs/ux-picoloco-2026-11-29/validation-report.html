@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<!--
+  UX Design Validation Report — skeleton template.
+
+  This file is a starter the synthesis pass fills in directly. There is no
+  substitution engine. The LLM:
+    1. Reads {doc_workspace}/review-rubric.md and every review-{slug}.md from
+       additional reviewers.
+    2. Copies this skeleton.
+    3. Replaces the placeholder content (everything between TEMPLATE markers)
+       with the consolidated review, preserving the structure and CSS.
+    4. Writes the result to {doc_workspace}/validation-report.html.
+    5. Writes a markdown twin to {doc_workspace}/validation-report.md.
+
+  Visual rules the LLM must preserve:
+    - The container width, the color tokens, the typography.
+    - One dimension = one collapsible <section class="dimension">.
+    - Verdict pill uses the verdict-* class matching its judgment.
+    - Severity badge uses the badge-sev-* class matching its level.
+    - Each extra reviewer (accessibility, adversarial, etc.) gets its own
+      collapsible section below the rubric dimensions.
+    - The footer always shows the artifact paths and timestamp.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>UX Design Validation: picoloco</title>
+<style>
+  :root {
+    --bg: #fafaf9;
+    --surface: #ffffff;
+    --border: #e7e5e4;
+    --text: #1c1917;
+    --muted: #78716c;
+
+    --verdict-strong: #16a34a;
+    --verdict-adequate: #65a30d;
+    --verdict-thin: #d97706;
+    --verdict-broken: #dc2626;
+
+    --sev-low: #64748b;
+    --sev-medium: #ca8a04;
+    --sev-high: #ea580c;
+    --sev-critical: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+    font-size: 15px;
+  }
+  .container { max-width: 960px; margin: 0 auto; padding: 32px 24px 64px; }
+
+  header.report-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 24px;
+  }
+  .title h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+  .title .subtitle { color: var(--muted); font-size: 13px; margin-top: 4px; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+
+  .synthesis {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--muted);
+    border-radius: 8px;
+    padding: 18px 22px;
+    margin-bottom: 24px;
+    font-size: 15.5px;
+  }
+  .synthesis p { margin: 0 0 10px; }
+  .synthesis p:last-child { margin-bottom: 0; }
+
+  .dimension-summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px;
+    margin-bottom: 24px;
+  }
+  .dim-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+  }
+  .dim-card .dim-name { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  .dim-card .dim-verdict { font-size: 14px; font-weight: 600; }
+
+  section.dimension, section.reviewer-section { margin-bottom: 14px; }
+  section.dimension details, section.reviewer-section details {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  section summary {
+    padding: 14px 20px;
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  section summary::-webkit-details-marker { display: none; }
+  section summary::before {
+    content: "▸";
+    display: inline-block;
+    color: var(--muted);
+    transition: transform 0.15s ease;
+  }
+  section details[open] summary::before { transform: rotate(90deg); }
+  section summary h2 {
+    display: inline;
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    flex: 1;
+  }
+  .verdict-pill {
+    font-size: 11px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: white;
+  }
+  .verdict-strong { background: var(--verdict-strong); }
+  .verdict-adequate { background: var(--verdict-adequate); }
+  .verdict-thin { background: var(--verdict-thin); }
+  .verdict-broken { background: var(--verdict-broken); }
+
+  .dim-body { padding: 4px 20px 18px; }
+  .dim-judgment { color: var(--text); font-size: 14.5px; }
+  .dim-judgment p { margin: 0 0 10px; }
+
+  .findings-list { padding: 0 20px 4px; }
+  article.finding {
+    padding: 14px 0;
+    border-top: 1px solid var(--border);
+  }
+  article.finding:first-child { border-top: none; }
+  article.finding header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .badge {
+    font-size: 10.5px;
+    padding: 3px 8px;
+    border-radius: 4px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    line-height: 1.4;
+  }
+  .badge-sev-low { background: rgba(100, 116, 139, 0.12); color: var(--sev-low); }
+  .badge-sev-medium { background: rgba(202, 138, 4, 0.14); color: var(--sev-medium); }
+  .badge-sev-high { background: rgba(234, 88, 12, 0.14); color: var(--sev-high); }
+  .badge-sev-critical { background: rgba(220, 38, 38, 0.14); color: var(--sev-critical); }
+  .finding-title { margin: 0; font-size: 15px; font-weight: 500; flex: 1; min-width: 200px; }
+  .finding-location { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; color: var(--muted); }
+  .finding-note, .finding-fix { margin-top: 6px; font-size: 14px; }
+  .finding-fix strong { color: var(--muted); font-weight: 500; }
+
+  .reviewer-source {
+    font-size: 12px;
+    color: var(--muted);
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+
+  .mechanical {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px 20px;
+    margin-top: 24px;
+    font-size: 14px;
+  }
+  .mechanical h3 { margin: 0 0 10px; font-size: 14px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .mechanical ul { margin: 0; padding-left: 20px; }
+  .mechanical li { margin-bottom: 4px; color: var(--text); }
+
+  footer.report-footer {
+    margin-top: 40px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  footer .meta { display: flex; gap: 24px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+  <div class="container">
+
+    <header class="report-header">
+      <div class="title">
+        <h1>picoloco — UX Design Validation Report</h1>
+        <div class="subtitle">docs/planning-artifacts/ux-designs/ux-picoloco-2026-11-29/DESIGN.md · docs/planning-artifacts/ux-designs/ux-picoloco-2026-11-29/EXPERIENCE.md</div>
+      </div>
+    </header>
+
+    <div class="synthesis">
+      <p>The pair can serve as a contract. Sources resolve, the state model is thorough and honest (pending, accepted and confirmed are kept apart, and every PRD failure mode has a state), DESIGN.md follows canonical order, and every <code>{path}</code> reference resolves. The main weakness was theme mapping in the component tokens: three different light/dark conventions were mixed, and at least one Latte value (active device tint) was missing, so a coder building Latte would have to guess. The rest is naming drift and small gaps in behavior rows. For a hobby project, one high finding and a handful of mediums is a good result; nothing blocks story work.</p>
+      <p><strong>Resolution.</strong> After the review the spines were updated: Latte siblings now exist for all component tokens (including the <code>device-card-active</code> Latte tint and the play-key hover in Latte), which closes the high finding; slash-joined pairs are split into <code>-latte</code> keys; font stacks are inlined; active-device color semantics are settled; "controls disabled" is defined; Diagnostics drawer naming is unified; and 44px touch targets are set. Remaining low findings are accepted at hobby scale. Still open: the mediums on flow coverage of FR-4/7/8/9, flow failure lines, sky/gold fallback-artwork tokens, behavior rows for Progress card / Now Playing stage / Status LED, the transport confirmation toast, and the naming drift beyond the Diagnostics drawer.</p>
+    </div>
+
+    <div class="dimension-summary">
+      <div class="dim-card">
+        <div class="dim-name">Flow coverage</div>
+        <div class="dim-verdict" style="color: var(--verdict-adequate)">adequate</div>
+      </div>
+      <div class="dim-card">
+        <div class="dim-name">Token completeness</div>
+        <div class="dim-verdict" style="color: var(--verdict-adequate)">adequate</div>
+      </div>
+      <div class="dim-card">
+        <div class="dim-name">Component coverage</div>
+        <div class="dim-verdict" style="color: var(--verdict-adequate)">adequate</div>
+      </div>
+      <div class="dim-card">
+        <div class="dim-name">State coverage</div>
+        <div class="dim-verdict" style="color: var(--verdict-adequate)">adequate</div>
+      </div>
+      <div class="dim-card">
+        <div class="dim-name">Visual reference coverage</div>
+        <div class="dim-verdict" style="color: var(--verdict-strong)">strong</div>
+      </div>
+      <div class="dim-card">
+        <div class="dim-name">Bloat & overspecification</div>
+        <div class="dim-verdict" style="color: var(--verdict-strong)">strong</div>
+      </div>
+      <div class="dim-card">
+        <div class="dim-name">Inheritance discipline</div>
+        <div class="dim-verdict" style="color: var(--verdict-adequate)">adequate</div>
+      </div>
+      <div class="dim-card">
+        <div class="dim-name">Shape fit</div>
+        <div class="dim-verdict" style="color: var(--verdict-strong)">strong</div>
+      </div>
+    </div>
+
+    <section class="dimension">
+      <details>
+        <summary>
+          <h2>Flow coverage</h2>
+          <span class="verdict-pill verdict-adequate">adequate</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p>The PRD has no named UJs, so FR-1…FR-13 served as the requirement list. Four Key Flows, each with a named protagonist, numbered steps and a bold climax, map to FR-6 (Flow 1), FR-1/2/3 (Flow 2), FR-12 (Flow 3) and FR-13 (Flow 4). FR-11 has no surface by design (out of scope).</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">FR-4, FR-7, FR-8 and FR-9 appear in no Key Flow</h3>
+              <span class="finding-location">EXPERIENCE.md L38</span>
+            </header>
+            <div class="finding-note"><strong>Status: open.</strong> Mute, theme toggle, Live ↔ Simulator and manual Sync are never exercised, yet IA claims "every region appears in a flow below".</div>
+            <div class="finding-fix"><strong>Fix:</strong> Soften the IA claim, or add a short Flow 5 (George demos the console: theme <code>T</code>, opens Debug, switches to Simulator, sees the <code>Simulator</code> tag, switches back to Live).</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Failure paths are thin where they matter most</h3>
+              <span class="finding-location">EXPERIENCE.md L158–182</span>
+            </header>
+            <div class="finding-note"><strong>Status: open.</strong> Flow 2 skips its own climax-critical failure (Next not confirmed → failure note). Flows 3 and 4 have no <code>Failure:</code> line (token still rejected; Pico never comes back).</div>
+            <div class="finding-fix"><strong>Fix:</strong> Add one <code>Failure:</code> line to each, pointing to the existing <code>Command failed</code> / <code>Authorization expired</code> / <code>Pico unreachable</code> states.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Flow 2 relies on an unspecified confirmation toast</h3>
+              <span class="finding-location">EXPERIENCE.md L163</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> Step 4 uses <code>Next: &lt;title&gt;</code>, which Component Patterns never specifies (see Component coverage).</div>
+            <div class="finding-fix"><strong>Fix:</strong> Covered by the Component coverage toast fix.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Flow 3 restates the PRD's off-surface procedure</h3>
+              <span class="finding-location">EXPERIENCE.md L173–174</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> Steps 3–4 repeat the PC helper / VS Code redeploy procedure.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Collapse to one step: "George re-authorizes and redeploys (PRD FR-12)."</div>
+          </article>
+        </div>
+      </details>
+    </section>
+    <section class="dimension">
+      <details>
+        <summary>
+          <h2>Token completeness</h2>
+          <span class="verdict-pill verdict-adequate">adequate</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p>All 51 <code>colors</code> keys have hex values; Macchiato/Latte pairs are complete for the palette (plus Latte text-safe variants). All <code>{path}</code> references resolve. Colors states contrast targets for the load-bearing Latte substitutions; Macchiato is declared passing.</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-high">high</span>
+              <h3 class="finding-title">No rule for resolving component tokens in Latte; one Latte value missing</h3>
+              <span class="finding-location">DESIGN.md L183–204</span>
+            </header>
+            <div class="finding-note"><strong>Status: resolved.</strong> <code>device-card-active.background</code> had only the Macchiato tint; the mockup's Latte <code>rgba(136,57,239,0.12)</code> was gone. <code>play-key</code>, <code>toast</code>, <code>fader-cap</code> and <code>focus-ring</code> referenced only Macchiato colors; only some carried <code>-latte</code> siblings. <code>colors.play-hover-latte</code> was defined but unreferenced. Downgraded from critical: blast radius is one card tint plus guesswork in Latte on a hobby build.</div>
+            <div class="finding-fix"><strong>Fix:</strong> State a Latte resolution rule above <code>components</code>; add <code>device-card-active.background-latte</code> and <code>play-key.hover-latte</code>.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Light/dark values use three different conventions</h3>
+              <span class="finding-location">DESIGN.md L139–176, L180</span>
+            </header>
+            <div class="finding-note"><strong>Status: resolved.</strong> <code>glass</code>, <code>ambient</code> and <code>dot-grid</code> used slash-joined strings no resolver can parse; <code>chassis</code> / <code>play-key</code> used <code>*-latte</code> keys; <code>transport-key.background</code> repeated the raw glass value.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Split every slash pair into <code>x</code> / <code>x-latte</code> keys; have <code>transport-key.background</code> reference <code>{components.glass.control}</code>.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title"><code>fontFamily: sans</code> / <code>mono</code> resolve to nothing</h3>
+              <span class="finding-location">DESIGN.md L56–58</span>
+            </header>
+            <div class="finding-note"><strong>Status: resolved.</strong> The stacks lived only in YAML comments, which consumers don't read.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Put the full stack string in each <code>fontFamily</code>, or add referenced typography entries.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Fallback artwork colors <code>sky</code> / <code>gold</code> are not tokenized</h3>
+              <span class="finding-location">DESIGN.md L235</span>
+            </header>
+            <div class="finding-note"><strong>Status: open.</strong> The mockup's cover generator also uses sky/gold (Macchiato <code>#91d7e3</code>/<code>#eed49f</code>, Latte <code>#04a5e5</code>/<code>#4c4f69</code>); the "dropped" note doesn't mention them.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Add the two pairs as tokens, or state that covers use only the listed tokens.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Scales don't cover values the prose names</h3>
+              <span class="finding-location">DESIGN.md L251, L272</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> <code>rounded</code> lacks 8px and 12px; <code>spacing</code> lacks 9px and 15px; body padding given as raw px.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Add <code>rounded.icon: 8px</code> and <code>rounded.well: 12px</code>, or note deliberate one-offs.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Typography roles missing for several small components</h3>
+              <span class="finding-location">DESIGN.md › Typography</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> Toast, theme pill, bay header, dock label, dock pills and mute tag have no role; no component references a typography token.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Map them to <code>label</code> / <code>meta</code> / <code>keycap</code>, or add roles.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Some mockup values not recorded</h3>
+              <span class="finding-location">extract §1.2</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> <code>chassis.border</code>, the play-key border and the ambient vignette gradients are missing.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Add as tokens, or mark as derived.</div>
+          </article>
+        </div>
+      </details>
+    </section>
+    <section class="dimension">
+      <details>
+        <summary>
+          <h2>Component coverage</h2>
+          <span class="verdict-pill verdict-adequate">adequate</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p>DESIGN.md Components covers Header, Status LED, Now Playing stage, Fallback artwork, Visualizer, Progress card, Transport keys, Volume, Device card, Debug dock, Diagnostics drawer, Toast and Failure note. EXPERIENCE.md Component Patterns covers the interactive set.</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Active device card appearance undescribed; color semantics conflict</h3>
+              <span class="finding-location">DESIGN.md L221, L223</span>
+            </header>
+            <div class="finding-note"><strong>Status: resolved.</strong> Existed only as <code>components.device-card-active</code>; Colors listed "the active device" under both Mauve and Green. Flow 1's climax depends on it.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Add to the Device card bullet: active = mauve tint + border + icon; meta <code>Active</code> in green; LED green pulsing.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Several regions have no behavior row</h3>
+              <span class="finding-location">EXPERIENCE.md; DESIGN.md L233, L279</span>
+            </header>
+            <div class="finding-note"><strong>Status: open.</strong> Progress card, Now Playing stage and Status LED lack rows; ambient-color sampling and fallback-cover selection sit in DESIGN.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Add EXPERIENCE rows for those regions; move sampling/selection logic there.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Transport confirmation toast unspecified</h3>
+              <span class="finding-location">EXPERIENCE.md L50, L54, L62, L163</span>
+            </header>
+            <div class="finding-note"><strong>Status: open.</strong> The row covers pending and failure but never success; Voice, Flow 2 and the verbatim list imply different strings.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Add: on confirmation, green toast <code>Playing</code> / <code>Paused</code> / <code>Next: &lt;title&gt;</code> / <code>Previous: &lt;title&gt;</code>.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Mode switch, Sync and Theme toggle not named components in DESIGN</h3>
+              <span class="finding-location">DESIGN.md L276, L286</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> Only clauses inside Header / Diagnostics drawer, under different names.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Break them out as named bullets matching EXPERIENCE.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">EXPERIENCE introduces visuals DESIGN never specifies</h3>
+              <span class="finding-location">EXPERIENCE.md L81, L88, L91, L96</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> <code>Simulator</code> tag, volume helper line, <code>Looking for devices…</code> placeholder, rate-limit countdown.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Add one DESIGN line each.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Auth-expired banner copy only paraphrased</h3>
+              <span class="finding-location">EXPERIENCE.md L94</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> No verbatim banner text.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Write the auth-expired banner verbatim.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Theme toggle <code>aria-pressed</code> with a flipping label</h3>
+              <span class="finding-location">EXPERIENCE.md L126</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> Changing label plus pressed state reads ambiguously.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Fixed label with <code>aria-pressed</code>, or drop <code>aria-pressed</code>.</div>
+          </article>
+        </div>
+      </details>
+    </section>
+    <section class="dimension">
+      <details>
+        <summary>
+          <h2>State coverage</h2>
+          <span class="verdict-pill verdict-adequate">adequate</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p>One surface, eight regions. First load, playing, paused, idle, no active / no devices, restricted, volume unavailable, pending, failed, rate limited, unreachable, Spotify unavailable, auth expired, artwork failure, simulator, recovered, focus, reduced motion and tab hidden/visible are all present.</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">"Controls disabled" is undefined</h3>
+              <span class="finding-location">EXPERIENCE.md L81, L92–94</span>
+            </header>
+            <div class="finding-note"><strong>Status: resolved.</strong> Unclear whether theme toggle, Debug dock, mode switch and Sync stay usable — they must, for diagnosis and Simulator fallback.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Define once: controls = transport, mute, fader, device cards; theme toggle and Debug stay live.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Idle state doesn't give the LED color</h3>
+              <span class="finding-location">EXPERIENCE.md L84; DESIGN.md L277</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong></div>
+            <div class="finding-fix"><strong>Fix:</strong> Name it (e.g., LED off/<code>surface2</code>).</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">No Muted row; partial-data fallback dropped</h3>
+              <span class="finding-location">EXPERIENCE.md › State Patterns</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> Track without title/artist has no rule.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Add a Muted row and a one-line missing-fields rule.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Simulator → Live re-entry unstated</h3>
+              <span class="finding-location">EXPERIENCE.md › State Patterns</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> Unclear whether it re-enters First load.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Say it re-enters First load.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Auth expired: polling behavior unstated</h3>
+              <span class="finding-location">EXPERIENCE.md L94</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> Decides whether the page self-recovers after redeploy.</div>
+            <div class="finding-fix"><strong>Fix:</strong> State whether polling stops.</div>
+          </article>
+        </div>
+      </details>
+    </section>
+    <section class="dimension">
+      <details>
+        <summary>
+          <h2>Visual reference coverage</h2>
+          <span class="verdict-pill verdict-strong">strong</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p>No <code>mockups/</code> or <code>wireframes/</code> in the workspace; <code>imports/</code> is empty. The one external visual source (root mockup HTML) is linked inline from both spines, each saying what it illustrates and what it does not, and each stating spine-wins. No orphans.</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding"><div class="finding-note">No findings.</div></article>
+        </div>
+      </details>
+    </section>
+    <section class="dimension">
+      <details>
+        <summary>
+          <h2>Bloat & overspecification</h2>
+          <span class="verdict-pill verdict-strong">strong</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p>The pair is lean. Tokens carry pixel values, prose stays at the level of rules, editorial voice is confined to Brand & Style.</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Transport keys row is a ~120-word single cell</h3>
+              <span class="finding-location">EXPERIENCE.md L62</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> Hard to diff and cite in stories.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Turn into a short sequence; keep "latest press wins" as its own line.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Foundation ¶3 restates the PRD vision</h3>
+              <span class="finding-location">EXPERIENCE.md L19</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong></div>
+            <div class="finding-fix"><strong>Fix:</strong> Keep only the decision it drives.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Responsive table repeats breakpoints as raw px</h3>
+              <span class="finding-location">EXPERIENCE.md L137–139</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> Invites drift.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Reference <code>{spacing.breakpoint-wide}</code> / <code>{spacing.breakpoint-narrow}</code>.</div>
+          </article>
+        </div>
+      </details>
+    </section>
+    <section class="dimension">
+      <details>
+        <summary>
+          <h2>Inheritance discipline</h2>
+          <span class="verdict-pill verdict-adequate">adequate</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p>Both <code>sources</code> entries resolve; FR/NFR citations match the PRD; glossary terms are used; color tokens named in EXPERIENCE all exist.</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Component names drift across and within the files</h3>
+              <span class="finding-location">both spines</span>
+            </header>
+            <div class="finding-note"><strong>Status: partly resolved.</strong> Debug dock/drawer/Diagnostics drawer; Theme toggle/theme pill; Status/connection/header LED; Now Playing stage/bay; Volume/Volume fader.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Pick one name per component and use it everywhere. Diagnostics drawer naming has been unified; the other pairs were not reported as fixed.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Touch-target floor conflicts with the visual source</h3>
+              <span class="finding-location">EXPERIENCE.md L130</span>
+            </header>
+            <div class="finding-note"><strong>Status: resolved.</strong> Theme pill and fader hit area are 36px in the mockup; DESIGN doesn't override.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Add <code>min-height: 44px</code> in DESIGN, or list as exceptions.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Live mode label inconsistent</h3>
+              <span class="finding-location">DESIGN.md L285; EXPERIENCE.md L71</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> <code>Live</code> vs <code>Connected to Live Pico API</code> vs <code>Live Pico API</code>.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Pick one label.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Brand casing mixed</h3>
+              <span class="finding-location">DESIGN.md L276</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> <code>PicoLoco</code> wordmark vs <code>picoloco</code> in copy.</div>
+            <div class="finding-fix"><strong>Fix:</strong> State the convention, or unify.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Copy says "speaker" where the glossary says "device"</h3>
+              <span class="finding-location">EXPERIENCE.md L34, L47, L84–85</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> Defensible but unstated.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Add one Voice and Tone line.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">EXPERIENCE.md frontmatter uses <code>title:</code></h3>
+              <span class="finding-location">EXPERIENCE.md frontmatter</span>
+            </header>
+            <div class="finding-note"><strong>Status: accepted (hobby scale).</strong> DESIGN and examples use <code>name:</code>.</div>
+            <div class="finding-fix"><strong>Fix:</strong> Rename to <code>name: picoloco</code>.</div>
+          </article>
+        </div>
+      </details>
+    </section>
+    <section class="dimension">
+      <details>
+        <summary>
+          <h2>Shape fit</h2>
+          <span class="verdict-pill verdict-strong">strong</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p>DESIGN.md sections appear in canonical order with nothing omitted; all EXPERIENCE.md required defaults are present, plus Responsive & Platform. Inspiration & Anti-patterns is omitted defensibly. No invented sections. Motion under Components is a mild but readable stretch.</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding"><div class="finding-note">No findings.</div></article>
+        </div>
+      </details>
+    </section>
+
+    <div class="mechanical">
+      <h3>Mechanical notes</h3>
+      <ul>
+        <li>No Mermaid in either file.</li>
+        <li>Frontmatter: DESIGN complete; EXPERIENCE has <code>title</code> instead of <code>name</code>.</li>
+        <li>All <code>{path.to.token}</code> references resolve. At review time slash-joined values and <code>sans</code>/<code>mono</code> were not resolver-consumable (since fixed).</li>
+        <li><code>colors.overlay0</code> / <code>overlay0-latte</code> defined but unreferenced (<code>play-hover-latte</code> is now referenced).</li>
+        <li><code>typography.readout.note</code> / <code>time.note</code> use <code>note</code> for a CSS feature; consider <code>fontVariantNumeric</code>.</li>
+        <li>Latte <code>play-fg-latte</code> on <code>mauve-latte</code> (≈4.8:1) passes; recording it is optional.</li>
+        <li>Ellipsis rule (single <code>…</code>) followed in both spines.</li>
+        <li>Cross-refs <code>DESIGN.md › Components</code> and <code>› Colors</code> resolve.</li>
+      </ul>
+    </div>
+
+    <footer class="report-footer">
+      <div class="meta">
+        <span>Rubric: docs/planning-artifacts/ux-designs/ux-picoloco-2026-11-29/review-rubric.md</span>
+        <span>Generated: 2026-11-29T20:28:03+02:00</span>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

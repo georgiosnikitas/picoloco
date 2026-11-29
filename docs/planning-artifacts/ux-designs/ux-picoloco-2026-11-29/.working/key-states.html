@@ -1,0 +1,2236 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="macchiato">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>picoloco — key states</title>
+  <style>
+    /* ==========================================================================
+       KEY STATES — picoloco web console (phone width)
+       Governing spine sections (check these when changing this sheet):
+         - EXPERIENCE.md › State Patterns
+         - EXPERIENCE.md › Component Patterns
+         - DESIGN.md › Components › State appearance
+       Mockup CSS below is copied verbatim from
+       mockups/picoloco_rp2350_spotify_connect_console.html (ambient backdrop,
+       debug dock/drawer and >=840px wide-layout rules omitted: panels are
+       phone-width). Additions follow at the end.
+       ========================================================================== */
+
+    /* ==========================================================================
+       PICOLOCO WEB CONSOLE — RP2350 SPOTIFY CONNECT REMOTE
+       Zero-Dependency Single-File Asset (Engineered for gzip in RP2350 Flash)
+       - Consumer-friendly control deck (Progress, Controls, Volume, Devices)
+       - Tiered frosted-glass shell + alpha-blended tactile inner controls
+       - Dual Themes: Catppuccin Macchiato (Dark) & Catppuccin Latte (Light)
+       - Dynamic 3x2 Speaker Grid + Chained AbortSignal RP2350 API Client
+       ========================================================================== */
+
+    :root,
+    [data-theme="macchiato"] {
+      /* Official Catppuccin Macchiato Palette (Default Dark Theme) */
+      --crust: #181926;
+      --mantle: #1e2030;
+      --base: #24273a;
+      --surface0: #363a4f;
+      --surface1: #494d64;
+      --surface2: #5b6078;
+      --overlay0: #6e738d;
+      --overlay2: #939ab7;
+      --subtext0: #a5adcb;
+      --subtext1: #b8c0e0;
+      --text: #cad3f5;
+      --lavender: #b7bdf8;
+      --blue: #8aadf4;
+      --teal: #8bd5ca;
+      --green: #a6da95;
+      --peach: #f5a97f;
+      --red: #ed8796;
+      --mauve: #c6a0f6;
+      --pink: #f5bde6;
+
+      /* Macchiato Tiered Frosted-Glass & Ambient Backdrop Tokens */
+      --ambient-filter: blur(64px) saturate(165%) brightness(0.75);
+      --ambient-opacity: 0.42;
+      --ambient-vignette:
+        radial-gradient(circle at 28% 36%, rgba(var(--ambient-rgb), 0.20) 0%, rgba(24, 25, 38, 0.72) 68%),
+        linear-gradient(180deg, rgba(24, 25, 38, 0.24) 0%, rgba(24, 25, 38, 0.86) 100%);
+
+      /* Outer Frosted Console Shell (Single GPU Blur Pass) */
+      --chassis-bg: rgba(36, 39, 58, 0.74);
+      --chassis-border: rgba(202, 211, 245, 0.14);
+      --chassis-shadow:
+        0 28px 72px rgba(10, 11, 20, 0.78),
+        0 0 0 1px rgba(24, 25, 38, 0.85),
+        inset 0 1px 0 rgba(255, 255, 255, 0.12);
+
+      /* Inner Panels & Glass Controls (Alpha-Blended — Zero Nested Blur) */
+      --bay-bg: rgba(30, 32, 48, 0.48);
+      --card-bg: rgba(36, 39, 58, 0.46);
+      --well-bg: rgba(24, 25, 38, 0.56);
+      --glass-control-bg: rgba(54, 58, 79, 0.56);
+      --glass-control-hover: rgba(73, 77, 100, 0.68);
+      --glass-border: rgba(202, 211, 245, 0.13);
+      --specular-rim: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      --well-shadow: inset 0 2px 6px rgba(12, 13, 22, 0.62);
+      --control-shadow: 0 4px 12px rgba(12, 13, 22, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+
+      /* Primary Solid Mauve Play/Pause Button */
+      --play-bg: #c6a0f6;
+      --play-hover: #d1b2f8;
+      --play-fg: #181926;
+      --play-border: rgba(255, 255, 255, 0.34);
+      --play-shadow: 0 6px 22px rgba(198, 160, 246, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+
+      /* Active Device Frosted Mauve Tint */
+      --device-active-bg: rgba(198, 160, 246, 0.16);
+      --device-active-shadow: 0 4px 16px rgba(198, 160, 246, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+
+      --dot-grid: rgba(183, 189, 248, 0.055);
+      --sleeve-shadow: 12px 18px 34px rgba(10, 11, 20, 0.82), 0 2px 6px rgba(10, 11, 20, 0.62);
+      --ambient-rgb: 198, 160, 246;
+
+      /* Fluid Record Sleeve Dimension (Mobile First) */
+      --sleeve-size: clamp(166px, 46vw, 196px);
+
+      /* System Font Stacks (Zero External Dependencies) */
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      --ease-tactile: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    [data-theme="latte"] {
+      /* Official Catppuccin Latte Palette (Light Theme) */
+      --crust: #dce0e8;
+      --mantle: #e6e9ef;
+      --base: #eff1f5;
+      --surface0: #ccd0da;
+      --surface1: #bcc0cc;
+      --surface2: #acb0be;
+      --overlay0: #9ca0b0;
+      --overlay2: #7c7f93;
+      --subtext0: #6c6f85;
+      --subtext1: #5c5f77;
+      --text: #4c4f69;
+      --lavender: #7287fd;
+      --blue: #1e66f5;
+      --teal: #179299;
+      --green: #40a02b;
+      --peach: #fe640b;
+      --red: #d20f39;
+      --mauve: #8839ef;
+      --pink: #ea76cb;
+
+      /* Latte Calibrated Frosted-Glass & Ambient Backdrop Tokens */
+      --ambient-filter: blur(64px) saturate(145%) brightness(1.04);
+      --ambient-opacity: 0.16;
+      --ambient-vignette:
+        radial-gradient(circle at 28% 36%, rgba(var(--ambient-rgb), 0.10) 0%, rgba(220, 224, 232, 0.42) 70%),
+        linear-gradient(180deg, rgba(239, 241, 245, 0.25) 0%, rgba(220, 224, 232, 0.62) 100%);
+
+      /* Outer Frosted Console Shell */
+      --chassis-bg: rgba(239, 241, 245, 0.88);
+      --chassis-border: #bcc0cc;
+      --chassis-shadow:
+        0 24px 60px rgba(76, 79, 105, 0.16),
+        0 0 0 1px rgba(188, 192, 204, 0.65),
+        inset 0 1px 0 rgba(255, 255, 255, 0.88);
+
+      /* Inner Panels & Glass Controls */
+      --bay-bg: rgba(230, 233, 239, 0.56);
+      --card-bg: rgba(239, 241, 245, 0.64);
+      --well-bg: rgba(220, 224, 232, 0.68);
+      --glass-control-bg: rgba(255, 255, 255, 0.62);
+      --glass-control-hover: rgba(255, 255, 255, 0.86);
+      --glass-border: #bcc0cc;
+      --specular-rim: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+      --well-shadow: inset 0 2px 5px rgba(76, 79, 105, 0.12);
+      --control-shadow: 0 3px 8px rgba(76, 79, 105, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+
+      /* Primary Solid Mauve Play/Pause Button */
+      --play-bg: #8839ef;
+      --play-hover: #782be0;
+      --play-fg: #eff1f5;
+      --play-border: rgba(255, 255, 255, 0.42);
+      --play-shadow: 0 6px 18px rgba(136, 57, 239, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.48);
+
+      /* Active Device Frosted Mauve Tint */
+      --device-active-bg: rgba(136, 57, 239, 0.12);
+      --device-active-shadow: 0 4px 14px rgba(136, 57, 239, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+
+      --dot-grid: rgba(76, 79, 105, 0.08);
+      --sleeve-shadow: 10px 16px 28px rgba(76, 79, 105, 0.24), 0 2px 6px rgba(76, 79, 105, 0.12);
+    }
+
+    /* Desktop Studio Console Record Sleeve Scaling (Prevents Mid-Width Clipping) */
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      min-height: 100%;
+      background-color: var(--crust);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.45;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+      transition: background-color 0.28s ease, color 0.28s ease;
+    }
+
+    body {
+      background-image: radial-gradient(var(--dot-grid) 1px, transparent 1px);
+      background-size: 18px 18px;
+      padding: 14px 12px 36px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+
+    /* ==========================================================================
+       OUTER FROSTED-GLASS CONSOLE SHELL
+       - Single backdrop-filter blur pass on outer shell for 60fps mobile
+       - Mobile (< 840px): 440px compact vertical card
+       - Desktop (>= 840px): 1040px two-column studio console
+       ========================================================================== */
+    .console-chassis {
+      width: 100%;
+      max-width: 440px;
+      background: var(--chassis-bg);
+      backdrop-filter: blur(18px) saturate(145%);
+      -webkit-backdrop-filter: blur(18px) saturate(145%);
+      border: 1px solid var(--chassis-border);
+      border-radius: 22px;
+      box-shadow: var(--chassis-shadow);
+      padding: 14px;
+      position: relative;
+      z-index: 1;
+      transition: max-width 0.3s var(--ease-tactile), background 0.28s ease, border-color 0.28s ease;
+    }
+
+    /* Subtle Corner Accent Fasteners */
+    .screw {
+      position: absolute;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--crust);
+      border: 1px solid var(--glass-border);
+      pointer-events: none;
+    }
+    .screw::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 1px;
+      right: 1px;
+      height: 1px;
+      background: var(--overlay0);
+      transform: rotate(-35deg);
+    }
+    .screw.tl { top: 9px; left: 9px; }
+    .screw.tr { top: 9px; right: 9px; }
+    .screw.bl { bottom: 9px; left: 9px; }
+    .screw.br { bottom: 9px; right: 9px; }
+
+    /* ==========================================================================
+       1. TOP HEADER BAR
+       ========================================================================== */
+    .hw-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--bay-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 14px;
+      padding: 10px 14px;
+      box-shadow: var(--specular-rim);
+      margin-bottom: 14px;
+    }
+
+    .brand-cluster {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14.5px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .brand-mark {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      display: grid;
+      place-items: center;
+      box-shadow: var(--well-shadow);
+    }
+
+    .mdns-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 999px;
+      padding: 4px 11px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--subtext1);
+      box-shadow: var(--well-shadow);
+    }
+
+    .led {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+      transition: background 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .led-green {
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+      animation: pulseLed 2.6s infinite ease-in-out;
+    }
+
+    .led-peach {
+      background: var(--peach);
+      box-shadow: 0 0 8px var(--peach);
+    }
+
+    .led-mauve {
+      background: var(--mauve);
+      box-shadow: 0 0 8px var(--mauve);
+    }
+
+    .led-red {
+      background: var(--red);
+      box-shadow: 0 0 8px var(--red);
+    }
+
+    .led-off {
+      background: var(--surface2);
+    }
+
+    @keyframes pulseLed {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.55; transform: scale(0.92); }
+    }
+
+    /* Frosted Theme Pill ("Macchiato" / "Latte" + Shortcut 'T') */
+    .theme-pill-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      background: var(--glass-control-bg);
+      color: var(--text);
+      border: 1px solid var(--glass-border);
+      border-radius: 999px;
+      padding: 6px 12px;
+      min-height: 36px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: var(--control-shadow);
+      transition: transform 0.1s var(--ease-tactile), border-color 0.15s ease, background 0.2s ease;
+      user-select: none;
+      margin-left: auto;
+    }
+
+    .theme-pill-btn:hover {
+      background: var(--glass-control-hover);
+      border-color: var(--lavender);
+    }
+
+    .theme-pill-btn:active {
+      transform: translateY(1px) scale(0.97);
+    }
+
+    .theme-pill-btn svg {
+      color: var(--mauve);
+      flex-shrink: 0;
+    }
+
+    [data-theme="latte"] .theme-pill-btn svg {
+      color: var(--peach);
+    }
+
+    .keycap-hint {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 4px;
+      padding: 0 5px;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      line-height: 1.5;
+      color: var(--subtext0);
+    }
+
+    /* ==========================================================================
+       2. RESPONSIVE STUDIO CONSOLE GRID (LEFT VISUAL STAGE | RIGHT CONTROL DECK)
+       ========================================================================== */
+    .rack-main-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 14px;
+    }
+
+    .rack-bay {
+      min-width: 0;
+      background: var(--bay-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 16px;
+      padding: 15px;
+      box-shadow: var(--specular-rim);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .bay-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--subtext0);
+      margin-bottom: 14px;
+    }
+
+    .active-output-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 999px;
+      padding: 3px 10px;
+      color: var(--teal);
+      font-size: 11px;
+      font-weight: 600;
+      max-width: 210px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* ==========================================================================
+       LEFT BAY: SQUARE RECORD SLEEVE + EMERGING SPINNING VINYL + VISUALIZER
+       ========================================================================== */
+    .visual-stage {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 6px 0 8px;
+      width: 100%;
+    }
+
+    .stage-glow {
+      position: absolute;
+      width: calc(var(--sleeve-size) * 1.15);
+      height: calc(var(--sleeve-size) * 0.92);
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(var(--ambient-rgb), 0.34) 0%, transparent 70%);
+      filter: blur(24px);
+      pointer-events: none;
+      transition: background 0.7s ease;
+    }
+
+    .record-assembly {
+      position: relative;
+      width: calc(var(--sleeve-size) * 1.48);
+      max-width: 100%;
+      height: var(--sleeve-size);
+      display: flex;
+      align-items: center;
+      user-select: none;
+    }
+
+    .vinyl-carriage {
+      position: absolute;
+      top: calc(var(--sleeve-size) * 0.04);
+      left: 0;
+      width: calc(var(--sleeve-size) * 0.92);
+      height: calc(var(--sleeve-size) * 0.92);
+      z-index: 1;
+      transform: translateX(calc(var(--sleeve-size) * 0.24));
+      transition: transform 0.65s var(--ease-tactile);
+      will-change: transform;
+    }
+
+    .vinyl-carriage.is-playing {
+      transform: translateX(calc(var(--sleeve-size) * 0.56));
+    }
+
+    .vinyl-disc {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      background:
+        radial-gradient(circle at 50% 50%, transparent 33%, rgba(198, 160, 246, 0.20) 34%, transparent 35.5%),
+        repeating-radial-gradient(
+          circle at 50% 50%,
+          #181926 0px,
+          #181926 2px,
+          #24273a 3px,
+          #181926 4px
+        );
+      border: 1px solid rgba(183, 189, 248, 0.32);
+      box-shadow:
+        0 14px 30px rgba(10, 11, 20, 0.68),
+        inset 0 0 16px rgba(10, 11, 20, 0.94);
+      display: grid;
+      place-items: center;
+      animation: spinPlatter 14s linear infinite;
+      animation-play-state: running;
+    }
+
+    .vinyl-disc.paused {
+      animation-play-state: paused;
+    }
+
+    .vinyl-disc::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      background: conic-gradient(
+        from 26deg,
+        transparent 0deg,
+        rgba(183, 189, 248, 0.24) 20deg,
+        rgba(198, 160, 246, 0.16) 34deg,
+        transparent 52deg,
+        transparent 182deg,
+        rgba(198, 160, 246, 0.20) 204deg,
+        rgba(183, 189, 248, 0.14) 218deg,
+        transparent 236deg
+      );
+      pointer-events: none;
+    }
+
+    @keyframes spinPlatter {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+
+    .vinyl-center-label {
+      position: relative;
+      width: 38%;
+      height: 38%;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, rgba(var(--ambient-rgb), 0.94), rgba(var(--ambient-rgb), 0.45) 75%, #181926 100%);
+      border: 2px solid #181926;
+      box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.28);
+      overflow: hidden;
+      z-index: 2;
+    }
+
+    .vinyl-center-label img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .vinyl-center-label::after {
+      content: "";
+      position: absolute;
+      inset: 4px;
+      border-radius: 50%;
+      border: 1px dashed rgba(255, 255, 255, 0.35);
+      pointer-events: none;
+    }
+
+    .spindle-cap {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 15px;
+      height: 15px;
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #5b6078, #181926);
+      border: 1.5px solid rgba(202, 211, 245, 0.42);
+      z-index: 4;
+    }
+
+    .spindle-cap::after {
+      content: "";
+      position: absolute;
+      inset: 3.5px;
+      border-radius: 50%;
+      background: #181926;
+    }
+
+    .album-sleeve {
+      position: relative;
+      width: var(--sleeve-size);
+      height: var(--sleeve-size);
+      border-radius: 10px;
+      overflow: hidden;
+      z-index: 3;
+      background: var(--mantle);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--sleeve-shadow);
+      flex-shrink: 0;
+    }
+
+    /* Left Spine Crease & Specular Edge Bevel Highlight */
+    .album-sleeve::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: 12px;
+      background: linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0.32) 0%,
+        rgba(24, 25, 38, 0.44) 38%,
+        rgba(255, 255, 255, 0.16) 65%,
+        transparent 100%
+      );
+      z-index: 4;
+      pointer-events: none;
+    }
+
+    .album-sleeve::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.38),
+        inset -3px 0 9px rgba(24, 25, 38, 0.40),
+        inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+      z-index: 4;
+      pointer-events: none;
+    }
+
+    .album-cover-media {
+      width: 100%;
+      height: 100%;
+      position: relative;
+      z-index: 2;
+    }
+
+    .album-cover-media img {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: cover;
+    }
+
+    /* Animated 5-Bar Spectrum Visualizer (Pauses cleanly when playback is paused) */
+    .visualizer-strip {
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      gap: 5px;
+      height: 26px;
+      margin: 16px 0 10px;
+      padding: 4px 12px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 999px;
+      box-shadow: var(--well-shadow);
+    }
+
+    .viz-bar {
+      width: 4px;
+      height: 14px;
+      border-radius: 2px;
+      background: linear-gradient(180deg, var(--pink) 0%, var(--mauve) 55%, var(--teal) 100%);
+      transform-origin: bottom center;
+      animation: eqBounce 0.72s ease-in-out infinite alternate;
+      animation-play-state: running;
+    }
+
+    .viz-bar:nth-child(1) { animation-duration: 0.64s; animation-delay: -0.10s; }
+    .viz-bar:nth-child(2) { animation-duration: 0.52s; animation-delay: -0.32s; }
+    .viz-bar:nth-child(3) { animation-duration: 0.76s; animation-delay: -0.18s; }
+    .viz-bar:nth-child(4) { animation-duration: 0.58s; animation-delay: -0.44s; }
+    .viz-bar:nth-child(5) { animation-duration: 0.68s; animation-delay: -0.24s; }
+
+    @keyframes eqBounce {
+      0% { transform: scaleY(0.28); }
+      100% { transform: scaleY(1); }
+    }
+
+    .visualizer-strip.paused .viz-bar {
+      animation-play-state: paused;
+      transform: scaleY(0.24);
+      background: var(--surface2);
+    }
+
+    .track-meta {
+      text-align: center;
+      padding: 0 6px;
+      min-width: 0;
+    }
+
+    .track-title {
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      margin-bottom: 3px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .track-artist {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--subtext0);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* ==========================================================================
+       RIGHT BAY: CONTROL DECK (Progress, Controls, Volume, Devices)
+       ========================================================================== */
+    .control-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      justify-content: space-between;
+    }
+
+    .control-card {
+      background: var(--card-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 13px;
+      padding: 11px 13px;
+      box-shadow: var(--specular-rim);
+    }
+
+    .card-label-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      color: var(--subtext1);
+      margin-bottom: 8px;
+    }
+
+    .card-sub-meta {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--subtext0);
+    }
+
+    /* 1. Read-Only Progress Meter */
+    .progress-well {
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 10px;
+      padding: 10px 12px 8px;
+      box-shadow: var(--well-shadow);
+    }
+
+    .progress-rail {
+      position: relative;
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--crust);
+      border: 1px solid var(--glass-border);
+      overflow: hidden;
+      margin-bottom: 7px;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--mauve) 0%, var(--pink) 55%, var(--lavender) 100%);
+      box-shadow: 0 0 10px rgba(var(--ambient-rgb), 0.45);
+      transition: width 0.35s linear;
+    }
+
+    .time-row {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--subtext1);
+    }
+
+    /* 2. Tiered Mechanical Controls: Frosted Prev/Next + Solid Mauve Play/Pause */
+    .transport-well {
+      display: grid;
+      grid-template-columns: 1fr 1.38fr 1fr;
+      gap: 9px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 12px;
+      padding: 8px;
+      box-shadow: var(--well-shadow);
+    }
+
+    .hw-key {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-height: 56px;
+      background: var(--glass-control-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 11px;
+      color: var(--text);
+      cursor: pointer;
+      box-shadow: var(--control-shadow);
+      transition: transform 0.1s var(--ease-tactile), background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      user-select: none;
+    }
+
+    .hw-key:hover {
+      background: var(--glass-control-hover);
+      border-color: var(--lavender);
+    }
+
+    .hw-key:active {
+      transform: translateY(2px) scale(0.97);
+    }
+
+    .hw-key svg {
+      width: 20px;
+      height: 20px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2.1;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .shortcut-cap {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      color: var(--subtext0);
+    }
+
+    /* Primary Play/Pause Button: Solid Mauve with Specular Rim & Mauve Glow */
+    .hw-key.play-actuator {
+      background: var(--play-bg);
+      border-color: var(--play-border);
+      color: var(--play-fg);
+      box-shadow: var(--play-shadow);
+    }
+
+    .hw-key.play-actuator:hover {
+      background: var(--play-hover);
+      border-color: var(--play-border);
+    }
+
+    .hw-key.play-actuator svg {
+      width: 23px;
+      height: 23px;
+      fill: currentColor;
+      stroke: none;
+    }
+
+    .hw-key.play-actuator .shortcut-cap {
+      background: rgba(24, 25, 38, 0.22);
+      border-color: rgba(24, 25, 38, 0.28);
+      color: var(--play-fg);
+    }
+
+    [data-theme="latte"] .hw-key.play-actuator .shortcut-cap {
+      background: rgba(255, 255, 255, 0.24);
+      border-color: rgba(255, 255, 255, 0.34);
+      color: var(--play-fg);
+    }
+
+    /* 3. Precision 36px-Tall Volume Slider + Frosted Mute Button ('M') */
+    .volume-deck {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .vol-mute-btn {
+      position: relative;
+      width: 46px;
+      height: 46px;
+      flex-shrink: 0;
+      border-radius: 10px;
+      background: var(--glass-control-bg);
+      border: 1px solid var(--glass-border);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      cursor: pointer;
+      box-shadow: var(--control-shadow);
+      transition: transform 0.1s ease, border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+    }
+
+    .vol-mute-btn:hover {
+      background: var(--glass-control-hover);
+      border-color: var(--lavender);
+    }
+
+    .vol-mute-btn:active {
+      transform: translateY(1px) scale(0.96);
+    }
+
+    .vol-mute-btn.muted {
+      color: var(--red);
+      border-color: var(--red);
+    }
+
+    .mute-key-tag {
+      font-family: var(--font-mono);
+      font-size: 8.5px;
+      font-weight: 700;
+      color: var(--subtext0);
+      line-height: 1;
+    }
+
+    .fader-housing {
+      position: relative;
+      flex: 1;
+      height: 46px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 10px;
+      padding: 0 15px;
+      display: flex;
+      align-items: center;
+      box-shadow: var(--well-shadow);
+    }
+
+    .fader-hit-area {
+      position: relative;
+      width: 100%;
+      min-height: 36px;
+      padding: 14px 0;
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+      touch-action: none;
+      user-select: none;
+    }
+
+    .fader-ticks {
+      position: absolute;
+      left: 15px;
+      right: 15px;
+      bottom: 4px;
+      height: 4px;
+      display: flex;
+      justify-content: space-between;
+      pointer-events: none;
+    }
+
+    .fader-ticks span {
+      width: 1px;
+      height: 100%;
+      background: var(--surface2);
+      opacity: 0.5;
+    }
+
+    .fader-ticks span:nth-child(5n+1) {
+      height: 6px;
+      opacity: 0.9;
+    }
+
+    .fader-slot {
+      position: relative;
+      width: 100%;
+      height: 5px;
+      background: var(--crust);
+      border-radius: 3px;
+      border: 1px solid var(--glass-border);
+    }
+
+    .fader-active-bar {
+      position: absolute;
+      left: -1px;
+      top: -1px;
+      bottom: -1px;
+      width: 74%;
+      background: linear-gradient(90deg, var(--lavender) 0%, var(--mauve) 100%);
+      border-radius: 3px;
+    }
+
+    .fader-cap {
+      position: absolute;
+      top: 50%;
+      left: 74%;
+      width: 22px;
+      height: 28px;
+      transform: translate(-50%, -50%);
+      border-radius: 6px;
+      background: var(--base);
+      border: 1.5px solid var(--mauve);
+      box-shadow: var(--control-shadow);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+    }
+
+    .fader-cap::before,
+    .fader-cap::after {
+      content: "";
+      width: 1.5px;
+      height: 11px;
+      background: var(--subtext1);
+      border-radius: 1px;
+    }
+
+    .vol-readout {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--mauve);
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 6px;
+      padding: 2px 8px;
+      min-width: 48px;
+      text-align: center;
+    }
+
+    /* 4. Dynamic 3x2 Devices Grid (#device-grid) */
+    .devices-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    @media (max-width: 350px) {
+      .devices-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    .device-card {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+      background: var(--glass-control-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 11px;
+      padding: 8px 10px;
+      cursor: pointer;
+      text-align: left;
+      color: var(--text);
+      box-shadow: var(--control-shadow);
+      transition: transform 0.12s var(--ease-tactile), border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+      min-height: 50px;
+    }
+
+    .device-card:hover {
+      background: var(--glass-control-hover);
+      border-color: var(--lavender);
+    }
+
+    .device-card:active {
+      transform: scale(0.98);
+    }
+
+    /* Active Device Card: Frosted Mauve Tint + Specular Top Rim + Green Pulse */
+    .device-card.active {
+      background: var(--device-active-bg);
+      border-color: var(--mauve);
+      box-shadow: var(--device-active-shadow);
+    }
+
+    .device-card.transferring {
+      border-color: var(--peach);
+    }
+
+    .device-icon-box {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      display: grid;
+      place-items: center;
+      color: var(--subtext0);
+      flex-shrink: 0;
+    }
+
+    .device-card.active .device-icon-box {
+      color: var(--mauve);
+      border-color: var(--mauve);
+    }
+
+    .device-info {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .device-name {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .device-meta {
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--subtext0);
+      margin-top: 1px;
+    }
+
+    .device-card.active .device-meta {
+      color: var(--green);
+      font-weight: 700;
+    }
+
+    .devices-empty-state {
+      grid-column: 1 / -1;
+      background: var(--well-bg);
+      border: 1px dashed var(--glass-border);
+      border-radius: 10px;
+      padding: 14px 12px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--subtext0);
+    }
+
+    /* Non-Intrusive Status Toast */
+    .hw-toast {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translate(-50%, 80px);
+      background: var(--mantle);
+      border: 1px solid var(--mauve);
+      border-radius: 11px;
+      padding: 8px 15px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      z-index: 50;
+      opacity: 0;
+      pointer-events: none;
+      transition: transform 0.25s var(--ease-tactile), opacity 0.25s ease;
+    }
+
+    .hw-toast.visible {
+      transform: translate(-50%, 0);
+      opacity: 1;
+    }
+
+    /* ==========================================================================
+       ACCESSIBILITY: REDUCED MOTION SUPPORT
+       ========================================================================== */
+    @media (prefers-reduced-motion: reduce) {
+      .vinyl-disc,
+      .viz-bar,
+      .led-green {
+        animation: none !important;
+      }
+
+      .vinyl-carriage,
+      .ambient-backdrop,
+      .console-chassis,
+      .telemetry-drawer,
+      .dock-chevron,
+      .progress-fill,
+      .hw-toast,
+      .hw-key,
+      .device-card {
+        transition: none !important;
+      }
+    }
+
+    /* ==========================================================================
+       KEY-STATES ADDITIONS (not in the mockup)
+       Source: DESIGN.md › Components › State appearance; DESIGN.md › Colors
+       (Latte text-safe variants); EXPERIENCE.md › Accessibility Floor (focus).
+       ========================================================================== */
+    :root,
+    [data-theme="macchiato"] {
+      --green-text: #a6da95;
+      --peach-text: #f5a97f;
+      --red-text: #ed8796;
+      --teal-text: #8bd5ca;
+    }
+
+    [data-theme="latte"] {
+      --green-text: #2d711e;
+      --peach-text: #aa4207;
+      --red-text: #c50e35;
+      --teal-text: #116e74;
+    }
+
+    .status-playing { color: var(--green-text); }
+    .status-paused { color: var(--peach-text); }
+    .active-output-pill { color: var(--teal-text); }
+    .device-card.active .device-meta { color: var(--green-text); }
+
+    /* Error message in title area: title in text, artist in red */
+    .track-artist.is-error { color: var(--red-text); }
+
+    /* Focus (keyboard) — .focus-demo pins the :focus-visible look for this static sheet */
+    .hw-key:focus-visible,
+    .device-card:focus-visible,
+    .vol-mute-btn:focus-visible,
+    .fader-hit-area:focus-visible,
+    .theme-pill-btn:focus-visible,
+    .focus-demo {
+      outline: 2px solid var(--lavender);
+      outline-offset: 2px;
+    }
+
+    /* Pending: peach 1.5px border, keycap dims to 60%, no icon swap */
+    .hw-key[aria-busy="true"] {
+      border: 1.5px solid var(--peach);
+    }
+
+    .hw-key[aria-busy="true"] .shortcut-cap {
+      opacity: 0.6;
+    }
+
+    /* Disabled: 40% opacity, no hover or press, not-allowed cursor */
+    .hw-key:disabled,
+    .vol-mute-btn:disabled,
+    .device-card[aria-disabled="true"],
+    .fader-housing.is-disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .hw-key:disabled:hover,
+    .vol-mute-btn:disabled:hover,
+    .device-card[aria-disabled="true"]:hover {
+      background: var(--glass-control-bg);
+      border-color: var(--glass-border);
+    }
+
+    .hw-key.play-actuator:disabled:hover {
+      background: var(--play-bg);
+      border-color: var(--play-border);
+    }
+
+    .hw-key:disabled:active,
+    .vol-mute-btn:disabled:active,
+    .device-card[aria-disabled="true"]:active {
+      transform: none;
+    }
+
+    .fader-housing.is-disabled .fader-hit-area {
+      cursor: not-allowed;
+    }
+
+    .fader-housing.is-disabled .fader-cap {
+      border-color: var(--glass-border);
+    }
+
+    /* Restricted device: lock glyph in place of the LED */
+    .device-lock {
+      color: var(--subtext0);
+      flex-shrink: 0;
+    }
+
+    /* Volume unavailable helper line (card-sub-meta type) */
+    .vol-helper {
+      margin-top: 8px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--subtext0);
+    }
+
+    /* ==========================================================================
+       GALLERY FRAME (presentation only — not part of the product)
+       ========================================================================== */
+    body {
+      display: block;
+      padding: 28px 20px 48px;
+    }
+
+    .gallery-head {
+      max-width: 1300px;
+      margin: 0 auto 22px;
+    }
+
+    .gallery-head h2 {
+      font-size: 18px;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+    }
+
+    .gallery-head p {
+      font-size: 12px;
+      color: var(--subtext0);
+    }
+
+    .gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(min(400px, 100%), 400px));
+      justify-content: center;
+      align-items: start;
+      gap: 34px 28px;
+      max-width: 1300px;
+      margin: 0 auto;
+    }
+
+    .state-panel {
+      min-width: 0;
+    }
+
+    .state-panel figcaption {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 4px 8px;
+      font-size: 13px;
+      color: var(--text);
+      margin-bottom: 10px;
+      min-height: 52px;
+    }
+
+    .cap-num {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--subtext0);
+    }
+
+    .cap-note {
+      flex-basis: 100%;
+      font-size: 11.5px;
+      color: var(--subtext0);
+    }
+
+    .phone-frame {
+      position: relative;
+      width: 100%;
+      max-width: 400px;
+      padding: 14px 12px;
+      border-radius: 26px;
+      border: 1px solid var(--chassis-border);
+      background-color: var(--crust);
+      background-image: radial-gradient(var(--dot-grid) 1px, transparent 1px);
+      background-size: 18px 18px;
+      color: var(--text);
+      overflow: hidden;
+    }
+
+    .phone-frame.has-toast {
+      padding-bottom: 66px;
+    }
+
+    .phone-frame .hw-toast {
+      position: absolute;
+      max-width: calc(100% - 24px);
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="gallery-head">
+    <h2>picoloco — key UI states</h2>
+    <p>Phone-width excerpts. Spine: EXPERIENCE.md › State Patterns, Component Patterns · DESIGN.md › Components › State appearance.</p>
+  </div>
+  <div class="gallery">
+  <figure class="state-panel">
+    <figcaption><span class="cap-num">1</span> <strong>Pending command</strong><span class="cap-note">Next pressed: peach border, keycap dimmed, aria-busy. Title and icon wait for the poll.</span></figcaption>
+    <div class="phone-frame has-toast" data-theme="macchiato">
+    <main class="console-chassis" aria-label="Pending command">
+      <span class="screw tl" aria-hidden="true"></span>
+      <span class="screw tr" aria-hidden="true"></span>
+      <span class="screw bl" aria-hidden="true"></span>
+      <span class="screw br" aria-hidden="true"></span>
+      <section class="rack-bay" aria-label="Playback Controls">
+        <div class="control-stack">
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Progress</span>
+            </div>
+            <div class="progress-well" role="progressbar" aria-valuemin="0" aria-valuemax="713" aria-valuenow="168" aria-valuetext="2:48 of 11:53">
+              <div class="progress-rail">
+                <div class="progress-fill" style="width: 23.6%;"></div>
+              </div>
+              <div class="time-row">
+                <span>02:48</span>
+                <span>11:53</span>
+              </div>
+            </div>
+          </div>
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Controls</span>
+            </div>
+            <div class="transport-well">
+              <button type="button" class="hw-key" aria-label="Previous track">
+                <svg viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"></polygon><line x1="5" y1="19" x2="5" y2="5"></line></svg>
+                <span class="shortcut-cap">←</span>
+              </button>
+              <button type="button" class="hw-key play-actuator" aria-label="Pause">
+                <svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>
+                <span class="shortcut-cap">Space</span>
+              </button>
+              <button type="button" class="hw-key" aria-label="Next track" aria-busy="true">
+                <svg viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19"></line></svg>
+                <span class="shortcut-cap">→</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <div class="hw-toast visible" role="status" aria-live="polite">
+      <span class="led led-peach" aria-hidden="true"></span>
+      <span>Sending…</span>
+    </div>
+    </div>
+  </figure>
+  <figure class="state-panel">
+    <figcaption><span class="cap-num">2</span> <strong>Device transferring</strong><span class="cap-note">Card stays peach until a poll shows it active.</span></figcaption>
+    <div class="phone-frame has-toast" data-theme="macchiato">
+    <main class="console-chassis" aria-label="Device transferring">
+      <span class="screw tl" aria-hidden="true"></span>
+      <span class="screw tr" aria-hidden="true"></span>
+      <span class="screw bl" aria-hidden="true"></span>
+      <span class="screw br" aria-hidden="true"></span>
+      <section class="rack-bay" aria-label="Playback Controls">
+        <div class="control-stack">
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Devices</span>
+              <span class="card-sub-meta">6 available</span>
+            </div>
+            <div class="devices-grid">
+              <button type="button" class="device-card active" aria-pressed="true">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">MacBook Pro M4</div>
+                  <div class="device-meta">Active</div>
+                </div>
+                <span class="led led-green" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="device-card transferring" aria-pressed="false">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="14" r="4"/><line x1="12" y1="6" x2="12.01" y2="6"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">Living Room Sonos</div>
+                  <div class="device-meta">Connecting…</div>
+                </div>
+                <span class="led led-peach" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="device-card" aria-pressed="false">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">iPhone 15</div>
+                  <div class="device-meta">Smartphone</div>
+                </div>
+                <span class="led led-off" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="device-card" aria-pressed="false">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="14" r="4"/><line x1="12" y1="6" x2="12.01" y2="6"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">Desk Audio</div>
+                  <div class="device-meta">Speaker</div>
+                </div>
+                <span class="led led-off" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="device-card" aria-pressed="false">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><polyline points="8 21 12 17 16 21"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">Lounge TV</div>
+                  <div class="device-meta">TV</div>
+                </div>
+                <span class="led led-off" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="device-card" aria-pressed="false">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">Kitchen Speaker</div>
+                  <div class="device-meta">CastAudio</div>
+                </div>
+                <span class="led led-off" aria-hidden="true"></span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <div class="hw-toast visible" role="status" aria-live="polite">
+      <span class="led led-peach" aria-hidden="true"></span>
+      <span>Switching to Living Room Sonos…</span>
+    </div>
+    </div>
+  </figure>
+  <figure class="state-panel">
+    <figcaption><span class="cap-num">3</span> <strong>Restricted device + volume unavailable</strong><span class="cap-note">Restricted card is disabled with a lock; fader and mute disabled, readout “—”.</span></figcaption>
+    <div class="phone-frame" data-theme="macchiato">
+    <main class="console-chassis" aria-label="Restricted device + volume unavailable">
+      <span class="screw tl" aria-hidden="true"></span>
+      <span class="screw tr" aria-hidden="true"></span>
+      <span class="screw bl" aria-hidden="true"></span>
+      <span class="screw br" aria-hidden="true"></span>
+      <section class="rack-bay" aria-label="Playback Controls">
+        <div class="control-stack">
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Volume</span>
+              <span class="vol-readout">—</span>
+            </div>
+            <div class="volume-deck">
+              <button type="button" class="vol-mute-btn" aria-label="Mute" aria-pressed="false" disabled>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                  <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                </svg>
+                <span class="mute-key-tag">M</span>
+              </button>
+              <div class="fader-housing is-disabled">
+                <div class="fader-hit-area" role="slider" aria-label="Volume level" aria-valuemin="0" aria-valuemax="100" aria-disabled="true" aria-describedby="vol-help-p3">
+                  <div class="fader-slot">
+                    <div class="fader-active-bar" style="width: 0%;"></div>
+                    <div class="fader-cap" style="left: 0%;"></div>
+                  </div>
+                </div>
+                <div class="fader-ticks" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+              </div>
+            </div>
+            <p class="vol-helper" id="vol-help-p3">Volume not available on this device.</p>
+          </div>
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Devices</span>
+              <span class="card-sub-meta">6 available</span>
+            </div>
+            <div class="devices-grid">
+              <button type="button" class="device-card" aria-pressed="false">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">MacBook Pro M4</div>
+                  <div class="device-meta">Computer</div>
+                </div>
+                <span class="led led-off" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="device-card" aria-pressed="false">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="14" r="4"/><line x1="12" y1="6" x2="12.01" y2="6"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">Living Room Sonos</div>
+                  <div class="device-meta">Speaker</div>
+                </div>
+                <span class="led led-off" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="device-card" aria-pressed="false">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">iPhone 15</div>
+                  <div class="device-meta">Smartphone</div>
+                </div>
+                <span class="led led-off" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="device-card" aria-pressed="false">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="14" r="4"/><line x1="12" y1="6" x2="12.01" y2="6"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">Desk Audio</div>
+                  <div class="device-meta">Speaker</div>
+                </div>
+                <span class="led led-off" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="device-card active" aria-pressed="true">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><polyline points="8 21 12 17 16 21"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">Lounge TV</div>
+                  <div class="device-meta">Active</div>
+                </div>
+                <span class="led led-green" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="device-card" aria-pressed="false" aria-disabled="true" aria-describedby="restricted-p3">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">Kitchen Speaker</div>
+                  <div class="device-meta" id="restricted-p3">Restricted</div>
+                </div>
+                <svg class="device-lock" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    
+    </div>
+  </figure>
+  <figure class="state-panel">
+    <figcaption><span class="cap-num">4</span> <strong>Authorization expired</strong><span class="cap-note">LED red; message in the title area; vinyl tucked, visualizer frozen; transport disabled.</span></figcaption>
+    <div class="phone-frame" data-theme="macchiato">
+    <main class="console-chassis" aria-label="Authorization expired">
+      <span class="screw tl" aria-hidden="true"></span>
+      <span class="screw tr" aria-hidden="true"></span>
+      <span class="screw bl" aria-hidden="true"></span>
+      <span class="screw br" aria-hidden="true"></span>
+      <header class="hw-header">
+        <div class="brand-cluster">
+          <div class="brand-title">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--mauve)" stroke-width="2.4" stroke-linecap="round">
+                <circle cx="12" cy="12" r="9"></circle>
+                <circle cx="12" cy="12" r="3" fill="var(--green)" stroke="none"></circle>
+              </svg>
+            </span>
+            <span>PicoLoco</span>
+          </div>
+          <span class="mdns-badge" title="Local Console Address">
+            <span class="led led-red" aria-hidden="true"></span>
+            <span>picoloco.local</span>
+          </span>
+        </div>
+        <button type="button" class="theme-pill-btn" aria-pressed="false" aria-label="Theme: Macchiato">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></svg>
+          <span>Macchiato</span>
+          <span class="keycap-hint">T</span>
+        </button>
+      </header>
+      <div class="rack-main-grid">
+      <section class="rack-bay" aria-label="Now Playing Stage">
+        
+        <div class="visual-stage">
+          <div class="stage-glow" aria-hidden="true"></div>
+          <div class="record-assembly">
+            <div class="vinyl-carriage">
+              <div class="vinyl-disc paused">
+                <div class="vinyl-center-label"><svg viewBox="0 0 250 250" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+<defs><radialGradient id="bg-p4-l" cx="50%" cy="48%" r="70%"><stop offset="0%" stop-color="#c6a0f6" stop-opacity="0.28"/><stop offset="55%" stop-color="#24273a"/><stop offset="100%" stop-color="#181926"/></radialGradient></defs>
+<rect width="250" height="250" fill="url(#bg-p4-l)"/>
+<circle cx="125" cy="125" r="88" fill="none" stroke="#c6a0f6" stroke-width="1.8" stroke-opacity="0.85"/>
+<circle cx="125" cy="125" r="68" fill="none" stroke="#f5bde6" stroke-width="1.2" stroke-dasharray="3 4"/>
+<polygon points="125,36 198,182 44,88 206,88 52,182" fill="none" stroke="#c6a0f6" stroke-width="2.1"/>
+<polygon points="125,214 198,68 44,162 206,162 52,68" fill="none" stroke="#b7bdf8" stroke-width="1.3" stroke-opacity="0.8"/>
+<circle cx="125" cy="125" r="14" fill="#24273a" stroke="#c6a0f6" stroke-width="1.8"/>
+<circle cx="125" cy="125" r="4.5" fill="#c6a0f6"/>
+<text x="16" y="24" fill="#c6a0f6" font-family="monospace" font-size="8.5" font-weight="bold" letter-spacing="1.8">FI // 02</text>
+<text x="174" y="234" fill="#f5bde6" font-family="monospace" font-size="8" font-weight="bold" letter-spacing="1.4">7/8 POLY</text>
+</svg></div>
+                <div class="spindle-cap" aria-hidden="true"></div>
+              </div>
+            </div>
+            <div class="album-sleeve">
+              <div class="album-cover-media"><svg viewBox="0 0 250 250" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+<defs><radialGradient id="bg-p4-s" cx="50%" cy="48%" r="70%"><stop offset="0%" stop-color="#c6a0f6" stop-opacity="0.28"/><stop offset="55%" stop-color="#24273a"/><stop offset="100%" stop-color="#181926"/></radialGradient></defs>
+<rect width="250" height="250" fill="url(#bg-p4-s)"/>
+<circle cx="125" cy="125" r="88" fill="none" stroke="#c6a0f6" stroke-width="1.8" stroke-opacity="0.85"/>
+<circle cx="125" cy="125" r="68" fill="none" stroke="#f5bde6" stroke-width="1.2" stroke-dasharray="3 4"/>
+<polygon points="125,36 198,182 44,88 206,88 52,182" fill="none" stroke="#c6a0f6" stroke-width="2.1"/>
+<polygon points="125,214 198,68 44,162 206,162 52,68" fill="none" stroke="#b7bdf8" stroke-width="1.3" stroke-opacity="0.8"/>
+<circle cx="125" cy="125" r="14" fill="#24273a" stroke="#c6a0f6" stroke-width="1.8"/>
+<circle cx="125" cy="125" r="4.5" fill="#c6a0f6"/>
+<text x="16" y="24" fill="#c6a0f6" font-family="monospace" font-size="8.5" font-weight="bold" letter-spacing="1.8">FI // 02</text>
+<text x="174" y="234" fill="#f5bde6" font-family="monospace" font-size="8" font-weight="bold" letter-spacing="1.4">7/8 POLY</text>
+</svg></div>
+            </div>
+          </div>
+          <div class="visualizer-strip paused" aria-hidden="true">
+            <span class="viz-bar"></span><span class="viz-bar"></span><span class="viz-bar"></span><span class="viz-bar"></span><span class="viz-bar"></span>
+          </div>
+        </div>
+        <div class="track-meta">
+          <h1 class="track-title">Spotify needs re-authorizing</h1>
+          <div class="track-artist is-error">George has to update the Pico.</div>
+        </div>
+      </section>
+      <section class="rack-bay" aria-label="Playback Controls">
+        <div class="control-stack">
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Controls</span>
+            </div>
+            <div class="transport-well">
+              <button type="button" class="hw-key" aria-label="Previous track" disabled>
+                <svg viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"></polygon><line x1="5" y1="19" x2="5" y2="5"></line></svg>
+                <span class="shortcut-cap">←</span>
+              </button>
+              <button type="button" class="hw-key play-actuator" aria-label="Play" disabled>
+                <svg viewBox="0 0 24 24"><polygon points="7 4 20 12 7 20 7 4"></polygon></svg>
+                <span class="shortcut-cap">Space</span>
+              </button>
+              <button type="button" class="hw-key" aria-label="Next track" disabled>
+                <svg viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19"></line></svg>
+                <span class="shortcut-cap">→</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+      </div>
+    </main>
+    
+    </div>
+  </figure>
+  <figure class="state-panel">
+    <figcaption><span class="cap-num">5</span> <strong>Pico unreachable</strong><span class="cap-note">LED stays red until the next success; controls disabled while polling retries.</span></figcaption>
+    <div class="phone-frame" data-theme="macchiato">
+    <main class="console-chassis" aria-label="Pico unreachable">
+      <span class="screw tl" aria-hidden="true"></span>
+      <span class="screw tr" aria-hidden="true"></span>
+      <span class="screw bl" aria-hidden="true"></span>
+      <span class="screw br" aria-hidden="true"></span>
+      <header class="hw-header">
+        <div class="brand-cluster">
+          <div class="brand-title">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--mauve)" stroke-width="2.4" stroke-linecap="round">
+                <circle cx="12" cy="12" r="9"></circle>
+                <circle cx="12" cy="12" r="3" fill="var(--green)" stroke="none"></circle>
+              </svg>
+            </span>
+            <span>PicoLoco</span>
+          </div>
+          <span class="mdns-badge" title="Local Console Address">
+            <span class="led led-red" aria-hidden="true"></span>
+            <span>picoloco.local</span>
+          </span>
+        </div>
+        <button type="button" class="theme-pill-btn" aria-pressed="false" aria-label="Theme: Macchiato">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></svg>
+          <span>Macchiato</span>
+          <span class="keycap-hint">T</span>
+        </button>
+      </header>
+      <div class="rack-main-grid">
+      <section class="rack-bay" aria-label="Now Playing Stage">
+        
+        <div class="visual-stage">
+          <div class="stage-glow" aria-hidden="true"></div>
+          <div class="record-assembly">
+            <div class="vinyl-carriage">
+              <div class="vinyl-disc paused">
+                <div class="vinyl-center-label"><svg viewBox="0 0 250 250" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+<defs><radialGradient id="bg-p5-l" cx="50%" cy="48%" r="70%"><stop offset="0%" stop-color="#c6a0f6" stop-opacity="0.28"/><stop offset="55%" stop-color="#24273a"/><stop offset="100%" stop-color="#181926"/></radialGradient></defs>
+<rect width="250" height="250" fill="url(#bg-p5-l)"/>
+<circle cx="125" cy="125" r="88" fill="none" stroke="#c6a0f6" stroke-width="1.8" stroke-opacity="0.85"/>
+<circle cx="125" cy="125" r="68" fill="none" stroke="#f5bde6" stroke-width="1.2" stroke-dasharray="3 4"/>
+<polygon points="125,36 198,182 44,88 206,88 52,182" fill="none" stroke="#c6a0f6" stroke-width="2.1"/>
+<polygon points="125,214 198,68 44,162 206,162 52,68" fill="none" stroke="#b7bdf8" stroke-width="1.3" stroke-opacity="0.8"/>
+<circle cx="125" cy="125" r="14" fill="#24273a" stroke="#c6a0f6" stroke-width="1.8"/>
+<circle cx="125" cy="125" r="4.5" fill="#c6a0f6"/>
+<text x="16" y="24" fill="#c6a0f6" font-family="monospace" font-size="8.5" font-weight="bold" letter-spacing="1.8">FI // 02</text>
+<text x="174" y="234" fill="#f5bde6" font-family="monospace" font-size="8" font-weight="bold" letter-spacing="1.4">7/8 POLY</text>
+</svg></div>
+                <div class="spindle-cap" aria-hidden="true"></div>
+              </div>
+            </div>
+            <div class="album-sleeve">
+              <div class="album-cover-media"><svg viewBox="0 0 250 250" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+<defs><radialGradient id="bg-p5-s" cx="50%" cy="48%" r="70%"><stop offset="0%" stop-color="#c6a0f6" stop-opacity="0.28"/><stop offset="55%" stop-color="#24273a"/><stop offset="100%" stop-color="#181926"/></radialGradient></defs>
+<rect width="250" height="250" fill="url(#bg-p5-s)"/>
+<circle cx="125" cy="125" r="88" fill="none" stroke="#c6a0f6" stroke-width="1.8" stroke-opacity="0.85"/>
+<circle cx="125" cy="125" r="68" fill="none" stroke="#f5bde6" stroke-width="1.2" stroke-dasharray="3 4"/>
+<polygon points="125,36 198,182 44,88 206,88 52,182" fill="none" stroke="#c6a0f6" stroke-width="2.1"/>
+<polygon points="125,214 198,68 44,162 206,162 52,68" fill="none" stroke="#b7bdf8" stroke-width="1.3" stroke-opacity="0.8"/>
+<circle cx="125" cy="125" r="14" fill="#24273a" stroke="#c6a0f6" stroke-width="1.8"/>
+<circle cx="125" cy="125" r="4.5" fill="#c6a0f6"/>
+<text x="16" y="24" fill="#c6a0f6" font-family="monospace" font-size="8.5" font-weight="bold" letter-spacing="1.8">FI // 02</text>
+<text x="174" y="234" fill="#f5bde6" font-family="monospace" font-size="8" font-weight="bold" letter-spacing="1.4">7/8 POLY</text>
+</svg></div>
+            </div>
+          </div>
+          <div class="visualizer-strip paused" aria-hidden="true">
+            <span class="viz-bar"></span><span class="viz-bar"></span><span class="viz-bar"></span><span class="viz-bar"></span><span class="viz-bar"></span>
+          </div>
+        </div>
+        <div class="track-meta">
+          <h1 class="track-title">Can't reach picoloco</h1>
+          <div class="track-artist is-error">Check the Wi-Fi. Retrying…</div>
+        </div>
+      </section>
+      <section class="rack-bay" aria-label="Playback Controls">
+        <div class="control-stack">
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Controls</span>
+            </div>
+            <div class="transport-well">
+              <button type="button" class="hw-key" aria-label="Previous track" disabled>
+                <svg viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"></polygon><line x1="5" y1="19" x2="5" y2="5"></line></svg>
+                <span class="shortcut-cap">←</span>
+              </button>
+              <button type="button" class="hw-key play-actuator" aria-label="Play" disabled>
+                <svg viewBox="0 0 24 24"><polygon points="7 4 20 12 7 20 7 4"></polygon></svg>
+                <span class="shortcut-cap">Space</span>
+              </button>
+              <button type="button" class="hw-key" aria-label="Next track" disabled>
+                <svg viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19"></line></svg>
+                <span class="shortcut-cap">→</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+      </div>
+    </main>
+    
+    </div>
+  </figure>
+  <figure class="state-panel">
+    <figcaption><span class="cap-num">6</span> <strong>Idle / no active device</strong><span class="cap-note">Nothing playing, no speaker active; transport disabled, device grid fully usable.</span></figcaption>
+    <div class="phone-frame" data-theme="macchiato">
+    <main class="console-chassis" aria-label="Idle / no active device">
+      <span class="screw tl" aria-hidden="true"></span>
+      <span class="screw tr" aria-hidden="true"></span>
+      <span class="screw bl" aria-hidden="true"></span>
+      <span class="screw br" aria-hidden="true"></span>
+      <div class="rack-main-grid">
+      <section class="rack-bay" aria-label="Now Playing Stage">
+        <div class="bay-header">
+          <span class="status-paused">Paused</span>
+          <span class="active-output-pill"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg><span>No Active Device</span></span>
+        </div>
+        <div class="visual-stage">
+          <div class="stage-glow" aria-hidden="true"></div>
+          <div class="record-assembly">
+            <div class="vinyl-carriage">
+              <div class="vinyl-disc paused">
+                <div class="vinyl-center-label"><svg viewBox="0 0 250 250" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+<defs><radialGradient id="bg-p6-l" cx="50%" cy="48%" r="70%"><stop offset="0%" stop-color="#c6a0f6" stop-opacity="0.28"/><stop offset="55%" stop-color="#24273a"/><stop offset="100%" stop-color="#181926"/></radialGradient></defs>
+<rect width="250" height="250" fill="url(#bg-p6-l)"/>
+<circle cx="125" cy="125" r="88" fill="none" stroke="#c6a0f6" stroke-width="1.8" stroke-opacity="0.85"/>
+<circle cx="125" cy="125" r="68" fill="none" stroke="#f5bde6" stroke-width="1.2" stroke-dasharray="3 4"/>
+<polygon points="125,36 198,182 44,88 206,88 52,182" fill="none" stroke="#c6a0f6" stroke-width="2.1"/>
+<polygon points="125,214 198,68 44,162 206,162 52,68" fill="none" stroke="#b7bdf8" stroke-width="1.3" stroke-opacity="0.8"/>
+<circle cx="125" cy="125" r="14" fill="#24273a" stroke="#c6a0f6" stroke-width="1.8"/>
+<circle cx="125" cy="125" r="4.5" fill="#c6a0f6"/>
+<text x="16" y="24" fill="#c6a0f6" font-family="monospace" font-size="8.5" font-weight="bold" letter-spacing="1.8">FI // 02</text>
+<text x="174" y="234" fill="#f5bde6" font-family="monospace" font-size="8" font-weight="bold" letter-spacing="1.4">7/8 POLY</text>
+</svg></div>
+                <div class="spindle-cap" aria-hidden="true"></div>
+              </div>
+            </div>
+            <div class="album-sleeve">
+              <div class="album-cover-media"><svg viewBox="0 0 250 250" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+<defs><radialGradient id="bg-p6-s" cx="50%" cy="48%" r="70%"><stop offset="0%" stop-color="#c6a0f6" stop-opacity="0.28"/><stop offset="55%" stop-color="#24273a"/><stop offset="100%" stop-color="#181926"/></radialGradient></defs>
+<rect width="250" height="250" fill="url(#bg-p6-s)"/>
+<circle cx="125" cy="125" r="88" fill="none" stroke="#c6a0f6" stroke-width="1.8" stroke-opacity="0.85"/>
+<circle cx="125" cy="125" r="68" fill="none" stroke="#f5bde6" stroke-width="1.2" stroke-dasharray="3 4"/>
+<polygon points="125,36 198,182 44,88 206,88 52,182" fill="none" stroke="#c6a0f6" stroke-width="2.1"/>
+<polygon points="125,214 198,68 44,162 206,162 52,68" fill="none" stroke="#b7bdf8" stroke-width="1.3" stroke-opacity="0.8"/>
+<circle cx="125" cy="125" r="14" fill="#24273a" stroke="#c6a0f6" stroke-width="1.8"/>
+<circle cx="125" cy="125" r="4.5" fill="#c6a0f6"/>
+<text x="16" y="24" fill="#c6a0f6" font-family="monospace" font-size="8.5" font-weight="bold" letter-spacing="1.8">FI // 02</text>
+<text x="174" y="234" fill="#f5bde6" font-family="monospace" font-size="8" font-weight="bold" letter-spacing="1.4">7/8 POLY</text>
+</svg></div>
+            </div>
+          </div>
+          <div class="visualizer-strip paused" aria-hidden="true">
+            <span class="viz-bar"></span><span class="viz-bar"></span><span class="viz-bar"></span><span class="viz-bar"></span><span class="viz-bar"></span>
+          </div>
+        </div>
+        <div class="track-meta">
+          <h1 class="track-title">Spotify Idle</h1>
+          <div class="track-artist">Pick a speaker below to start.</div>
+        </div>
+      </section>
+      <section class="rack-bay" aria-label="Playback Controls">
+        <div class="control-stack">
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Controls</span>
+            </div>
+            <div class="transport-well">
+              <button type="button" class="hw-key" aria-label="Previous track" disabled>
+                <svg viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"></polygon><line x1="5" y1="19" x2="5" y2="5"></line></svg>
+                <span class="shortcut-cap">←</span>
+              </button>
+              <button type="button" class="hw-key play-actuator" aria-label="Play" disabled>
+                <svg viewBox="0 0 24 24"><polygon points="7 4 20 12 7 20 7 4"></polygon></svg>
+                <span class="shortcut-cap">Space</span>
+              </button>
+              <button type="button" class="hw-key" aria-label="Next track" disabled>
+                <svg viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19"></line></svg>
+                <span class="shortcut-cap">→</span>
+              </button>
+            </div>
+          </div>
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Devices</span>
+              <span class="card-sub-meta">6 available</span>
+            </div>
+            <div class="devices-grid">
+              <button type="button" class="device-card" aria-pressed="false">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">MacBook Pro M4</div>
+                  <div class="device-meta">Computer</div>
+                </div>
+                <span class="led led-off" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="device-card" aria-pressed="false">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="14" r="4"/><line x1="12" y1="6" x2="12.01" y2="6"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">Living Room Sonos</div>
+                  <div class="device-meta">Speaker</div>
+                </div>
+                <span class="led led-off" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="device-card" aria-pressed="false">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">iPhone 15</div>
+                  <div class="device-meta">Smartphone</div>
+                </div>
+                <span class="led led-off" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="device-card" aria-pressed="false">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="14" r="4"/><line x1="12" y1="6" x2="12.01" y2="6"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">Desk Audio</div>
+                  <div class="device-meta">Speaker</div>
+                </div>
+                <span class="led led-off" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="device-card" aria-pressed="false">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><polyline points="8 21 12 17 16 21"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">Lounge TV</div>
+                  <div class="device-meta">TV</div>
+                </div>
+                <span class="led led-off" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="device-card" aria-pressed="false">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">Kitchen Speaker</div>
+                  <div class="device-meta">CastAudio</div>
+                </div>
+                <span class="led led-off" aria-hidden="true"></span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+      </div>
+    </main>
+    
+    </div>
+  </figure>
+  <figure class="state-panel">
+    <figcaption><span class="cap-num">7</span> <strong>First load</strong><span class="cap-note">Before the first Live response: LED peach, controls disabled, no skeletons.</span></figcaption>
+    <div class="phone-frame" data-theme="macchiato">
+    <main class="console-chassis" aria-label="First load">
+      <span class="screw tl" aria-hidden="true"></span>
+      <span class="screw tr" aria-hidden="true"></span>
+      <span class="screw bl" aria-hidden="true"></span>
+      <span class="screw br" aria-hidden="true"></span>
+      <header class="hw-header">
+        <div class="brand-cluster">
+          <div class="brand-title">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--mauve)" stroke-width="2.4" stroke-linecap="round">
+                <circle cx="12" cy="12" r="9"></circle>
+                <circle cx="12" cy="12" r="3" fill="var(--green)" stroke="none"></circle>
+              </svg>
+            </span>
+            <span>PicoLoco</span>
+          </div>
+          <span class="mdns-badge" title="Local Console Address">
+            <span class="led led-peach" aria-hidden="true"></span>
+            <span>picoloco.local</span>
+          </span>
+        </div>
+        <button type="button" class="theme-pill-btn" aria-pressed="false" aria-label="Theme: Macchiato">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></svg>
+          <span>Macchiato</span>
+          <span class="keycap-hint">T</span>
+        </button>
+      </header>
+      <div class="rack-main-grid">
+      <section class="rack-bay" aria-label="Now Playing Stage">
+        
+        <div class="visual-stage">
+          <div class="stage-glow" aria-hidden="true"></div>
+          <div class="record-assembly">
+            <div class="vinyl-carriage">
+              <div class="vinyl-disc paused">
+                <div class="vinyl-center-label"><svg viewBox="0 0 250 250" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+<defs><radialGradient id="bg-p7-l" cx="50%" cy="48%" r="70%"><stop offset="0%" stop-color="#c6a0f6" stop-opacity="0.28"/><stop offset="55%" stop-color="#24273a"/><stop offset="100%" stop-color="#181926"/></radialGradient></defs>
+<rect width="250" height="250" fill="url(#bg-p7-l)"/>
+<circle cx="125" cy="125" r="88" fill="none" stroke="#c6a0f6" stroke-width="1.8" stroke-opacity="0.85"/>
+<circle cx="125" cy="125" r="68" fill="none" stroke="#f5bde6" stroke-width="1.2" stroke-dasharray="3 4"/>
+<polygon points="125,36 198,182 44,88 206,88 52,182" fill="none" stroke="#c6a0f6" stroke-width="2.1"/>
+<polygon points="125,214 198,68 44,162 206,162 52,68" fill="none" stroke="#b7bdf8" stroke-width="1.3" stroke-opacity="0.8"/>
+<circle cx="125" cy="125" r="14" fill="#24273a" stroke="#c6a0f6" stroke-width="1.8"/>
+<circle cx="125" cy="125" r="4.5" fill="#c6a0f6"/>
+<text x="16" y="24" fill="#c6a0f6" font-family="monospace" font-size="8.5" font-weight="bold" letter-spacing="1.8">FI // 02</text>
+<text x="174" y="234" fill="#f5bde6" font-family="monospace" font-size="8" font-weight="bold" letter-spacing="1.4">7/8 POLY</text>
+</svg></div>
+                <div class="spindle-cap" aria-hidden="true"></div>
+              </div>
+            </div>
+            <div class="album-sleeve">
+              <div class="album-cover-media"><svg viewBox="0 0 250 250" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+<defs><radialGradient id="bg-p7-s" cx="50%" cy="48%" r="70%"><stop offset="0%" stop-color="#c6a0f6" stop-opacity="0.28"/><stop offset="55%" stop-color="#24273a"/><stop offset="100%" stop-color="#181926"/></radialGradient></defs>
+<rect width="250" height="250" fill="url(#bg-p7-s)"/>
+<circle cx="125" cy="125" r="88" fill="none" stroke="#c6a0f6" stroke-width="1.8" stroke-opacity="0.85"/>
+<circle cx="125" cy="125" r="68" fill="none" stroke="#f5bde6" stroke-width="1.2" stroke-dasharray="3 4"/>
+<polygon points="125,36 198,182 44,88 206,88 52,182" fill="none" stroke="#c6a0f6" stroke-width="2.1"/>
+<polygon points="125,214 198,68 44,162 206,162 52,68" fill="none" stroke="#b7bdf8" stroke-width="1.3" stroke-opacity="0.8"/>
+<circle cx="125" cy="125" r="14" fill="#24273a" stroke="#c6a0f6" stroke-width="1.8"/>
+<circle cx="125" cy="125" r="4.5" fill="#c6a0f6"/>
+<text x="16" y="24" fill="#c6a0f6" font-family="monospace" font-size="8.5" font-weight="bold" letter-spacing="1.8">FI // 02</text>
+<text x="174" y="234" fill="#f5bde6" font-family="monospace" font-size="8" font-weight="bold" letter-spacing="1.4">7/8 POLY</text>
+</svg></div>
+            </div>
+          </div>
+          <div class="visualizer-strip paused" aria-hidden="true">
+            <span class="viz-bar"></span><span class="viz-bar"></span><span class="viz-bar"></span><span class="viz-bar"></span><span class="viz-bar"></span>
+          </div>
+        </div>
+        <div class="track-meta">
+          <h1 class="track-title">Connecting…</h1>
+          <div class="track-artist">picoloco.local</div>
+        </div>
+      </section>
+      <section class="rack-bay" aria-label="Playback Controls">
+        <div class="control-stack">
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Controls</span>
+            </div>
+            <div class="transport-well">
+              <button type="button" class="hw-key" aria-label="Previous track" disabled>
+                <svg viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"></polygon><line x1="5" y1="19" x2="5" y2="5"></line></svg>
+                <span class="shortcut-cap">←</span>
+              </button>
+              <button type="button" class="hw-key play-actuator" aria-label="Play" disabled>
+                <svg viewBox="0 0 24 24"><polygon points="7 4 20 12 7 20 7 4"></polygon></svg>
+                <span class="shortcut-cap">Space</span>
+              </button>
+              <button type="button" class="hw-key" aria-label="Next track" disabled>
+                <svg viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19"></line></svg>
+                <span class="shortcut-cap">→</span>
+              </button>
+            </div>
+          </div>
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Devices</span>
+              
+            </div>
+            <div class="devices-grid">
+              <div class="devices-empty-state">Looking for devices…</div>
+            </div>
+          </div>
+        </div>
+      </section>
+      </div>
+    </main>
+    
+    </div>
+  </figure>
+  <figure class="state-panel">
+    <figcaption><span class="cap-num">8</span> <strong>Keyboard focus</strong><span class="cap-note">2px lavender ring, 2px offset, :focus-visible only; on Play it sits outside the mauve glow.</span></figcaption>
+    <div class="phone-frame" data-theme="macchiato">
+    <main class="console-chassis" aria-label="Keyboard focus">
+      <span class="screw tl" aria-hidden="true"></span>
+      <span class="screw tr" aria-hidden="true"></span>
+      <span class="screw bl" aria-hidden="true"></span>
+      <span class="screw br" aria-hidden="true"></span>
+      <section class="rack-bay" aria-label="Playback Controls">
+        <div class="control-stack">
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Controls</span>
+            </div>
+            <div class="transport-well">
+              <button type="button" class="hw-key" aria-label="Previous track">
+                <svg viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"></polygon><line x1="5" y1="19" x2="5" y2="5"></line></svg>
+                <span class="shortcut-cap">←</span>
+              </button>
+              <button type="button" class="hw-key play-actuator focus-demo" aria-label="Pause">
+                <svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>
+                <span class="shortcut-cap">Space</span>
+              </button>
+              <button type="button" class="hw-key" aria-label="Next track">
+                <svg viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19"></line></svg>
+                <span class="shortcut-cap">→</span>
+              </button>
+            </div>
+          </div>
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Devices</span>
+              <span class="card-sub-meta">6 available</span>
+            </div>
+            <div class="devices-grid">
+              <button type="button" class="device-card active" aria-pressed="true">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">MacBook Pro M4</div>
+                  <div class="device-meta">Active</div>
+                </div>
+                <span class="led led-green" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="device-card focus-demo" aria-pressed="false">
+                <div class="device-icon-box"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="14" r="4"/><line x1="12" y1="6" x2="12.01" y2="6"/></svg></div>
+                <div class="device-info">
+                  <div class="device-name">Living Room Sonos</div>
+                  <div class="device-meta">Speaker</div>
+                </div>
+                <span class="led led-off" aria-hidden="true"></span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    
+    </div>
+  </figure>
+  <figure class="state-panel">
+    <figcaption><span class="cap-num">9</span> <strong>Latte theme status text</strong><span class="cap-note">Status labels use text-safe Latte variants: green #2d711e, peach #aa4207.</span></figcaption>
+    <div class="phone-frame" data-theme="latte">
+    <main class="console-chassis" aria-label="Latte theme status text">
+      <span class="screw tl" aria-hidden="true"></span>
+      <span class="screw tr" aria-hidden="true"></span>
+      <span class="screw bl" aria-hidden="true"></span>
+      <span class="screw br" aria-hidden="true"></span>
+      <header class="hw-header">
+        <div class="brand-cluster">
+          <div class="brand-title">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--mauve)" stroke-width="2.4" stroke-linecap="round">
+                <circle cx="12" cy="12" r="9"></circle>
+                <circle cx="12" cy="12" r="3" fill="var(--green)" stroke="none"></circle>
+              </svg>
+            </span>
+            <span>PicoLoco</span>
+          </div>
+          <span class="mdns-badge" title="Local Console Address">
+            <span class="led led-green" aria-hidden="true"></span>
+            <span>picoloco.local</span>
+          </span>
+        </div>
+        <button type="button" class="theme-pill-btn" aria-pressed="true" aria-label="Theme: Latte">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+          <span>Latte</span>
+          <span class="keycap-hint">T</span>
+        </button>
+      </header>
+      <div class="rack-main-grid">
+      <section class="rack-bay" aria-label="Now Playing Stage">
+        <div class="bay-header">
+          <span class="status-playing">Now Playing</span>
+          <span class="active-output-pill"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg><span>MacBook Pro M4</span></span>
+        </div>
+        <div class="visual-stage">
+          <div class="stage-glow" aria-hidden="true"></div>
+          <div class="record-assembly">
+            <div class="vinyl-carriage is-playing">
+              <div class="vinyl-disc">
+                <div class="vinyl-center-label"><svg viewBox="0 0 250 250" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+<defs><radialGradient id="bg-p9-l" cx="50%" cy="48%" r="70%"><stop offset="0%" stop-color="#8839ef" stop-opacity="0.28"/><stop offset="55%" stop-color="#eff1f5"/><stop offset="100%" stop-color="#dce0e8"/></radialGradient></defs>
+<rect width="250" height="250" fill="url(#bg-p9-l)"/>
+<circle cx="125" cy="125" r="88" fill="none" stroke="#8839ef" stroke-width="1.8" stroke-opacity="0.85"/>
+<circle cx="125" cy="125" r="68" fill="none" stroke="#ea76cb" stroke-width="1.2" stroke-dasharray="3 4"/>
+<polygon points="125,36 198,182 44,88 206,88 52,182" fill="none" stroke="#8839ef" stroke-width="2.1"/>
+<polygon points="125,214 198,68 44,162 206,162 52,68" fill="none" stroke="#7287fd" stroke-width="1.3" stroke-opacity="0.8"/>
+<circle cx="125" cy="125" r="14" fill="#eff1f5" stroke="#8839ef" stroke-width="1.8"/>
+<circle cx="125" cy="125" r="4.5" fill="#8839ef"/>
+<text x="16" y="24" fill="#8839ef" font-family="monospace" font-size="8.5" font-weight="bold" letter-spacing="1.8">FI // 02</text>
+<text x="174" y="234" fill="#ea76cb" font-family="monospace" font-size="8" font-weight="bold" letter-spacing="1.4">7/8 POLY</text>
+</svg></div>
+                <div class="spindle-cap" aria-hidden="true"></div>
+              </div>
+            </div>
+            <div class="album-sleeve">
+              <div class="album-cover-media"><svg viewBox="0 0 250 250" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+<defs><radialGradient id="bg-p9-s" cx="50%" cy="48%" r="70%"><stop offset="0%" stop-color="#8839ef" stop-opacity="0.28"/><stop offset="55%" stop-color="#eff1f5"/><stop offset="100%" stop-color="#dce0e8"/></radialGradient></defs>
+<rect width="250" height="250" fill="url(#bg-p9-s)"/>
+<circle cx="125" cy="125" r="88" fill="none" stroke="#8839ef" stroke-width="1.8" stroke-opacity="0.85"/>
+<circle cx="125" cy="125" r="68" fill="none" stroke="#ea76cb" stroke-width="1.2" stroke-dasharray="3 4"/>
+<polygon points="125,36 198,182 44,88 206,88 52,182" fill="none" stroke="#8839ef" stroke-width="2.1"/>
+<polygon points="125,214 198,68 44,162 206,162 52,68" fill="none" stroke="#7287fd" stroke-width="1.3" stroke-opacity="0.8"/>
+<circle cx="125" cy="125" r="14" fill="#eff1f5" stroke="#8839ef" stroke-width="1.8"/>
+<circle cx="125" cy="125" r="4.5" fill="#8839ef"/>
+<text x="16" y="24" fill="#8839ef" font-family="monospace" font-size="8.5" font-weight="bold" letter-spacing="1.8">FI // 02</text>
+<text x="174" y="234" fill="#ea76cb" font-family="monospace" font-size="8" font-weight="bold" letter-spacing="1.4">7/8 POLY</text>
+</svg></div>
+            </div>
+          </div>
+          <div class="visualizer-strip" aria-hidden="true">
+            <span class="viz-bar"></span><span class="viz-bar"></span><span class="viz-bar"></span><span class="viz-bar"></span><span class="viz-bar"></span>
+          </div>
+        </div>
+        <div class="track-meta">
+          <h1 class="track-title">Pneuma</h1>
+          <div class="track-artist">Tool</div>
+        </div>
+      </section>
+      <section class="rack-bay" aria-label="Paused status sample">
+        <div class="bay-header">
+          <span class="status-paused">Paused</span>
+          <span class="active-output-pill"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg><span>MacBook Pro M4</span></span>
+        </div>
+      </section>
+      </div>
+    </main>
+    
+    </div>
+  </figure>
+  </div>
+</body>
+</html>
