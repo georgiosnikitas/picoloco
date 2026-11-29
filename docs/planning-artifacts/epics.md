@@ -9,7 +9,7 @@ inputDocuments:
   - docs/planning-artifacts/ux-designs/ux-picoloco-2026-11-29/EXPERIENCE.md
 ---
 
-# picoloco - Epic Breakdown
+# PicoLoco Planning
 
 ## Overview
 
@@ -132,7 +132,7 @@ FR11: Epic 1 - Provision one Spotify account through private config and a PC aut
 FR12: Epic 1 - Renew access tokens, persist replacement refresh tokens and recover from reauthorization.
 FR13: Epic 1 - Handle service/device/rate-limit failures visibly and recover from transient faults.
 
-## Epic List
+## User-Value Breakdown
 
 ### Epic 1: Control Spotify from the PicoLoco console
 
