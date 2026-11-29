@@ -1,0 +1,2802 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="macchiato">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PicoLoco — Spotify Connect Console</title>
+  <style>
+    /* ==========================================================================
+       PICOLOCO WEB CONSOLE — RP2350 SPOTIFY CONNECT REMOTE
+       Zero-Dependency Single-File Asset (Engineered for gzip in RP2350 Flash)
+       - Consumer-friendly control deck (Progress, Controls, Volume, Devices)
+       - Tiered frosted-glass shell + alpha-blended tactile inner controls
+       - Dual Themes: Catppuccin Macchiato (Dark) & Catppuccin Latte (Light)
+       - Dynamic 3x2 Speaker Grid + Chained AbortSignal RP2350 API Client
+       ========================================================================== */
+
+    :root,
+    [data-theme="macchiato"] {
+      /* Official Catppuccin Macchiato Palette (Default Dark Theme) */
+      --crust: #181926;
+      --mantle: #1e2030;
+      --base: #24273a;
+      --surface0: #363a4f;
+      --surface1: #494d64;
+      --surface2: #5b6078;
+      --overlay0: #6e738d;
+      --overlay2: #939ab7;
+      --subtext0: #a5adcb;
+      --subtext1: #b8c0e0;
+      --text: #cad3f5;
+      --lavender: #b7bdf8;
+      --blue: #8aadf4;
+      --teal: #8bd5ca;
+      --green: #a6da95;
+      --peach: #f5a97f;
+      --red: #ed8796;
+      --mauve: #c6a0f6;
+      --pink: #f5bde6;
+
+      /* Macchiato Tiered Frosted-Glass & Ambient Backdrop Tokens */
+      --ambient-filter: blur(64px) saturate(165%) brightness(0.75);
+      --ambient-opacity: 0.42;
+      --ambient-vignette:
+        radial-gradient(circle at 28% 36%, rgba(var(--ambient-rgb), 0.20) 0%, rgba(24, 25, 38, 0.72) 68%),
+        linear-gradient(180deg, rgba(24, 25, 38, 0.24) 0%, rgba(24, 25, 38, 0.86) 100%);
+
+      /* Outer Frosted Console Shell (Single GPU Blur Pass) */
+      --chassis-bg: rgba(36, 39, 58, 0.74);
+      --chassis-border: rgba(202, 211, 245, 0.14);
+      --chassis-shadow:
+        0 28px 72px rgba(10, 11, 20, 0.78),
+        0 0 0 1px rgba(24, 25, 38, 0.85),
+        inset 0 1px 0 rgba(255, 255, 255, 0.12);
+
+      /* Inner Panels & Glass Controls (Alpha-Blended — Zero Nested Blur) */
+      --bay-bg: rgba(30, 32, 48, 0.48);
+      --card-bg: rgba(36, 39, 58, 0.46);
+      --well-bg: rgba(24, 25, 38, 0.56);
+      --glass-control-bg: rgba(54, 58, 79, 0.56);
+      --glass-control-hover: rgba(73, 77, 100, 0.68);
+      --glass-border: rgba(202, 211, 245, 0.13);
+      --specular-rim: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      --well-shadow: inset 0 2px 6px rgba(12, 13, 22, 0.62);
+      --control-shadow: 0 4px 12px rgba(12, 13, 22, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+
+      /* Primary Solid Mauve Play/Pause Button */
+      --play-bg: #c6a0f6;
+      --play-hover: #d1b2f8;
+      --play-fg: #181926;
+      --play-border: rgba(255, 255, 255, 0.34);
+      --play-shadow: 0 6px 22px rgba(198, 160, 246, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+
+      /* Active Device Frosted Mauve Tint */
+      --device-active-bg: rgba(198, 160, 246, 0.16);
+      --device-active-shadow: 0 4px 16px rgba(198, 160, 246, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+
+      --dot-grid: rgba(183, 189, 248, 0.055);
+      --sleeve-shadow: 12px 18px 34px rgba(10, 11, 20, 0.82), 0 2px 6px rgba(10, 11, 20, 0.62);
+      --ambient-rgb: 198, 160, 246;
+
+      /* Fluid Record Sleeve Dimension (Mobile First) */
+      --sleeve-size: clamp(166px, 46vw, 196px);
+
+      /* System Font Stacks (Zero External Dependencies) */
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      --ease-tactile: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    [data-theme="latte"] {
+      /* Official Catppuccin Latte Palette (Light Theme) */
+      --crust: #dce0e8;
+      --mantle: #e6e9ef;
+      --base: #eff1f5;
+      --surface0: #ccd0da;
+      --surface1: #bcc0cc;
+      --surface2: #acb0be;
+      --overlay0: #9ca0b0;
+      --overlay2: #7c7f93;
+      --subtext0: #6c6f85;
+      --subtext1: #5c5f77;
+      --text: #4c4f69;
+      --lavender: #7287fd;
+      --blue: #1e66f5;
+      --teal: #179299;
+      --green: #40a02b;
+      --peach: #fe640b;
+      --red: #d20f39;
+      --mauve: #8839ef;
+      --pink: #ea76cb;
+
+      /* Latte Calibrated Frosted-Glass & Ambient Backdrop Tokens */
+      --ambient-filter: blur(64px) saturate(145%) brightness(1.04);
+      --ambient-opacity: 0.16;
+      --ambient-vignette:
+        radial-gradient(circle at 28% 36%, rgba(var(--ambient-rgb), 0.10) 0%, rgba(220, 224, 232, 0.42) 70%),
+        linear-gradient(180deg, rgba(239, 241, 245, 0.25) 0%, rgba(220, 224, 232, 0.62) 100%);
+
+      /* Outer Frosted Console Shell */
+      --chassis-bg: rgba(239, 241, 245, 0.88);
+      --chassis-border: #bcc0cc;
+      --chassis-shadow:
+        0 24px 60px rgba(76, 79, 105, 0.16),
+        0 0 0 1px rgba(188, 192, 204, 0.65),
+        inset 0 1px 0 rgba(255, 255, 255, 0.88);
+
+      /* Inner Panels & Glass Controls */
+      --bay-bg: rgba(230, 233, 239, 0.56);
+      --card-bg: rgba(239, 241, 245, 0.64);
+      --well-bg: rgba(220, 224, 232, 0.68);
+      --glass-control-bg: rgba(255, 255, 255, 0.62);
+      --glass-control-hover: rgba(255, 255, 255, 0.86);
+      --glass-border: #bcc0cc;
+      --specular-rim: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+      --well-shadow: inset 0 2px 5px rgba(76, 79, 105, 0.12);
+      --control-shadow: 0 3px 8px rgba(76, 79, 105, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+
+      /* Primary Solid Mauve Play/Pause Button */
+      --play-bg: #8839ef;
+      --play-hover: #782be0;
+      --play-fg: #eff1f5;
+      --play-border: rgba(255, 255, 255, 0.42);
+      --play-shadow: 0 6px 18px rgba(136, 57, 239, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.48);
+
+      /* Active Device Frosted Mauve Tint */
+      --device-active-bg: rgba(136, 57, 239, 0.12);
+      --device-active-shadow: 0 4px 14px rgba(136, 57, 239, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+
+      --dot-grid: rgba(76, 79, 105, 0.08);
+      --sleeve-shadow: 10px 16px 28px rgba(76, 79, 105, 0.24), 0 2px 6px rgba(76, 79, 105, 0.12);
+    }
+
+    /* Desktop Studio Console Record Sleeve Scaling (Prevents Mid-Width Clipping) */
+    @media (min-width: 840px) {
+      :root,
+      [data-theme="macchiato"],
+      [data-theme="latte"] {
+        --sleeve-size: clamp(190px, 22vw, 250px);
+      }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      min-height: 100%;
+      background-color: var(--crust);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.45;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+      transition: background-color 0.28s ease, color 0.28s ease;
+    }
+
+    body {
+      background-image: radial-gradient(var(--dot-grid) 1px, transparent 1px);
+      background-size: 18px 18px;
+      padding: 14px 12px 36px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+
+    @media (min-width: 840px) {
+      body {
+        padding: 28px 24px 44px;
+      }
+    }
+
+    /* ==========================================================================
+       FULL-VIEWPORT AMBIENT BLURRED ALBUM-ART BACKDROP
+       ========================================================================== */
+    .ambient-backdrop {
+      position: fixed;
+      inset: -54px;
+      z-index: 0;
+      background-color: var(--crust);
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+      filter: var(--ambient-filter);
+      opacity: var(--ambient-opacity);
+      transform: scale(1.08);
+      transition: background-image 0.65s ease, filter 0.3s ease, opacity 0.3s ease;
+      pointer-events: none;
+    }
+
+    .ambient-backdrop::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: var(--ambient-vignette);
+    }
+
+    /* ==========================================================================
+       OUTER FROSTED-GLASS CONSOLE SHELL
+       - Single backdrop-filter blur pass on outer shell for 60fps mobile
+       - Mobile (< 840px): 440px compact vertical card
+       - Desktop (>= 840px): 1040px two-column studio console
+       ========================================================================== */
+    .console-chassis {
+      width: 100%;
+      max-width: 440px;
+      background: var(--chassis-bg);
+      backdrop-filter: blur(18px) saturate(145%);
+      -webkit-backdrop-filter: blur(18px) saturate(145%);
+      border: 1px solid var(--chassis-border);
+      border-radius: 22px;
+      box-shadow: var(--chassis-shadow);
+      padding: 14px;
+      position: relative;
+      z-index: 1;
+      transition: max-width 0.3s var(--ease-tactile), background 0.28s ease, border-color 0.28s ease;
+    }
+
+    @media (min-width: 840px) {
+      .console-chassis {
+        max-width: 1040px;
+        padding: 20px 22px 18px;
+        border-radius: 24px;
+      }
+    }
+
+    /* Subtle Corner Accent Fasteners */
+    .screw {
+      position: absolute;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--crust);
+      border: 1px solid var(--glass-border);
+      pointer-events: none;
+    }
+    .screw::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 1px;
+      right: 1px;
+      height: 1px;
+      background: var(--overlay0);
+      transform: rotate(-35deg);
+    }
+    .screw.tl { top: 9px; left: 9px; }
+    .screw.tr { top: 9px; right: 9px; }
+    .screw.bl { bottom: 9px; left: 9px; }
+    .screw.br { bottom: 9px; right: 9px; }
+
+    /* ==========================================================================
+       1. TOP HEADER BAR
+       ========================================================================== */
+    .hw-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--bay-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 14px;
+      padding: 10px 14px;
+      box-shadow: var(--specular-rim);
+      margin-bottom: 14px;
+    }
+
+    .brand-cluster {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14.5px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .brand-mark {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      display: grid;
+      place-items: center;
+      box-shadow: var(--well-shadow);
+    }
+
+    .mdns-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 999px;
+      padding: 4px 11px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--subtext1);
+      box-shadow: var(--well-shadow);
+    }
+
+    .led {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+      transition: background 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .led-green {
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+      animation: pulseLed 2.6s infinite ease-in-out;
+    }
+
+    .led-peach {
+      background: var(--peach);
+      box-shadow: 0 0 8px var(--peach);
+    }
+
+    .led-mauve {
+      background: var(--mauve);
+      box-shadow: 0 0 8px var(--mauve);
+    }
+
+    .led-red {
+      background: var(--red);
+      box-shadow: 0 0 8px var(--red);
+    }
+
+    .led-off {
+      background: var(--surface2);
+    }
+
+    @keyframes pulseLed {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.55; transform: scale(0.92); }
+    }
+
+    /* Frosted Theme Pill ("Macchiato" / "Latte" + Shortcut 'T') */
+    .theme-pill-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      background: var(--glass-control-bg);
+      color: var(--text);
+      border: 1px solid var(--glass-border);
+      border-radius: 999px;
+      padding: 6px 12px;
+      min-height: 36px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: var(--control-shadow);
+      transition: transform 0.1s var(--ease-tactile), border-color 0.15s ease, background 0.2s ease;
+      user-select: none;
+      margin-left: auto;
+    }
+
+    .theme-pill-btn:hover {
+      background: var(--glass-control-hover);
+      border-color: var(--lavender);
+    }
+
+    .theme-pill-btn:active {
+      transform: translateY(1px) scale(0.97);
+    }
+
+    .theme-pill-btn svg {
+      color: var(--mauve);
+      flex-shrink: 0;
+    }
+
+    [data-theme="latte"] .theme-pill-btn svg {
+      color: var(--peach);
+    }
+
+    .keycap-hint {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 4px;
+      padding: 0 5px;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      line-height: 1.5;
+      color: var(--subtext0);
+    }
+
+    /* ==========================================================================
+       2. RESPONSIVE STUDIO CONSOLE GRID (LEFT VISUAL STAGE | RIGHT CONTROL DECK)
+       ========================================================================== */
+    .rack-main-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 14px;
+    }
+
+    @media (min-width: 840px) {
+      .rack-main-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 18px;
+        align-items: stretch;
+      }
+    }
+
+    .rack-bay {
+      min-width: 0;
+      background: var(--bay-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 16px;
+      padding: 15px;
+      box-shadow: var(--specular-rim);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    @media (min-width: 840px) {
+      .rack-bay {
+        padding: 20px;
+      }
+    }
+
+    .bay-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--subtext0);
+      margin-bottom: 14px;
+    }
+
+    .active-output-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 999px;
+      padding: 3px 10px;
+      color: var(--teal);
+      font-size: 11px;
+      font-weight: 600;
+      max-width: 210px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* ==========================================================================
+       LEFT BAY: SQUARE RECORD SLEEVE + EMERGING SPINNING VINYL + VISUALIZER
+       ========================================================================== */
+    .visual-stage {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 6px 0 8px;
+      width: 100%;
+    }
+
+    .stage-glow {
+      position: absolute;
+      width: calc(var(--sleeve-size) * 1.15);
+      height: calc(var(--sleeve-size) * 0.92);
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(var(--ambient-rgb), 0.34) 0%, transparent 70%);
+      filter: blur(24px);
+      pointer-events: none;
+      transition: background 0.7s ease;
+    }
+
+    .record-assembly {
+      position: relative;
+      width: calc(var(--sleeve-size) * 1.48);
+      max-width: 100%;
+      height: var(--sleeve-size);
+      display: flex;
+      align-items: center;
+      user-select: none;
+    }
+
+    .vinyl-carriage {
+      position: absolute;
+      top: calc(var(--sleeve-size) * 0.04);
+      left: 0;
+      width: calc(var(--sleeve-size) * 0.92);
+      height: calc(var(--sleeve-size) * 0.92);
+      z-index: 1;
+      transform: translateX(calc(var(--sleeve-size) * 0.24));
+      transition: transform 0.65s var(--ease-tactile);
+      will-change: transform;
+    }
+
+    .vinyl-carriage.is-playing {
+      transform: translateX(calc(var(--sleeve-size) * 0.56));
+    }
+
+    .vinyl-disc {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      background:
+        radial-gradient(circle at 50% 50%, transparent 33%, rgba(198, 160, 246, 0.20) 34%, transparent 35.5%),
+        repeating-radial-gradient(
+          circle at 50% 50%,
+          #181926 0px,
+          #181926 2px,
+          #24273a 3px,
+          #181926 4px
+        );
+      border: 1px solid rgba(183, 189, 248, 0.32);
+      box-shadow:
+        0 14px 30px rgba(10, 11, 20, 0.68),
+        inset 0 0 16px rgba(10, 11, 20, 0.94);
+      display: grid;
+      place-items: center;
+      animation: spinPlatter 14s linear infinite;
+      animation-play-state: running;
+    }
+
+    .vinyl-disc.paused {
+      animation-play-state: paused;
+    }
+
+    .vinyl-disc::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      background: conic-gradient(
+        from 26deg,
+        transparent 0deg,
+        rgba(183, 189, 248, 0.24) 20deg,
+        rgba(198, 160, 246, 0.16) 34deg,
+        transparent 52deg,
+        transparent 182deg,
+        rgba(198, 160, 246, 0.20) 204deg,
+        rgba(183, 189, 248, 0.14) 218deg,
+        transparent 236deg
+      );
+      pointer-events: none;
+    }
+
+    @keyframes spinPlatter {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+
+    .vinyl-center-label {
+      position: relative;
+      width: 38%;
+      height: 38%;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, rgba(var(--ambient-rgb), 0.94), rgba(var(--ambient-rgb), 0.45) 75%, #181926 100%);
+      border: 2px solid #181926;
+      box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.28);
+      overflow: hidden;
+      z-index: 2;
+    }
+
+    .vinyl-center-label img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .vinyl-center-label::after {
+      content: "";
+      position: absolute;
+      inset: 4px;
+      border-radius: 50%;
+      border: 1px dashed rgba(255, 255, 255, 0.35);
+      pointer-events: none;
+    }
+
+    .spindle-cap {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 15px;
+      height: 15px;
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #5b6078, #181926);
+      border: 1.5px solid rgba(202, 211, 245, 0.42);
+      z-index: 4;
+    }
+
+    .spindle-cap::after {
+      content: "";
+      position: absolute;
+      inset: 3.5px;
+      border-radius: 50%;
+      background: #181926;
+    }
+
+    .album-sleeve {
+      position: relative;
+      width: var(--sleeve-size);
+      height: var(--sleeve-size);
+      border-radius: 10px;
+      overflow: hidden;
+      z-index: 3;
+      background: var(--mantle);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--sleeve-shadow);
+      flex-shrink: 0;
+    }
+
+    /* Left Spine Crease & Specular Edge Bevel Highlight */
+    .album-sleeve::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: 12px;
+      background: linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0.32) 0%,
+        rgba(24, 25, 38, 0.44) 38%,
+        rgba(255, 255, 255, 0.16) 65%,
+        transparent 100%
+      );
+      z-index: 4;
+      pointer-events: none;
+    }
+
+    .album-sleeve::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.38),
+        inset -3px 0 9px rgba(24, 25, 38, 0.40),
+        inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+      z-index: 4;
+      pointer-events: none;
+    }
+
+    .album-cover-media {
+      width: 100%;
+      height: 100%;
+      position: relative;
+      z-index: 2;
+    }
+
+    .album-cover-media img {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: cover;
+    }
+
+    /* Animated 5-Bar Spectrum Visualizer (Pauses cleanly when playback is paused) */
+    .visualizer-strip {
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      gap: 5px;
+      height: 26px;
+      margin: 16px 0 10px;
+      padding: 4px 12px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 999px;
+      box-shadow: var(--well-shadow);
+    }
+
+    .viz-bar {
+      width: 4px;
+      height: 14px;
+      border-radius: 2px;
+      background: linear-gradient(180deg, var(--pink) 0%, var(--mauve) 55%, var(--teal) 100%);
+      transform-origin: bottom center;
+      animation: eqBounce 0.72s ease-in-out infinite alternate;
+      animation-play-state: running;
+    }
+
+    .viz-bar:nth-child(1) { animation-duration: 0.64s; animation-delay: -0.10s; }
+    .viz-bar:nth-child(2) { animation-duration: 0.52s; animation-delay: -0.32s; }
+    .viz-bar:nth-child(3) { animation-duration: 0.76s; animation-delay: -0.18s; }
+    .viz-bar:nth-child(4) { animation-duration: 0.58s; animation-delay: -0.44s; }
+    .viz-bar:nth-child(5) { animation-duration: 0.68s; animation-delay: -0.24s; }
+
+    @keyframes eqBounce {
+      0% { transform: scaleY(0.28); }
+      100% { transform: scaleY(1); }
+    }
+
+    .visualizer-strip.paused .viz-bar {
+      animation-play-state: paused;
+      transform: scaleY(0.24);
+      background: var(--surface2);
+    }
+
+    .track-meta {
+      text-align: center;
+      padding: 0 6px;
+      min-width: 0;
+    }
+
+    .track-title {
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      margin-bottom: 3px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    @media (min-width: 840px) {
+      .track-title {
+        font-size: 23px;
+      }
+    }
+
+    .track-artist {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--subtext0);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* ==========================================================================
+       RIGHT BAY: CONTROL DECK (Progress, Controls, Volume, Devices)
+       ========================================================================== */
+    .control-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      justify-content: space-between;
+    }
+
+    .control-card {
+      background: var(--card-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 13px;
+      padding: 11px 13px;
+      box-shadow: var(--specular-rim);
+    }
+
+    .card-label-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      color: var(--subtext1);
+      margin-bottom: 8px;
+    }
+
+    .card-sub-meta {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--subtext0);
+    }
+
+    /* 1. Read-Only Progress Meter */
+    .progress-well {
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 10px;
+      padding: 10px 12px 8px;
+      box-shadow: var(--well-shadow);
+    }
+
+    .progress-rail {
+      position: relative;
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--crust);
+      border: 1px solid var(--glass-border);
+      overflow: hidden;
+      margin-bottom: 7px;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--mauve) 0%, var(--pink) 55%, var(--lavender) 100%);
+      box-shadow: 0 0 10px rgba(var(--ambient-rgb), 0.45);
+      transition: width 0.35s linear;
+    }
+
+    .time-row {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--subtext1);
+    }
+
+    /* 2. Tiered Mechanical Controls: Frosted Prev/Next + Solid Mauve Play/Pause */
+    .transport-well {
+      display: grid;
+      grid-template-columns: 1fr 1.38fr 1fr;
+      gap: 9px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 12px;
+      padding: 8px;
+      box-shadow: var(--well-shadow);
+    }
+
+    .hw-key {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-height: 56px;
+      background: var(--glass-control-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 11px;
+      color: var(--text);
+      cursor: pointer;
+      box-shadow: var(--control-shadow);
+      transition: transform 0.1s var(--ease-tactile), background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      user-select: none;
+    }
+
+    .hw-key:hover {
+      background: var(--glass-control-hover);
+      border-color: var(--lavender);
+    }
+
+    .hw-key:active {
+      transform: translateY(2px) scale(0.97);
+    }
+
+    .hw-key svg {
+      width: 20px;
+      height: 20px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2.1;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .shortcut-cap {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      color: var(--subtext0);
+    }
+
+    /* Primary Play/Pause Button: Solid Mauve with Specular Rim & Mauve Glow */
+    .hw-key.play-actuator {
+      background: var(--play-bg);
+      border-color: var(--play-border);
+      color: var(--play-fg);
+      box-shadow: var(--play-shadow);
+    }
+
+    .hw-key.play-actuator:hover {
+      background: var(--play-hover);
+      border-color: var(--play-border);
+    }
+
+    .hw-key.play-actuator svg {
+      width: 23px;
+      height: 23px;
+      fill: currentColor;
+      stroke: none;
+    }
+
+    .hw-key.play-actuator .shortcut-cap {
+      background: rgba(24, 25, 38, 0.22);
+      border-color: rgba(24, 25, 38, 0.28);
+      color: var(--play-fg);
+    }
+
+    [data-theme="latte"] .hw-key.play-actuator .shortcut-cap {
+      background: rgba(255, 255, 255, 0.24);
+      border-color: rgba(255, 255, 255, 0.34);
+      color: var(--play-fg);
+    }
+
+    /* 3. Precision 36px-Tall Volume Slider + Frosted Mute Button ('M') */
+    .volume-deck {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .vol-mute-btn {
+      position: relative;
+      width: 46px;
+      height: 46px;
+      flex-shrink: 0;
+      border-radius: 10px;
+      background: var(--glass-control-bg);
+      border: 1px solid var(--glass-border);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      cursor: pointer;
+      box-shadow: var(--control-shadow);
+      transition: transform 0.1s ease, border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+    }
+
+    .vol-mute-btn:hover {
+      background: var(--glass-control-hover);
+      border-color: var(--lavender);
+    }
+
+    .vol-mute-btn:active {
+      transform: translateY(1px) scale(0.96);
+    }
+
+    .vol-mute-btn.muted {
+      color: var(--red);
+      border-color: var(--red);
+    }
+
+    .mute-key-tag {
+      font-family: var(--font-mono);
+      font-size: 8.5px;
+      font-weight: 700;
+      color: var(--subtext0);
+      line-height: 1;
+    }
+
+    .fader-housing {
+      position: relative;
+      flex: 1;
+      height: 46px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 10px;
+      padding: 0 15px;
+      display: flex;
+      align-items: center;
+      box-shadow: var(--well-shadow);
+    }
+
+    .fader-hit-area {
+      position: relative;
+      width: 100%;
+      min-height: 36px;
+      padding: 14px 0;
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+      touch-action: none;
+      user-select: none;
+    }
+
+    .fader-ticks {
+      position: absolute;
+      left: 15px;
+      right: 15px;
+      bottom: 4px;
+      height: 4px;
+      display: flex;
+      justify-content: space-between;
+      pointer-events: none;
+    }
+
+    .fader-ticks span {
+      width: 1px;
+      height: 100%;
+      background: var(--surface2);
+      opacity: 0.5;
+    }
+
+    .fader-ticks span:nth-child(5n+1) {
+      height: 6px;
+      opacity: 0.9;
+    }
+
+    .fader-slot {
+      position: relative;
+      width: 100%;
+      height: 5px;
+      background: var(--crust);
+      border-radius: 3px;
+      border: 1px solid var(--glass-border);
+    }
+
+    .fader-active-bar {
+      position: absolute;
+      left: -1px;
+      top: -1px;
+      bottom: -1px;
+      width: 74%;
+      background: linear-gradient(90deg, var(--lavender) 0%, var(--mauve) 100%);
+      border-radius: 3px;
+    }
+
+    .fader-cap {
+      position: absolute;
+      top: 50%;
+      left: 74%;
+      width: 22px;
+      height: 28px;
+      transform: translate(-50%, -50%);
+      border-radius: 6px;
+      background: var(--base);
+      border: 1.5px solid var(--mauve);
+      box-shadow: var(--control-shadow);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+    }
+
+    .fader-cap::before,
+    .fader-cap::after {
+      content: "";
+      width: 1.5px;
+      height: 11px;
+      background: var(--subtext1);
+      border-radius: 1px;
+    }
+
+    .vol-readout {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--mauve);
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 6px;
+      padding: 2px 8px;
+      min-width: 48px;
+      text-align: center;
+    }
+
+    /* 4. Dynamic 3x2 Devices Grid (#device-grid) */
+    .devices-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    @media (max-width: 350px) {
+      .devices-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    .device-card {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+      background: var(--glass-control-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 11px;
+      padding: 8px 10px;
+      cursor: pointer;
+      text-align: left;
+      color: var(--text);
+      box-shadow: var(--control-shadow);
+      transition: transform 0.12s var(--ease-tactile), border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+      min-height: 50px;
+    }
+
+    .device-card:hover {
+      background: var(--glass-control-hover);
+      border-color: var(--lavender);
+    }
+
+    .device-card:active {
+      transform: scale(0.98);
+    }
+
+    /* Active Device Card: Frosted Mauve Tint + Specular Top Rim + Green Pulse */
+    .device-card.active {
+      background: var(--device-active-bg);
+      border-color: var(--mauve);
+      box-shadow: var(--device-active-shadow);
+    }
+
+    .device-card.transferring {
+      border-color: var(--peach);
+    }
+
+    .device-icon-box {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      display: grid;
+      place-items: center;
+      color: var(--subtext0);
+      flex-shrink: 0;
+    }
+
+    .device-card.active .device-icon-box {
+      color: var(--mauve);
+      border-color: var(--mauve);
+    }
+
+    .device-info {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .device-name {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .device-meta {
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--subtext0);
+      margin-top: 1px;
+    }
+
+    .device-card.active .device-meta {
+      color: var(--green);
+      font-weight: 700;
+    }
+
+    .devices-empty-state {
+      grid-column: 1 / -1;
+      background: var(--well-bg);
+      border: 1px dashed var(--glass-border);
+      border-radius: 10px;
+      padding: 14px 12px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--subtext0);
+    }
+
+    /* ==========================================================================
+       3. BOTTOM-DOCKED DEBUG BAR & INLINE DIAGNOSTICS DRAWER
+       ========================================================================== */
+    .sys-dock-wrapper {
+      margin-top: 14px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 15px;
+      box-shadow: var(--well-shadow);
+      overflow: hidden;
+    }
+
+    @media (min-width: 840px) {
+      .sys-dock-wrapper {
+        margin-top: 16px;
+      }
+    }
+
+    .sys-dock-bar {
+      width: 100%;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--glass-control-bg);
+      border: none;
+      box-shadow: var(--specular-rim);
+      padding: 10px 14px;
+      min-height: 44px;
+      color: var(--text);
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.16s ease;
+    }
+
+    .sys-dock-bar:hover {
+      background: var(--glass-control-hover);
+    }
+
+    .sys-dock-bar[aria-expanded="true"] {
+      border-bottom: 1px solid var(--glass-border);
+    }
+
+    .sys-dock-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .sys-prompt-icon {
+      color: var(--mauve);
+      flex-shrink: 0;
+    }
+
+    .sys-dock-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-left: auto;
+    }
+
+    .dock-mode-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 999px;
+      padding: 2px 9px;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--green);
+    }
+
+    .dock-mode-pill.live {
+      color: var(--mauve);
+      border-color: var(--mauve);
+    }
+
+    .dock-status-pill {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--subtext1);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .dock-status-pill.err {
+      color: var(--red);
+    }
+
+    .dock-chevron {
+      color: var(--subtext0);
+      transition: transform 0.28s var(--ease-tactile);
+      flex-shrink: 0;
+    }
+
+    .sys-dock-bar[aria-expanded="true"] .dock-chevron {
+      transform: rotate(180deg);
+      color: var(--mauve);
+    }
+
+    /* Inline Expandable Debug Drawer Directly Underneath */
+    .telemetry-drawer {
+      display: grid;
+      grid-template-rows: 0fr;
+      transition: grid-template-rows 0.32s var(--ease-tactile);
+    }
+
+    .telemetry-drawer.open {
+      grid-template-rows: 1fr;
+    }
+
+    .telemetry-drawer-inner {
+      overflow: hidden;
+    }
+
+    .telemetry-split {
+      padding: 14px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+    }
+
+    @media (min-width: 840px) {
+      .telemetry-split {
+        grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+        gap: 16px;
+        padding: 16px;
+      }
+    }
+
+    .telem-pane {
+      min-width: 0;
+      background: var(--card-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 12px;
+      padding: 12px;
+      box-shadow: var(--specular-rim);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .telem-controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .mode-switch-group {
+      display: inline-flex;
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 9px;
+      padding: 3px;
+      gap: 3px;
+    }
+
+    .mode-btn {
+      border: none;
+      background: transparent;
+      color: var(--subtext0);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 6px 11px;
+      border-radius: 7px;
+      min-height: 30px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .mode-btn.active {
+      background: var(--glass-control-bg);
+      color: var(--green);
+      box-shadow: var(--control-shadow);
+    }
+
+    .mode-btn.active.live-mode {
+      color: var(--mauve);
+    }
+
+    .sync-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: var(--glass-control-bg);
+      border: 1px solid var(--glass-border);
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 6px 12px;
+      border-radius: 8px;
+      min-height: 32px;
+      cursor: pointer;
+      box-shadow: var(--control-shadow);
+      transition: all 0.15s ease;
+    }
+
+    .sync-btn:hover {
+      background: var(--glass-control-hover);
+      border-color: var(--lavender);
+    }
+
+    .sync-btn:active {
+      transform: scale(0.97);
+    }
+
+    /* Live Connection Status Banner */
+    .api-status-banner {
+      background: var(--well-bg);
+      border: 1px solid var(--glass-border);
+      border-left: 3px solid var(--green);
+      border-radius: 8px;
+      padding: 9px 11px;
+      font-size: 11.5px;
+      line-height: 1.48;
+      color: var(--subtext1);
+    }
+
+    .api-status-banner.warn {
+      border-left-color: var(--peach);
+    }
+
+    .api-status-banner.err {
+      border-left-color: var(--red);
+      color: var(--red);
+    }
+
+    /* Syntax-Highlighted Monospace Last Payload JSON Inspector */
+    .json-inspector-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--subtext0);
+    }
+
+    .json-route-tag {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--pink);
+      font-weight: 700;
+    }
+
+    .json-code-box {
+      background: var(--crust);
+      border: 1px solid var(--glass-border);
+      border-radius: 9px;
+      padding: 9px 11px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      line-height: 1.48;
+      color: var(--subtext1);
+      overflow-x: auto;
+      white-space: pre;
+      max-height: 168px;
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: var(--surface1) transparent;
+    }
+
+    .json-key { color: var(--lavender); font-weight: 600; }
+    .json-str { color: var(--green); }
+    .json-num { color: var(--peach); }
+    .json-bool { color: var(--mauve); font-weight: 700; }
+
+    /* Non-Intrusive Status Toast */
+    .hw-toast {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translate(-50%, 80px);
+      background: var(--mantle);
+      border: 1px solid var(--mauve);
+      border-radius: 11px;
+      padding: 8px 15px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      z-index: 50;
+      opacity: 0;
+      pointer-events: none;
+      transition: transform 0.25s var(--ease-tactile), opacity 0.25s ease;
+    }
+
+    .hw-toast.visible {
+      transform: translate(-50%, 0);
+      opacity: 1;
+    }
+
+    /* ==========================================================================
+       ACCESSIBILITY: REDUCED MOTION SUPPORT
+       ========================================================================== */
+    @media (prefers-reduced-motion: reduce) {
+      .vinyl-disc,
+      .viz-bar,
+      .led-green {
+        animation: none !important;
+      }
+
+      .vinyl-carriage,
+      .ambient-backdrop,
+      .console-chassis,
+      .telemetry-drawer,
+      .dock-chevron,
+      .progress-fill,
+      .hw-toast,
+      .hw-key,
+      .device-card {
+        transition: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Full-Viewport Dynamic Blurred Album-Art Ambient Backdrop -->
+  <div class="ambient-backdrop" id="ambientBackdrop" aria-hidden="true"></div>
+
+  <!-- Main Frosted-Glass Console Shell -->
+  <main class="console-chassis" aria-label="PicoLoco Spotify Connect Console">
+    <span class="screw tl" aria-hidden="true"></span>
+    <span class="screw tr" aria-hidden="true"></span>
+    <span class="screw bl" aria-hidden="true"></span>
+    <span class="screw br" aria-hidden="true"></span>
+
+    <!-- ====================================================================
+         1. TOP HEADER BAR
+         ==================================================================== -->
+    <header class="hw-header">
+      <div class="brand-cluster">
+        <div class="brand-title">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--mauve)" stroke-width="2.4" stroke-linecap="round">
+              <circle cx="12" cy="12" r="9"></circle>
+              <circle cx="12" cy="12" r="3" fill="var(--green)" stroke="none"></circle>
+            </svg>
+          </span>
+          <span>PicoLoco</span>
+        </div>
+
+        <span class="mdns-badge" title="Local Console Address">
+          <span class="led led-green" id="headerStatusLed"></span>
+          <span>picoloco.local</span>
+        </span>
+      </div>
+
+      <!-- Frosted Catppuccin Theme Toggle Pill ("Macchiato" / "Latte" + 'T') -->
+      <button
+        type="button"
+        class="theme-pill-btn"
+        id="btnThemeToggle"
+        aria-label="Toggle Catppuccin Macchiato and Latte Theme"
+        title="Switch Theme (T)"
+      >
+        <svg id="themeIconSvg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+        </svg>
+        <span id="themePillText">Macchiato</span>
+        <span class="keycap-hint">T</span>
+      </button>
+    </header>
+
+    <!-- ====================================================================
+         2. RESPONSIVE STUDIO CONSOLE GRID
+         ==================================================================== -->
+    <div class="rack-main-grid">
+
+      <!-- ==================================================================
+           LEFT BAY: SQUARE RECORD SLEEVE + EMERGING VINYL + 5-BAR VISUALIZER
+           ================================================================== -->
+      <section class="rack-bay" aria-label="Now Playing Stage">
+        <div class="bay-header">
+          <span id="playbackStatusLabel" style="color: var(--green);">Now Playing</span>
+          <span class="active-output-pill">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            </svg>
+            <span id="activeDeviceHeaderLabel">MacBook Pro M4</span>
+          </span>
+        </div>
+
+        <div class="visual-stage">
+          <div class="stage-glow" aria-hidden="true"></div>
+
+          <div class="record-assembly">
+            <!-- Emerging 12-Inch Grooved Vinyl Disc -->
+            <div class="vinyl-carriage is-playing" id="vinylCarriage">
+              <div class="vinyl-disc" id="vinylDisc">
+                <div class="vinyl-center-label" id="vinylLabelContainer"></div>
+                <div class="spindle-cap" aria-hidden="true"></div>
+              </div>
+            </div>
+
+            <!-- Tactile Square Record Sleeve -->
+            <div class="album-sleeve" id="albumSleeve">
+              <div class="album-cover-media" id="albumCoverContainer"></div>
+            </div>
+          </div>
+
+          <!-- Animated 5-Bar Spectrum Visualizer -->
+          <div class="visualizer-strip" id="visualizerStrip" aria-hidden="true">
+            <span class="viz-bar"></span>
+            <span class="viz-bar"></span>
+            <span class="viz-bar"></span>
+            <span class="viz-bar"></span>
+            <span class="viz-bar"></span>
+          </div>
+        </div>
+
+        <div class="track-meta">
+          <h1 class="track-title" id="trackTitle">Pneuma</h1>
+          <div class="track-artist" id="trackArtist">Tool</div>
+        </div>
+      </section>
+
+      <!-- ==================================================================
+           RIGHT BAY: CONTROL DECK (Progress, Controls, Volume, Devices)
+           ================================================================== -->
+      <section class="rack-bay" aria-label="Playback Controls">
+        <div class="control-stack">
+
+          <!-- 1. Progress -->
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Progress</span>
+            </div>
+            <div class="progress-well" aria-label="Track Progress">
+              <div class="progress-rail">
+                <div class="progress-fill" id="progressFill"></div>
+              </div>
+              <div class="time-row">
+                <span id="timeElapsed">02:48</span>
+                <span id="timeTotal">11:53</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. Controls ('←', 'Space', '→') -->
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Controls</span>
+            </div>
+            <div class="transport-well">
+              <!-- Previous -->
+              <button type="button" class="hw-key" id="btnPrev" aria-label="Previous Track" title="Previous (Left Arrow)">
+                <svg viewBox="0 0 24 24">
+                  <polygon points="19 20 9 12 19 4 19 20"></polygon>
+                  <line x1="5" y1="19" x2="5" y2="5"></line>
+                </svg>
+                <span class="shortcut-cap">←</span>
+              </button>
+
+              <!-- Play / Pause (Solid Mauve Primary Actuator) -->
+              <button type="button" class="hw-key play-actuator is-playing" id="btnPlayPause" aria-label="Play or Pause" title="Play / Pause (Space)">
+                <svg id="iconPlayPause" viewBox="0 0 24 24">
+                  <rect x="6" y="4" width="4" height="16" rx="1"></rect>
+                  <rect x="14" y="4" width="4" height="16" rx="1"></rect>
+                </svg>
+                <span class="shortcut-cap">Space</span>
+              </button>
+
+              <!-- Next -->
+              <button type="button" class="hw-key" id="btnNext" aria-label="Next Track" title="Next (Right Arrow)">
+                <svg viewBox="0 0 24 24">
+                  <polygon points="5 4 15 12 5 20 5 4"></polygon>
+                  <line x1="19" y1="5" x2="19" y2="19"></line>
+                </svg>
+                <span class="shortcut-cap">→</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 3. Volume ('M' Mute + 36px-Tall Touch Fader) -->
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Volume</span>
+              <span class="vol-readout" id="volReadout">74%</span>
+            </div>
+            <div class="volume-deck">
+              <button type="button" class="vol-mute-btn" id="btnMute" aria-label="Toggle Mute" aria-pressed="false" title="Mute / Unmute (M)">
+                <svg id="iconMute" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                  <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                </svg>
+                <span class="mute-key-tag">M</span>
+              </button>
+
+              <div class="fader-housing">
+                <div
+                  class="fader-hit-area"
+                  id="volFaderHitArea"
+                  role="slider"
+                  tabindex="0"
+                  aria-label="Volume level"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  aria-valuenow="74"
+                >
+                  <div class="fader-slot">
+                    <div class="fader-active-bar" id="volFillBar"></div>
+                    <div class="fader-cap" id="volFaderCap"></div>
+                  </div>
+                </div>
+                <div class="fader-ticks" aria-hidden="true">
+                  <span></span><span></span><span></span><span></span><span></span>
+                  <span></span><span></span><span></span><span></span><span></span>
+                  <span></span><span></span><span></span><span></span><span></span>
+                  <span></span><span></span><span></span><span></span><span></span>
+                  <span></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4. Devices (Dynamic 3x2 Speaker Grid) -->
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Devices</span>
+              <span class="card-sub-meta" id="deviceCountBadge">6 available</span>
+            </div>
+            <div class="devices-grid" id="device-grid"></div>
+          </div>
+
+        </div>
+      </section>
+    </div>
+
+    <!-- ====================================================================
+         3. BOTTOM-DOCKED DEBUG BAR & INLINE DIAGNOSTICS DRAWER
+         ==================================================================== -->
+    <section class="sys-dock-wrapper" aria-label="Debug Diagnostics">
+      <button
+        type="button"
+        class="sys-dock-bar"
+        id="sysDockToggleBtn"
+        aria-expanded="false"
+        aria-controls="telemetryDrawer"
+      >
+        <span class="sys-dock-left">
+          <svg class="sys-prompt-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m8 2 1.88 1.88"></path>
+            <path d="M14.12 3.88 16 2"></path>
+            <path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1"></path>
+            <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"></path>
+            <path d="M12 20v-9"></path>
+            <path d="M6.53 9C4.6 8.8 3 7.1 3 5"></path>
+            <path d="M6 13H2"></path>
+            <path d="M3 21c0-2.1 1.7-3.9 3.8-4"></path>
+            <path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"></path>
+            <path d="M22 13h-4"></path>
+            <path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"></path>
+          </svg>
+          <span>Debug</span>
+        </span>
+
+        <span class="sys-dock-right">
+          <span class="dock-mode-pill" id="dockModePill">Simulator</span>
+          <span class="dock-status-pill" id="dockStatusPill">Connected (3ms)</span>
+          <svg class="dock-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </span>
+      </button>
+
+      <!-- Smooth Inline Expandable Debug Drawer Directly Underneath -->
+      <div class="telemetry-drawer" id="telemetryDrawer">
+        <div class="telemetry-drawer-inner">
+          <div class="telemetry-split">
+
+            <!-- Left Pane: Simulator vs Live Pico API Switcher & Connection Status -->
+            <div class="telem-pane">
+              <div class="telem-controls-row">
+                <div class="mode-switch-group" role="group" aria-label="Connection Mode">
+                  <button type="button" class="mode-btn active" id="btnSimMode">Simulator</button>
+                  <button type="button" class="mode-btn" id="btnLiveMode">Live Pico API</button>
+                </div>
+
+                <button type="button" class="sync-btn" id="btnSyncState" title="Refresh State">
+                  <span>↻ Sync</span>
+                </button>
+              </div>
+
+              <!-- Live Connection Status Indicator Banner -->
+              <div class="api-status-banner" id="apiStatusBanner" role="status">
+                <strong>200 OK:</strong> Simulator mode active. Switch to <em>Live Pico API</em> to connect to <code>picoloco.local</code>.
+              </div>
+            </div>
+
+            <!-- Right Pane: Syntax-Highlighted Last Payload JSON Inspector -->
+            <div class="telem-pane">
+              <div class="json-inspector-header">
+                <span>Last Payload</span>
+                <span class="json-route-tag" id="lastRouteTag">200 OK</span>
+              </div>
+              <pre class="json-code-box" id="jsonPayloadInspector"></pre>
+            </div>
+
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Non-Intrusive Status Toast -->
+  <div class="hw-toast" id="hwToast" role="status" aria-live="polite">
+    <span class="led led-mauve" id="toastLed"></span>
+    <span id="toastText">Ready</span>
+  </div>
+
+  <script>
+    /* ==========================================================================
+       PICOLOCO CONTROLLER — RP2350 SPOTIFY CONNECT REMOTE
+       Zero-Dependency Vanilla ES6+ Client
+       - Chained setTimeout(..., 2500) polling in finally + AbortSignal.timeout(1500)
+       - 1200ms post-command optimistic lock (lockStateUntil) + isVolumeDragging
+       - Single parameterized UTF-8 SVG data URI generator + live cover_url fallback
+       ========================================================================== */
+    (() => {
+      "use strict";
+
+      // ------------------------------------------------------------------------
+      // 1. Theme Persistence & Parameterized UTF-8 SVG Cover Art Generator
+      // ------------------------------------------------------------------------
+      const THEME_STORAGE_KEY = "picoloco_catppuccin_theme";
+      let currentTheme = "macchiato";
+      try {
+        const saved = localStorage.getItem(THEME_STORAGE_KEY);
+        if (saved === "latte" || saved === "macchiato") {
+          currentTheme = saved;
+        }
+      } catch (_) {
+        // Ignore storage errors in sandboxed contexts
+      }
+
+      const THEME_PALETTES = {
+        macchiato: {
+          crust: "#181926",
+          base: "#24273a",
+          mauve: "#c6a0f6",
+          pink: "#f5bde6",
+          lavender: "#b7bdf8",
+          peach: "#f5a97f",
+          red: "#ed8796",
+          teal: "#8bd5ca",
+          sky: "#91d7e3",
+          blue: "#8aadf4",
+          gold: "#eed49f"
+        },
+        latte: {
+          crust: "#dce0e8",
+          base: "#eff1f5",
+          mauve: "#8839ef",
+          pink: "#ea76cb",
+          lavender: "#7287fd",
+          peach: "#fe640b",
+          red: "#d20f39",
+          teal: "#179299",
+          sky: "#04a5e5",
+          blue: "#1e66f5",
+          gold: "#4c4f69"
+        }
+      };
+
+      function generateCoverSvgUri(artId, themeName) {
+        const p = THEME_PALETTES[themeName] || THEME_PALETTES.macchiato;
+        const specs = {
+          heptagram: {
+            accent: p.mauve,
+            secondary: p.pink,
+            tagLeft: "FI // 02",
+            tagRight: "7/8 POLY",
+            layers: `
+              <circle cx="125" cy="125" r="88" fill="none" stroke="${p.mauve}" stroke-width="1.8" stroke-opacity="0.85"/>
+              <circle cx="125" cy="125" r="68" fill="none" stroke="${p.pink}" stroke-width="1.2" stroke-dasharray="3 4"/>
+              <polygon points="125,36 198,182 44,88 206,88 52,182" fill="none" stroke="${p.mauve}" stroke-width="2.1"/>
+              <polygon points="125,214 198,68 44,162 206,162 52,68" fill="none" stroke="${p.lavender}" stroke-width="1.3" stroke-opacity="0.8"/>
+              <circle cx="125" cy="125" r="14" fill="${p.base}" stroke="${p.mauve}" stroke-width="1.8"/>
+              <circle cx="125" cy="125" r="4.5" fill="${p.mauve}"/>
+            `
+          },
+          tuningfork: {
+            accent: p.peach,
+            secondary: p.red,
+            tagLeft: "KLON 107.7",
+            tagRight: "DESERT",
+            layers: `
+              <circle cx="125" cy="125" r="84" fill="none" stroke="${p.peach}" stroke-width="2.1"/>
+              <circle cx="125" cy="125" r="60" fill="none" stroke="${p.red}" stroke-width="1.4" stroke-dasharray="8 4"/>
+              <path d="M102 52 V116 C102 135 148 135 148 116 V52" fill="none" stroke="${p.gold}" stroke-width="8.5" stroke-linecap="round"/>
+              <line x1="125" y1="131" x2="125" y2="200" stroke="${p.gold}" stroke-width="8.5" stroke-linecap="round"/>
+              <path d="M86 66 Q 74 90 86 114 M164 66 Q 176 90 164 114" fill="none" stroke="${p.peach}" stroke-width="2"/>
+            `
+          },
+          peaks: {
+            accent: p.teal,
+            secondary: p.sky,
+            tagLeft: "KID A // 01",
+            tagRight: "124 BPM",
+            layers: `
+              <circle cx="182" cy="56" r="14" fill="${p.red}" fill-opacity="0.92"/>
+              <polygon points="12,186 68,76 118,150 162,58 236,186" fill="${p.sky}" fill-opacity="0.24" stroke="${p.teal}" stroke-width="2"/>
+              <polygon points="38,196 96,106 144,164 192,96 242,196" fill="${p.crust}" fill-opacity="0.72" stroke="${p.sky}" stroke-width="1.5"/>
+              <line x1="12" y1="186" x2="238" y2="186" stroke="${p.teal}" stroke-width="1.8"/>
+            `
+          },
+          oscilloscope: {
+            accent: p.blue,
+            secondary: p.teal,
+            tagLeft: "CH-A // 110HZ",
+            tagRight: "ABSOLUTION",
+            layers: `
+              <circle cx="125" cy="125" r="88" fill="none" stroke="${p.blue}" stroke-width="1.3" stroke-opacity="0.55"/>
+              <circle cx="125" cy="125" r="64" fill="none" stroke="${p.teal}" stroke-width="1.8"/>
+              <path d="M18 125 Q 55 38, 90 125 T 160 125 T 232 125" fill="none" stroke="${p.teal}" stroke-width="2.5"/>
+              <path d="M18 125 Q 55 212, 90 125 T 160 125 T 232 125" fill="none" stroke="${p.mauve}" stroke-width="2.1"/>
+            `
+          }
+        };
+
+        const cfg = specs[artId] || specs.heptagram;
+        const rawSvg = `<svg viewBox="0 0 250 250" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <radialGradient id="bg" cx="50%" cy="48%" r="70%">
+              <stop offset="0%" stop-color="${cfg.accent}" stop-opacity="0.28"/>
+              <stop offset="55%" stop-color="${p.base}"/>
+              <stop offset="100%" stop-color="${p.crust}"/>
+            </radialGradient>
+          </defs>
+          <rect width="250" height="250" fill="url(#bg)"/>
+          ${cfg.layers}
+          <text x="16" y="24" fill="${cfg.accent}" font-family="monospace" font-size="8.5" font-weight="bold" letter-spacing="1.8">${cfg.tagLeft}</text>
+          <text x="174" y="234" fill="${cfg.secondary}" font-family="monospace" font-size="8" font-weight="bold" letter-spacing="1.4">${cfg.tagRight}</text>
+        </svg>`;
+
+        return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(rawSvg.replace(/\s+/g, " ").trim())}`;
+      }
+
+      // ------------------------------------------------------------------------
+      // 2. Demo Tracks & 6 Preloaded Speakers
+      // ------------------------------------------------------------------------
+      const SIM_TRACKS = [
+        {
+          id: "trk_pneuma",
+          title: "Pneuma",
+          artist: "Tool",
+          durationMs: 713000, // 11:53
+          progressMs: 168000, // 02:48
+          macchiatoRgb: "198, 160, 246",
+          latteRgb: "136, 57, 239",
+          artId: "heptagram"
+        },
+        {
+          id: "trk_qotsa",
+          title: "No One Knows",
+          artist: "Queens of the Stone Age",
+          durationMs: 278000, // 04:38
+          progressMs: 64000,
+          macchiatoRgb: "245, 169, 127",
+          latteRgb: "254, 100, 11",
+          artId: "tuningfork"
+        },
+        {
+          id: "trk_radiohead",
+          title: "Everything In Its Right Place",
+          artist: "Radiohead",
+          durationMs: 251000, // 04:11
+          progressMs: 92000,
+          macchiatoRgb: "139, 213, 202",
+          latteRgb: "23, 146, 153",
+          artId: "peaks"
+        },
+        {
+          id: "trk_muse",
+          title: "Hysteria",
+          artist: "Muse",
+          durationMs: 227000, // 03:47
+          progressMs: 41000,
+          macchiatoRgb: "138, 173, 244",
+          latteRgb: "30, 102, 245",
+          artId: "oscilloscope"
+        }
+      ];
+
+      const SIM_DEVICES = [
+        { id: "dev_macbook_m4",  name: "MacBook Pro M4",    type: "Computer",   active: true },
+        { id: "dev_sonos_lr",    name: "Living Room Sonos", type: "Speaker",    active: false },
+        { id: "dev_iphone_15",   name: "iPhone 15",         type: "Smartphone", active: false },
+        { id: "dev_desk_audio",  name: "Desk Audio",        type: "Speaker",    active: false },
+        { id: "dev_lounge_tv",   name: "Lounge TV",         type: "TV",         active: false },
+        { id: "dev_kitchen_spk", name: "Kitchen Speaker",   type: "CastAudio",  active: false }
+      ];
+
+      // ------------------------------------------------------------------------
+      // 3. Reactive Application State & Optimistic Concurrency Guards
+      // ------------------------------------------------------------------------
+      const state = {
+        liveMode: false,
+        trackIndex: 0,
+        isPlaying: true,
+        progressMs: SIM_TRACKS[0].progressMs,
+        durationMs: SIM_TRACKS[0].durationMs,
+        trackTitle: SIM_TRACKS[0].title,
+        trackArtist: SIM_TRACKS[0].artist,
+        artId: SIM_TRACKS[0].artId,
+        coverUrl: "",
+        volume: 74,
+        preMuteVolume: 74,
+        muted: false,
+        devices: JSON.parse(JSON.stringify(SIM_DEVICES)),
+        activeDeviceId: SIM_DEVICES[0].id,
+        // Concurrency guards against 202 Accepted queue propagation snap-backs
+        lockStateUntil: 0,
+        isDraggingVolume: false,
+        pollTimerId: null
+      };
+
+      function lockOptimisticState(ms = 1200) {
+        state.lockStateUntil = Date.now() + ms;
+      }
+
+      function isStateLocked() {
+        return state.isDraggingVolume || Date.now() < state.lockStateUntil;
+      }
+
+      // ------------------------------------------------------------------------
+      // 4. Cached DOM References
+      // ------------------------------------------------------------------------
+      const el = {
+        ambientBackdrop: document.getElementById("ambientBackdrop"),
+        headerStatusLed: document.getElementById("headerStatusLed"),
+        btnThemeToggle: document.getElementById("btnThemeToggle"),
+        themeIconSvg: document.getElementById("themeIconSvg"),
+        themePillText: document.getElementById("themePillText"),
+
+        playbackStatusLabel: document.getElementById("playbackStatusLabel"),
+        activeDeviceHeaderLabel: document.getElementById("activeDeviceHeaderLabel"),
+        vinylCarriage: document.getElementById("vinylCarriage"),
+        vinylDisc: document.getElementById("vinylDisc"),
+        vinylLabelContainer: document.getElementById("vinylLabelContainer"),
+        albumCoverContainer: document.getElementById("albumCoverContainer"),
+        visualizerStrip: document.getElementById("visualizerStrip"),
+        trackTitle: document.getElementById("trackTitle"),
+        trackArtist: document.getElementById("trackArtist"),
+
+        progressFill: document.getElementById("progressFill"),
+        timeElapsed: document.getElementById("timeElapsed"),
+        timeTotal: document.getElementById("timeTotal"),
+
+        btnPrev: document.getElementById("btnPrev"),
+        btnPlayPause: document.getElementById("btnPlayPause"),
+        iconPlayPause: document.getElementById("iconPlayPause"),
+        btnNext: document.getElementById("btnNext"),
+
+        btnMute: document.getElementById("btnMute"),
+        iconMute: document.getElementById("iconMute"),
+        volFaderHitArea: document.getElementById("volFaderHitArea"),
+        volFillBar: document.getElementById("volFillBar"),
+        volFaderCap: document.getElementById("volFaderCap"),
+        volReadout: document.getElementById("volReadout"),
+
+        deviceCountBadge: document.getElementById("deviceCountBadge"),
+        deviceGrid: document.getElementById("device-grid"),
+
+        sysDockToggleBtn: document.getElementById("sysDockToggleBtn"),
+        dockModePill: document.getElementById("dockModePill"),
+        dockStatusPill: document.getElementById("dockStatusPill"),
+        telemetryDrawer: document.getElementById("telemetryDrawer"),
+        btnSimMode: document.getElementById("btnSimMode"),
+        btnLiveMode: document.getElementById("btnLiveMode"),
+        btnSyncState: document.getElementById("btnSyncState"),
+        apiStatusBanner: document.getElementById("apiStatusBanner"),
+        lastRouteTag: document.getElementById("lastRouteTag"),
+        jsonPayloadInspector: document.getElementById("jsonPayloadInspector"),
+
+        hwToast: document.getElementById("hwToast"),
+        toastLed: document.getElementById("toastLed"),
+        toastText: document.getElementById("toastText")
+      };
+
+      // ------------------------------------------------------------------------
+      // 5. Dual Catppuccin Theme Switcher (Macchiato <-> Latte + localStorage)
+      // ------------------------------------------------------------------------
+      function applyTheme(themeName, notify = false) {
+        currentTheme = themeName === "latte" ? "latte" : "macchiato";
+        document.documentElement.setAttribute("data-theme", currentTheme);
+        try {
+          localStorage.setItem(THEME_STORAGE_KEY, currentTheme);
+        } catch (_) {
+          // Ignore storage restrictions
+        }
+
+        if (currentTheme === "macchiato") {
+          el.themePillText.textContent = "Macchiato";
+          el.themeIconSvg.innerHTML = `<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>`;
+        } else {
+          el.themePillText.textContent = "Latte";
+          el.themeIconSvg.innerHTML = `
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          `;
+        }
+
+        renderArtwork();
+        renderPlaybackState();
+        if (notify) {
+          showToast(
+            currentTheme === "latte" ? "Catppuccin Latte" : "Catppuccin Macchiato",
+            "mauve"
+          );
+        }
+      }
+
+      function toggleTheme() {
+        applyTheme(currentTheme === "macchiato" ? "latte" : "macchiato", true);
+      }
+
+      // ------------------------------------------------------------------------
+      // 6. Debug Banner, Syntax-Highlighted Last Payload JSON Inspector & Toast
+      // ------------------------------------------------------------------------
+      let toastTimer = null;
+      function showToast(message, tone = "mauve") {
+        el.toastText.textContent = message;
+        el.toastLed.className = "led " + (
+          tone === "green" ? "led-green" :
+          tone === "peach" ? "led-peach" :
+          tone === "red"   ? "led-red"   : "led-mauve"
+        );
+        el.hwToast.classList.add("visible");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          el.hwToast.classList.remove("visible");
+        }, 2100);
+      }
+
+      function syntaxHighlightJson(obj) {
+        const raw = JSON.stringify(obj, null, 2);
+        const escaped = raw
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+        return escaped.replace(
+          /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,
+          (match) => {
+            if (/^"/.test(match)) {
+              if (/:$/.test(match)) return `<span class="json-key">${match}</span>`;
+              return `<span class="json-str">${match}</span>`;
+            }
+            if (/true|false/.test(match)) return `<span class="json-bool">${match}</span>`;
+            return `<span class="json-num">${match}</span>`;
+          }
+        );
+      }
+
+      function buildStateSchemaPayload() {
+        return {
+          playing: state.isPlaying,
+          progress: state.progressMs,
+          duration: state.durationMs,
+          vol: state.muted ? 0 : state.volume,
+          track: state.trackTitle,
+          artist: state.trackArtist,
+          cover_url: state.coverUrl || "",
+          active_device_id: state.activeDeviceId,
+          devices: state.devices.map((d) => ({
+            id: d.id,
+            name: d.name,
+            type: d.type,
+            active: d.active
+          }))
+        };
+      }
+
+      function updateInspector(statusBadge, payloadObj) {
+        el.lastRouteTag.textContent = statusBadge;
+        el.jsonPayloadInspector.innerHTML = syntaxHighlightJson(payloadObj);
+      }
+
+      function setDockStatus(statusLabel, bannerHtml, tone = "ok") {
+        el.dockStatusPill.textContent = statusLabel;
+        el.dockStatusPill.className = "dock-status-pill" + (tone === "err" ? " err" : "");
+        el.apiStatusBanner.innerHTML = bannerHtml;
+        el.apiStatusBanner.className = "api-status-banner" + (tone === "err" ? " err" : tone === "warn" ? " warn" : "");
+      }
+
+      // ------------------------------------------------------------------------
+      // 7. RP2350 API Client (AbortSignal.timeout(1500) + Underlying Endpoints)
+      // ------------------------------------------------------------------------
+      function createTimeoutSignal(ms) {
+        if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+          return AbortSignal.timeout(ms);
+        }
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(), ms);
+        return controller.signal;
+      }
+
+      async function picoApiRequest(method, path) {
+        const t0 = performance.now();
+
+        if (!state.liveMode) {
+          const latency = method === "GET" ? Math.floor(2 + Math.random() * 3) : Math.floor(1 + Math.random() * 3);
+          const statusLabel = method === "GET" ? `Connected (${latency}ms)` : `202 Accepted (${latency}ms)`;
+          const bannerMsg = method === "GET"
+            ? `<strong>200 OK (${latency}ms):</strong> Simulator state refreshed.`
+            : `<strong>202 Accepted (${latency}ms):</strong> Command <code>${path}</code> queued.`;
+          setDockStatus(statusLabel, bannerMsg, "ok");
+
+          const payload = method === "GET"
+            ? buildStateSchemaPayload()
+            : { status: "accepted", endpoint: path, queued: true };
+          updateInspector(`${method} ${path}`, payload);
+          return { ok: true, status: method === "GET" ? 200 : 202, simulated: true };
+        }
+
+        // LIVE PICO API MODE: Bounded 1500ms timeout protects RP2350 lwIP PCB pool
+        try {
+          const res = await fetch(path, {
+            method,
+            signal: createTimeoutSignal(1500)
+          });
+          const ms = Math.max(1, Math.round(performance.now() - t0));
+
+          if (res.status === 204) {
+            setDockStatus(
+              `Idle (${ms}ms)`,
+              `<strong>204 No Content (${ms}ms):</strong> Spotify session is idle — select a speaker in <em>Devices</em> to start playback.`,
+              "warn"
+            );
+            updateInspector(`${method} ${path}`, { status: 204, message: "No Content (Idle)" });
+            return { ok: true, status: 204, data: null };
+          }
+
+          if (res.status === 404) {
+            el.headerStatusLed.className = "led led-red";
+            setDockStatus(
+              `No Active Device (${ms}ms)`,
+              `<strong>404 NO_ACTIVE_DEVICE (${ms}ms):</strong> No active speaker found. Select a speaker in <em>Devices</em> to wake it.`,
+              "err"
+            );
+            updateInspector(`${method} ${path}`, {
+              error: { status: 404, reason: "NO_ACTIVE_DEVICE" }
+            });
+            showToast("No active speaker — tap a device", "red");
+            return { ok: false, status: 404, data: null };
+          }
+
+          if (!res.ok) {
+            setDockStatus(
+              `HTTP ${res.status} (${ms}ms)`,
+              `<strong>HTTP ${res.status} (${ms}ms):</strong> Proxy returned ${res.statusText || "Error"}.`,
+              "err"
+            );
+            updateInspector(`${method} ${path}`, { error: { status: res.status, statusText: res.statusText } });
+            return { ok: false, status: res.status, data: null };
+          }
+
+          const statusText = res.status === 202 ? `202 Accepted (${ms}ms)` : `200 OK (${ms}ms)`;
+          const bannerHtml = res.status === 202
+            ? `<strong>202 Accepted (${ms}ms):</strong> Command queued on <code>picoloco.local</code>.`
+            : `<strong>200 OK (${ms}ms):</strong> Synchronized with <code>picoloco.local</code>.`;
+          setDockStatus(statusText, bannerHtml, "ok");
+
+          const bodyText = await res.text();
+          if (!bodyText) {
+            updateInspector(`${method} ${path}`, { status: res.status, ok: true });
+            return { ok: true, status: res.status, data: null };
+          }
+
+          try {
+            const parsed = JSON.parse(bodyText);
+            updateInspector(`${method} ${path}`, parsed);
+            return { ok: true, status: res.status, data: parsed };
+          } catch (_) {
+            updateInspector(`${method} ${path}`, { status: res.status, raw: bodyText });
+            return { ok: true, status: res.status, data: null };
+          }
+        } catch (err) {
+          const ms = Math.max(1, Math.round(performance.now() - t0));
+          const isAbort = (err && err.name === "TimeoutError") || (err && err.name === "AbortError");
+          const label = isAbort ? "Timeout >1.5s" : `Unreachable (${ms}ms)`;
+          el.headerStatusLed.className = "led led-red";
+          setDockStatus(
+            label,
+            `<strong>${label}:</strong> Could not reach <code>picoloco.local</code>. Check Wi-Fi or switch back to <em>Simulator</em>.`,
+            "err"
+          );
+          updateInspector(`${method} ${path}`, { error: isAbort ? "TIMEOUT_1500MS" : "UNREACHABLE" });
+          return { ok: false, status: 0, error: err };
+        }
+      }
+
+      // ------------------------------------------------------------------------
+      // 8. UI Rendering (Sleeve + Vinyl Label + Backdrop + Progress + 3x2 Grid)
+      // ------------------------------------------------------------------------
+      function formatTime(ms) {
+        const totalSec = Math.max(0, Math.floor(ms / 1000));
+        const m = Math.floor(totalSec / 60);
+        const s = totalSec % 60;
+        return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+      }
+
+      function renderArtwork() {
+        const fallbackUri = generateCoverSvgUri(state.artId, currentTheme);
+        const activeUri = state.coverUrl || fallbackUri;
+
+        // 1. Update Full-Viewport Blurred Ambient Backdrop
+        el.ambientBackdrop.style.backgroundImage = `url("${activeUri}")`;
+
+        // 2. Update Square Record Sleeve <img> with resilient onerror fallback
+        el.albumCoverContainer.innerHTML = "";
+        const sleeveImg = document.createElement("img");
+        sleeveImg.src = activeUri;
+        sleeveImg.alt = `${state.trackTitle} Album Cover`;
+        sleeveImg.onerror = () => {
+          sleeveImg.onerror = null;
+          sleeveImg.src = fallbackUri;
+          el.ambientBackdrop.style.backgroundImage = `url("${fallbackUri}")`;
+        };
+        el.albumCoverContainer.appendChild(sleeveImg);
+
+        // 3. Update Matching Circular Vinyl Center Label <img> with onerror fallback
+        el.vinylLabelContainer.innerHTML = "";
+        const labelImg = document.createElement("img");
+        labelImg.src = activeUri;
+        labelImg.alt = "";
+        labelImg.onerror = () => {
+          labelImg.onerror = null;
+          labelImg.src = fallbackUri;
+        };
+        el.vinylLabelContainer.appendChild(labelImg);
+      }
+
+      function renderPlaybackState() {
+        const simTrk = SIM_TRACKS[state.trackIndex];
+        const ambientRgb = currentTheme === "latte" ? simTrk.latteRgb : simTrk.macchiatoRgb;
+        document.documentElement.style.setProperty("--ambient-rgb", ambientRgb);
+
+        el.trackTitle.textContent = state.trackTitle;
+        el.trackArtist.textContent = state.trackArtist;
+
+        const activeDev = state.devices.find((d) => d.active);
+        el.activeDeviceHeaderLabel.textContent = activeDev ? activeDev.name : "No Active Device";
+
+        if (state.isPlaying) {
+          el.headerStatusLed.className = "led led-green";
+          el.playbackStatusLabel.textContent = "Now Playing";
+          el.playbackStatusLabel.style.color = "var(--green)";
+          el.vinylCarriage.classList.add("is-playing");
+          el.vinylDisc.classList.remove("paused");
+          el.visualizerStrip.classList.remove("paused");
+          el.btnPlayPause.classList.add("is-playing");
+          el.iconPlayPause.innerHTML = `
+            <rect x="6" y="4" width="4" height="16" rx="1"></rect>
+            <rect x="14" y="4" width="4" height="16" rx="1"></rect>
+          `;
+        } else {
+          el.headerStatusLed.className = "led led-peach";
+          el.playbackStatusLabel.textContent = "Paused";
+          el.playbackStatusLabel.style.color = "var(--peach)";
+          el.vinylCarriage.classList.remove("is-playing");
+          el.vinylDisc.classList.add("paused");
+          el.visualizerStrip.classList.add("paused");
+          el.btnPlayPause.classList.remove("is-playing");
+          el.iconPlayPause.innerHTML = `
+            <polygon points="7 4 20 12 7 20 7 4"></polygon>
+          `;
+        }
+
+        renderProgress();
+      }
+
+      function renderProgress() {
+        const pct = state.durationMs > 0
+          ? Math.min(100, Math.max(0, (state.progressMs / state.durationMs) * 100))
+          : 0;
+        el.progressFill.style.width = `${pct}%`;
+        el.timeElapsed.textContent = formatTime(state.progressMs);
+        el.timeTotal.textContent = formatTime(state.durationMs);
+      }
+
+      function renderVolume() {
+        const effectiveVol = state.muted ? 0 : state.volume;
+        el.volFillBar.style.width = `${effectiveVol}%`;
+        el.volFaderCap.style.left = `${effectiveVol}%`;
+        el.volFaderHitArea.setAttribute("aria-valuenow", String(effectiveVol));
+        el.volReadout.textContent = state.muted ? "Muted" : `${effectiveVol}%`;
+        el.volReadout.style.color = state.muted ? "var(--red)" : "var(--mauve)";
+        el.btnMute.classList.toggle("muted", state.muted);
+        el.btnMute.setAttribute("aria-pressed", String(state.muted));
+
+        if (state.muted || effectiveVol === 0) {
+          el.iconMute.innerHTML = `
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <line x1="23" y1="9" x2="17" y2="15"></line>
+            <line x1="17" y1="9" x2="23" y2="15"></line>
+          `;
+        } else {
+          el.iconMute.innerHTML = `
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+          `;
+        }
+      }
+
+      // Map Spotify API device `type` strings to inline SVG icons
+      function getDeviceIconSvg(type) {
+        switch (type) {
+          case "Computer":
+            return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`;
+          case "Smartphone":
+            return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>`;
+          case "TV":
+            return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><polyline points="8 21 12 17 16 21"/></svg>`;
+          case "AVR":
+            return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="7" cy="12" r="2"/><line x1="13" y1="10" x2="19" y2="10"/><line x1="13" y1="14" x2="19" y2="14"/></svg>`;
+          case "CastAudio":
+            return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg>`;
+          case "Speaker":
+          default:
+            return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="14" r="4"/><line x1="12" y1="6" x2="12.01" y2="6"/></svg>`;
+        }
+      }
+
+      // Dynamic 3x2 Devices Grid Renderer (#device-grid)
+      function renderDevices(transferringId = null) {
+        el.deviceGrid.innerHTML = "";
+        el.deviceCountBadge.textContent = `${state.devices.length} available`;
+
+        if (state.devices.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "devices-empty-state";
+          empty.textContent = "No devices found — open Spotify on your phone, computer, or speaker.";
+          el.deviceGrid.appendChild(empty);
+          return;
+        }
+
+        state.devices.forEach((dev) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          const isTransfer = transferringId === dev.id;
+          btn.className = `device-card${dev.active ? " active" : ""}${isTransfer ? " transferring" : ""}`;
+          btn.setAttribute("aria-pressed", String(dev.active));
+          btn.innerHTML = `
+            <div class="device-icon-box">${getDeviceIconSvg(dev.type)}</div>
+            <div class="device-info">
+              <div class="device-name">${dev.name}</div>
+              <div class="device-meta">${
+                isTransfer
+                  ? "Connecting..."
+                  : dev.active
+                  ? "Active"
+                  : dev.type
+              }</div>
+            </div>
+            <span class="led ${isTransfer ? "led-peach" : dev.active ? "led-green" : "led-off"}"></span>
+          `;
+          btn.addEventListener("click", () => selectDevice(dev.id));
+          el.deviceGrid.appendChild(btn);
+        });
+      }
+
+      // ------------------------------------------------------------------------
+      // 9. Controls, 120ms Debounced Volume & Device Handlers
+      // ------------------------------------------------------------------------
+      function loadSimTrack(index, autoPlay = true) {
+        state.trackIndex = (index + SIM_TRACKS.length) % SIM_TRACKS.length;
+        const trk = SIM_TRACKS[state.trackIndex];
+        state.trackTitle = trk.title;
+        state.trackArtist = trk.artist;
+        state.durationMs = trk.durationMs;
+        state.progressMs = 0;
+        state.artId = trk.artId;
+        state.coverUrl = "";
+        state.isPlaying = autoPlay;
+        renderArtwork();
+        renderPlaybackState();
+        if (!state.liveMode) {
+          updateInspector("GET /api/state", buildStateSchemaPayload());
+        }
+      }
+
+      async function togglePlayPause() {
+        lockOptimisticState(1200);
+        state.isPlaying = !state.isPlaying;
+        renderPlaybackState();
+        const endpoint = state.isPlaying ? "/api/play" : "/api/pause";
+        await picoApiRequest("POST", endpoint);
+        showToast(state.isPlaying ? "Playing" : "Paused", state.isPlaying ? "green" : "peach");
+      }
+
+      async function nextTrack() {
+        lockOptimisticState(1200);
+        await picoApiRequest("POST", "/api/next");
+        if (!state.liveMode) {
+          loadSimTrack(state.trackIndex + 1, true);
+          showToast(`Next: ${state.trackTitle}`, "mauve");
+        }
+      }
+
+      async function prevTrack() {
+        lockOptimisticState(1200);
+        await picoApiRequest("POST", "/api/prev");
+        if (!state.liveMode) {
+          if (state.progressMs > 5000) {
+            state.progressMs = 0;
+            renderProgress();
+            updateInspector("GET /api/state", buildStateSchemaPayload());
+            showToast("Restarted track", "peach");
+          } else {
+            loadSimTrack(state.trackIndex - 1, true);
+            showToast(`Previous: ${state.trackTitle}`, "mauve");
+          }
+        }
+      }
+
+      // 120ms Debounced Volume Dispatch (POST /api/volume?percent=0..100)
+      let volDebounceTimer = null;
+      function setVolume(newVol, immediate = false) {
+        lockOptimisticState(1200);
+        const clamped = Math.min(100, Math.max(0, Math.round(newVol)));
+        state.volume = clamped;
+        if (clamped > 0) state.muted = false;
+
+        renderVolume();
+
+        clearTimeout(volDebounceTimer);
+        volDebounceTimer = setTimeout(() => {
+          picoApiRequest("POST", `/api/volume?percent=${clamped}`);
+        }, immediate ? 0 : 120);
+      }
+
+      function toggleMute() {
+        lockOptimisticState(1200);
+        if (!state.muted) {
+          state.preMuteVolume = state.volume || 50;
+          state.muted = true;
+          renderVolume();
+          picoApiRequest("POST", "/api/volume?percent=0");
+          showToast("Muted", "peach");
+        } else {
+          state.muted = false;
+          setVolume(state.preMuteVolume, true);
+          showToast(`Volume ${state.volume}%`, "green");
+        }
+      }
+
+      async function selectDevice(deviceId) {
+        const target = state.devices.find((d) => d.id === deviceId);
+        if (!target || target.active) return;
+
+        lockOptimisticState(1200);
+        renderDevices(deviceId);
+        showToast(`Switching to ${target.name}...`, "peach");
+        await picoApiRequest("POST", `/api/device?id=${encodeURIComponent(deviceId)}`);
+
+        setTimeout(() => {
+          state.devices.forEach((d) => {
+            d.active = d.id === deviceId;
+          });
+          state.activeDeviceId = deviceId;
+          state.isPlaying = true;
+          renderPlaybackState();
+          renderDevices();
+          showToast(`Playing on ${target.name}`, "green");
+        }, 260);
+      }
+
+      // Pointer-Draggable 36px Volume Fader
+      function updateVolFromPointer(clientX, immediate = false) {
+        const rect = el.volFaderHitArea.getBoundingClientRect();
+        const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+        setVolume(ratio * 100, immediate);
+      }
+
+      el.volFaderHitArea.addEventListener("pointerdown", (e) => {
+        state.isDraggingVolume = true;
+        lockOptimisticState(1200);
+        el.volFaderHitArea.setPointerCapture(e.pointerId);
+        updateVolFromPointer(e.clientX, false);
+      });
+
+      el.volFaderHitArea.addEventListener("pointermove", (e) => {
+        if (!state.isDraggingVolume) return;
+        updateVolFromPointer(e.clientX, false);
+      });
+
+      el.volFaderHitArea.addEventListener("pointerup", (e) => {
+        if (!state.isDraggingVolume) return;
+        state.isDraggingVolume = false;
+        el.volFaderHitArea.releasePointerCapture(e.pointerId);
+        updateVolFromPointer(e.clientX, true);
+      });
+
+      el.volFaderHitArea.addEventListener("keydown", (e) => {
+        if (e.code === "ArrowLeft" || e.code === "ArrowRight" || e.code === "ArrowUp" || e.code === "ArrowDown") {
+          e.preventDefault();
+          e.stopPropagation();
+          const step = (e.code === "ArrowRight" || e.code === "ArrowUp") ? 5 : -5;
+          setVolume(state.volume + step, true);
+        }
+      });
+
+      // Button Event Listeners
+      el.btnThemeToggle.addEventListener("click", toggleTheme);
+      el.btnPlayPause.addEventListener("click", togglePlayPause);
+      el.btnNext.addEventListener("click", nextTrack);
+      el.btnPrev.addEventListener("click", prevTrack);
+      el.btnMute.addEventListener("click", toggleMute);
+
+      // Bottom-Docked Debug Accordion Toggle
+      el.sysDockToggleBtn.addEventListener("click", () => {
+        const isOpen = el.telemetryDrawer.classList.toggle("open");
+        el.sysDockToggleBtn.setAttribute("aria-expanded", String(isOpen));
+      });
+
+      el.btnSimMode.addEventListener("click", () => {
+        if (!state.liveMode) return;
+        state.liveMode = false;
+        clearTimeout(state.pollTimerId);
+        el.btnSimMode.classList.add("active");
+        el.btnLiveMode.classList.remove("active", "live-mode");
+        el.dockModePill.textContent = "Simulator";
+        el.dockModePill.classList.remove("live");
+        state.coverUrl = "";
+        state.devices = JSON.parse(JSON.stringify(SIM_DEVICES));
+        state.activeDeviceId = SIM_DEVICES[0].id;
+        renderArtwork();
+        renderPlaybackState();
+        renderDevices();
+        setDockStatus(
+          "Connected (3ms)",
+          "<strong>200 OK:</strong> Simulator mode active with 6 preloaded devices.",
+          "ok"
+        );
+        updateInspector("GET /api/state", buildStateSchemaPayload());
+        showToast("Simulator mode active", "green");
+      });
+
+      el.btnLiveMode.addEventListener("click", () => {
+        if (state.liveMode) return;
+        state.liveMode = true;
+        el.btnLiveMode.classList.add("active", "live-mode");
+        el.btnSimMode.classList.remove("active");
+        el.dockModePill.textContent = "Live Pico API";
+        el.dockModePill.classList.add("live");
+        showToast("Connected to Live Pico API", "mauve");
+        runChainedLivePoll();
+      });
+
+      el.btnSyncState.addEventListener("click", async () => {
+        if (state.liveMode) {
+          clearTimeout(state.pollTimerId);
+          await runChainedLivePoll();
+          showToast("Synced with picoloco.local", "green");
+        } else {
+          await picoApiRequest("GET", "/api/state");
+          showToast("State refreshed", "green");
+        }
+      });
+
+      // Guarded Global Keyboard Shortcuts ('Space', 'ArrowLeft', 'ArrowRight', 'M', 'T')
+      document.addEventListener("keydown", (e) => {
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        const activeEl = document.activeElement;
+        const tag = activeEl ? activeEl.tagName : "";
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+        if (e.code === "Space") {
+          e.preventDefault();
+          togglePlayPause();
+        } else if (e.code === "ArrowRight") {
+          nextTrack();
+        } else if (e.code === "ArrowLeft") {
+          prevTrack();
+        } else if (e.code === "KeyM") {
+          toggleMute();
+        } else if (e.code === "KeyT") {
+          toggleTheme();
+        }
+      });
+
+      // ------------------------------------------------------------------------
+      // 10. Chained 2500ms Live Polling Loop (Scheduled in finally — Never Overlaps)
+      // ------------------------------------------------------------------------
+      function scheduleNextLivePoll() {
+        clearTimeout(state.pollTimerId);
+        if (!state.liveMode) return;
+        state.pollTimerId = setTimeout(runChainedLivePoll, 2500);
+      }
+
+      async function runChainedLivePoll() {
+        if (!state.liveMode) return;
+        try {
+          const res = await picoApiRequest("GET", "/api/state");
+          if (!state.liveMode) return;
+
+          if (res.ok && res.status === 204) {
+            if (!isStateLocked()) {
+              state.isPlaying = false;
+              state.trackTitle = "Spotify Idle";
+              state.trackArtist = "Select a device to start playback";
+              renderPlaybackState();
+            }
+            return;
+          }
+
+          if (res.ok && res.data) {
+            state.trackTitle = res.data.track || "Idle";
+            state.trackArtist = res.data.artist || "Spotify Connect";
+            state.durationMs = res.data.duration || 1;
+
+            const incomingCover = res.data.cover_url || "";
+            if (incomingCover !== state.coverUrl) {
+              state.coverUrl = incomingCover;
+              renderArtwork();
+            }
+
+            // Respect 1200ms post-command optimistic lock & active volume drag
+            if (!isStateLocked()) {
+              state.isPlaying = Boolean(res.data.playing);
+              state.progressMs = res.data.progress || 0;
+
+              if (typeof res.data.vol === "number") {
+                state.volume = res.data.vol;
+                state.muted = res.data.vol === 0;
+                renderVolume();
+              }
+
+              if (Array.isArray(res.data.devices)) {
+                state.devices = res.data.devices.map((d) => ({
+                  id: d.id,
+                  name: d.name,
+                  type: d.type || "Speaker",
+                  active: Boolean(d.active)
+                }));
+                const activeObj = state.devices.find((d) => d.active);
+                state.activeDeviceId = activeObj ? activeObj.id : "";
+                renderDevices();
+              } else if (res.data.active_device_id && res.data.active_device_id !== state.activeDeviceId) {
+                state.activeDeviceId = res.data.active_device_id;
+                state.devices.forEach((d) => {
+                  d.active = d.id === state.activeDeviceId;
+                });
+                renderDevices();
+              }
+            }
+
+            renderPlaybackState();
+          }
+        } finally {
+          // Schedule next poll ONLY after current request settles
+          scheduleNextLivePoll();
+        }
+      }
+
+      // 1-Second Local Progress Interpolation
+      setInterval(() => {
+        if (state.isPlaying) {
+          state.progressMs += 1000;
+          if (state.progressMs >= state.durationMs) {
+            if (!state.liveMode) {
+              loadSimTrack(state.trackIndex + 1, true);
+              return;
+            }
+            state.progressMs = state.durationMs;
+          }
+          renderProgress();
+        }
+      }, 1000);
+
+      // Initial Boot Sequence
+      applyTheme(currentTheme, false);
+      renderVolume();
+      renderDevices();
+      updateInspector("GET /api/state", buildStateSchemaPayload());
+    })();
+  </script>
+</body>
+</html>
