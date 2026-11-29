@@ -1,6 +1,6 @@
 ---
 status: draft
-stepsCompleted: [1]
+stepsCompleted: [1, 2]
 inputDocuments:
   - docs/planning-artifacts/prds/prd-picoloco-2026-11-29/prd.md
   - docs/planning-artifacts/prds/prd-picoloco-2026-11-29/addendum.md
@@ -118,8 +118,26 @@ UX-DR29: Browser/platform support — Current Safari (iOS/macOS), Chrome and Fir
 
 ### FR Coverage Map
 
-{{requirements_coverage_map}}
+FR1: Epic 1 - Show live playback, artwork, active device and locally advancing progress.
+FR2: Epic 1 - Control transport and report pending, accepted and confirmed states honestly.
+FR3: Epic 1 - Adjust supported volume with pointer and keyboard controls.
+FR4: Epic 1 - Mute and restore the prior nonzero volume or 50% fallback.
+FR5: Epic 1 - Discover eligible and restricted devices with clear empty states.
+FR6: Epic 1 - Transfer playback and confirm selection from observed playback state.
+FR7: Epic 1 - Deliver the responsive frosted-glass console, themes and persisted theme choice.
+FR8: Epic 1 - Start in Live mode and keep Simulator isolated from real playback commands.
+FR9: Epic 1 - Synchronize from a shared cached state with non-overlapping polling and manual Sync.
+FR10: Epic 1 - Provide diagnostics, action feedback and redacted browser-visible data.
+FR11: Epic 1 - Provision one Spotify account through private config and a PC authorization helper.
+FR12: Epic 1 - Renew access tokens, persist replacement refresh tokens and recover from reauthorization.
+FR13: Epic 1 - Handle service/device/rate-limit failures visibly and recover from transient faults.
 
 ## Epic List
 
-{{epics_list}}
+### Epic 1: Control Spotify from the PicoLoco console
+
+A household member can use the deployed LAN console to see live playback, choose an eligible output, and control playback and volume with truthful feedback. George can provision and reauthorize the Pico; transient failures recover without redeployment. Simulator remains isolated and is never evidence of live success.
+
+**FRs covered:** FR1–FR13.
+
+**Delivery guardrails:** Completion requires live commands confirmed by later playback state; visible failures rather than false success; credentials absent from browser responses and version control; local fallback assets; and evidence for the hardware budgets, 48-hour endurance and watchdog recovery. Map UX and cross-cutting NFRs into story acceptance criteria rather than treating them as deferred polish.
