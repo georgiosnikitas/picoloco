@@ -24,6 +24,11 @@ CompiledConfigStore::CompiledConfigStore() {
   load(config_.wifi_password, generated::kWifiPassword);
   load(config_.client_id, generated::kSpotifyClientId);
   load(config_.refresh_token, generated::kSpotifyRefreshToken);
+  static_assert(sizeof(generated::kConfigGeneration) == core::ProvisionedConfig::kGenerationSize,
+                "generated config_generation has the wrong size");
+  for (std::size_t i = 0; i < config_.generation.size(); ++i) {
+    config_.generation[i] = generated::kConfigGeneration[i];
+  }
 }
 
 const core::ProvisionedConfig& CompiledConfigStore::config() const { return config_; }

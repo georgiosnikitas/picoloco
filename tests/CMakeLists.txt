@@ -74,3 +74,11 @@ add_test(NAME check_layering
 set_tests_properties(check_layering PROPERTIES
     ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/check_layering_work"
 )
+add_test(NAME auth_helper
+    COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_auth_helper
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools
+)
+set_tests_properties(auth_helper PROPERTIES
+    ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/auth_helper_work"
+    TIMEOUT 120
+)

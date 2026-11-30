@@ -1,0 +1,16 @@
+# PicoLoco provisioning config: copy to `config.local` (git-ignored) or,
+# better, let `python3 tools/auth_helper.py` write it for you.
+# Placeholders only: never put real credentials in this example file.
+#
+# Format: one KEY=VALUE per line; blank lines and `#` comments are ignored;
+# whitespace around keys and values is stripped; the value runs from the
+# first `=` to the end of the line. Limits are in UTF-8 bytes.
+
+# Wi-Fi network name (max 32 bytes) and WPA password (max 64 bytes).
+WIFI_SSID=REPLACE_WITH_WIFI_SSID
+WIFI_PASSWORD=REPLACE_WITH_WIFI_PASSWORD
+
+# Spotify app client ID (max 64 bytes) and refresh token (max 512 bytes)
+# from tools/auth_helper.py. No client secret is used.
+SPOTIFY_CLIENT_ID=REPLACE_WITH_SPOTIFY_CLIENT_ID
+SPOTIFY_REFRESH_TOKEN=REPLACE_WITH_SPOTIFY_REFRESH_TOKEN

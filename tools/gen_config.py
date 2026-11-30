@@ -4,14 +4,18 @@
 The input is optional: a missing file yields empty values, so the firmware
 builds and boots `unprovisioned`. Errors name keys, limits and line numbers,
 never values. Every value byte is octal-escaped so it compiles byte-exact.
+The header also carries `kConfigGeneration`, a SHA-256 fingerprint of the
+parsed values that changes whenever any provisioned value changes.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 # config.local key -> (generated constant, capacity in bytes). Capacities match
@@ -25,6 +29,7 @@ KEYS: dict[str, tuple[str, int]] = {
 
 _BYTES_PER_LINE = 16
 _KEY_RE = re.compile(r"[A-Z][A-Z0-9_]*")
+GENERATION_SIZE = 32
 
 
 class ConfigError(Exception):
@@ -63,6 +68,42 @@ def parse_config(data: bytes) -> dict[str, bytes]:
     return values
 
 
+def value_problem(key: str, value: bytes) -> str | None:
+    """Why `value` cannot be written to config.local and read back unchanged."""
+    capacity = KEYS[key][1]
+    if not value:
+        return f"{key} is empty"
+    if len(value) > capacity:
+        return f"{key} exceeds its limit of {capacity} bytes"
+    if any(byte in value for byte in b"\n\r\0"):
+        return f"{key} contains a line break or NUL byte"
+    if value != value.strip():
+        return f"{key} has leading or trailing whitespace"
+    return None
+
+
+def format_config(values: dict[str, bytes]) -> bytes:
+    """Serialize complete values to config.local. Raises ConfigError without naming values."""
+    for key in KEYS:
+        problem = value_problem(key, values.get(key, b""))
+        if problem:
+            raise ConfigError(problem)
+    data = b"".join(key.encode("ascii") + b"=" + values[key] + b"\n" for key in KEYS)
+    if parse_config(data) != {key: values[key] for key in KEYS}:
+        raise ConfigError("values do not round-trip through config.local")
+    return data
+
+
+def config_generation(values: dict[str, bytes]) -> bytes:
+    """SHA-256 over each value in KEYS order, framed by its 4-byte big-endian length."""
+    digest = hashlib.sha256()
+    for key in KEYS:
+        value = values[key]
+        digest.update(len(value).to_bytes(4, "big"))
+        digest.update(value)
+    return digest.digest()
+
+
 def _literal(value: bytes) -> str:
     if not value:
         return '""'
@@ -85,25 +126,39 @@ def render_header(values: dict[str, bytes]) -> str:
     for key, (name, _) in KEYS.items():
         lines.append(f"inline constexpr char {name}[] =")
         lines.append(f"    {_literal(values[key])};")
+    generation = config_generation(values)
+    lines.append("")
+    lines.append(f"inline constexpr unsigned char kConfigGeneration[{GENERATION_SIZE}] = {{")
+    for i in range(0, GENERATION_SIZE, 8):
+        lines.append("    " + ", ".join(f"0x{byte:02x}" for byte in generation[i : i + 8]) + ",")
+    lines.append("};")
     lines += ["", "}  // namespace picoloco::generated", ""]
     return "\n".join(lines)
 
 
-def write_if_changed(path: Path, content: str) -> bool:
-    encoded = content.encode("ascii")
-    if path.is_file() and path.read_bytes() == encoded:
-        return False
+def write_private(path: Path, data: bytes) -> None:
+    """Atomically replace `path` with an owner-only (0600) file. The old file survives failure."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
+    # The *.tmp suffix keeps a crash leftover git-ignored.
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    temporary = Path(name)
     try:
-        with open(temporary, "wb") as handle:
-            handle.write(encoded)
+        with os.fdopen(descriptor, "wb") as handle:
+            os.chmod(temporary, 0o600)
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
     finally:
         if temporary.exists():
             temporary.unlink()
+
+
+def write_if_changed(path: Path, content: str) -> bool:
+    encoded = content.encode("ascii")
+    if path.is_file() and path.read_bytes() == encoded:
+        return False
+    write_private(path, encoded)
     return True
 
 
@@ -125,7 +180,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"gen_config: {args.config}: {error}", file=sys.stderr)
         return 1
 
-    write_if_changed(args.output, render_header(values))
+    try:
+        write_if_changed(args.output, render_header(values))
+    except OSError as error:
+        print(f"gen_config: cannot write {args.output}: {error.strerror or type(error).__name__}", file=sys.stderr)
+        return 1
     return 0
 
 

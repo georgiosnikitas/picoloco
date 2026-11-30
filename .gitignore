@@ -74,3 +74,6 @@ _bmad/
 
 # Local provisioning credentials (AD-6)
 config.local
+
+# Python bytecode (tools/auth_helper.py imports tools/gen_config.py)
+__pycache__/

@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import io
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GEN_CONFIG = REPO_ROOT / "tools" / "gen_config.py"
@@ -135,6 +140,62 @@ class GenConfigTest(unittest.TestCase):
                 self.assertEqual(accepted.returncode, 0, accepted.stderr)
                 self.output.unlink()
                 self.assert_rejected(self.run_gen(f"{key}={'x' * (limit + 1)}\n".encode()), key, str(limit))
+
+    def header_generation(self) -> bytes:
+        match = re.search(r"kConfigGeneration\[32\] = \{([^}]*)\};", self.output.read_text())
+        self.assertIsNotNone(match)
+        return bytes(int(token, 16) for token in re.findall(r"0x([0-9a-f]{2})", match.group(1)))
+
+    def test_header_carries_generation_of_parsed_values(self) -> None:
+        config = b"WIFI_SSID=ssid\nWIFI_PASSWORD=pw\nSPOTIFY_CLIENT_ID=id\nSPOTIFY_REFRESH_TOKEN=tok\n"
+        self.assertEqual(self.run_gen(config).returncode, 0)
+        values = {"WIFI_SSID": b"ssid", "WIFI_PASSWORD": b"pw", "SPOTIFY_CLIENT_ID": b"id",
+                  "SPOTIFY_REFRESH_TOKEN": b"tok"}
+        expected = hashlib.sha256(
+            b"".join(len(v).to_bytes(4, "big") + v for v in values.values())).digest()
+        self.assertEqual(self.header_generation(), expected)
+
+    def test_missing_config_generation_is_stable(self) -> None:
+        self.assertEqual(self.run_gen(None).returncode, 0)
+        self.assertEqual(self.header_generation(), hashlib.sha256(bytes(16)).digest())
+
+    def test_formatting_comments_and_key_order_do_not_change_generation(self) -> None:
+        self.assertEqual(self.run_gen(b"WIFI_SSID=a\nWIFI_PASSWORD=b\n").returncode, 0)
+        before = self.output.read_bytes()
+        self.assertEqual(self.run_gen(b"# c\n\n  WIFI_PASSWORD = b \nWIFI_SSID=a\n").returncode, 0)
+        self.assertEqual(self.output.read_bytes(), before)
+
+    def test_each_value_change_changes_generation(self) -> None:
+        base = {key: b"value" for key in gen_config.KEYS}
+        generations = {gen_config.config_generation(base)}
+        for key in gen_config.KEYS:
+            changed = dict(base, **{key: b"valuf"})
+            generations.add(gen_config.config_generation(changed))
+        self.assertEqual(len(generations), len(gen_config.KEYS) + 1)
+
+    def test_boundary_shift_changes_generation(self) -> None:
+        empty = {key: b"" for key in gen_config.KEYS}
+        first = dict(empty, WIFI_SSID=b"ab", WIFI_PASSWORD=b"c")
+        second = dict(empty, WIFI_SSID=b"a", WIFI_PASSWORD=b"bc")
+        self.assertNotEqual(gen_config.config_generation(first), gen_config.config_generation(second))
+
+    def test_header_is_owner_only(self) -> None:
+        self.assertEqual(self.run_gen(f"SPOTIFY_REFRESH_TOKEN={SECRET}\n".encode()).returncode, 0)
+        self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)
+
+    def test_write_failure_is_reported_and_keeps_header(self) -> None:
+        self.assertEqual(self.run_gen(b"WIFI_SSID=ok\n").returncode, 0)
+        before = self.output.read_bytes()
+        self.config.write_bytes(f"WIFI_SSID={SECRET}\n".encode())
+        stderr = io.StringIO()
+        with mock.patch.object(gen_config.os, "replace", side_effect=PermissionError(13, "Permission denied")), \
+                contextlib.redirect_stderr(stderr):
+            code = gen_config.main(["--config", str(self.config), "--output", str(self.output)])
+        self.assertEqual(code, 1)
+        self.assertIn("cannot write", stderr.getvalue())
+        self.assertNotIn(SECRET, stderr.getvalue())
+        self.assertEqual(self.output.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in self.output.parent.iterdir()), ["picoloco_config.h"])
 
 
 if __name__ == "__main__":

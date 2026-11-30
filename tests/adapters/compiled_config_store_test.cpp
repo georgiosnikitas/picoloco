@@ -1,5 +1,7 @@
 #include "adapters/store/compiled_config_store.hpp"
 
+#include <cstdint>
+#include <string>
 #include <string_view>
 
 #include <gtest/gtest.h>
@@ -8,6 +10,16 @@
 
 namespace picoloco::adapters::store {
 namespace {
+
+std::string hex(const core::ProvisionedConfig& config) {
+  static constexpr char kDigits[] = "0123456789abcdef";
+  std::string text;
+  for (const std::uint8_t byte : config.generation) {
+    text += kDigits[byte >> 4];
+    text += kDigits[byte & 0x0F];
+  }
+  return text;
+}
 
 #if defined(PICOLOCO_TEST_CONFIG_EMPTY)
 
@@ -22,6 +34,13 @@ TEST(CompiledConfigStoreTest, MissingConfigLoadsEmptyValues) {
 TEST(CompiledConfigStoreTest, MissingConfigBootsUnprovisioned) {
   const CompiledConfigStore store;
   EXPECT_EQ(core::boot_status(store.config()), core::Status::kUnprovisioned);
+}
+
+// SHA-256 of four zero-length frames (16 zero bytes).
+TEST(CompiledConfigStoreTest, MissingConfigCarriesEmptyGeneration) {
+  const CompiledConfigStore store;
+  EXPECT_EQ(hex(store.config()),
+            "374708fff7719dd5979ec875d56cd2286f6d3cf7ec317a3b25632aab28ec37bb");
 }
 
 #elif defined(PICOLOCO_TEST_CONFIG_SAMPLE)
@@ -45,6 +64,14 @@ TEST(CompiledConfigStoreTest, SampleValuesArePreservedExactly) {
 TEST(CompiledConfigStoreTest, CompleteConfigBootsStarting) {
   const CompiledConfigStore store;
   EXPECT_EQ(core::boot_status(store.config()), core::Status::kStarting);
+}
+
+// config_generation of tests/fixtures/config.local.sample, as computed by
+// tools/gen_config.py; it reaches ConfigStore unchanged.
+TEST(CompiledConfigStoreTest, SampleConfigCarriesItsGeneration) {
+  const CompiledConfigStore store;
+  EXPECT_EQ(hex(store.config()),
+            "e5bc881a4578d5986ce648180092cc81cb7d701b3ab94b8a15e1ed21afbcfc70");
 }
 
 #else
