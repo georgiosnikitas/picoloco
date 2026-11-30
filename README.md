@@ -25,6 +25,22 @@ $CMAKE/cmake --build --preset host
 $CMAKE/ctest --preset host
 ```
 
+The `host` test preset runs offline. Tests that talk to the real Spotify
+hosts are labelled `network` and run only when you ask for them, from the
+same build and with internet access:
+
+```sh
+$CMAKE/ctest --preset host-network
+```
+
+They sync time over SNTP, then check that the upstream transport refuses
+requests before the first sync, completes verified TLS exchanges with
+`api.spotify.com` and `accounts.spotify.com` over AES-128-GCM using only the
+embedded roots, reuses one connection per host, and rejects both a wrong
+host name and a bundle without the issuing root. They send no credentials,
+and they need outbound DNS and SNTP (UDP port 123 to `pool.ntp.org`) as well
+as HTTPS: a network that blocks NTP fails them at the time sync.
+
 ### Pico 2 W firmware
 
 ```sh
@@ -36,7 +52,78 @@ This produces `build/pico2_w/picoloco.uf2` (and `.elf`) for flashing. The
 build fails if the link map references lwIP or mbedTLS. To flash, hold
 BOOTSEL while plugging in the board and copy the `.uf2` to the `RP2350`
 drive; the firmware then prints `picoloco: status=<name>` on its USB serial
-console every 5 seconds.
+console every 5 seconds, followed by ` ip=<a.b.c.d>` while it is online.
+
+### Wi-Fi, mDNS and time
+
+When `WIFI_SSID` and `WIFI_PASSWORD` are both set, the firmware joins that
+network (WPA2) and gets its address over DHCP, sending the hostname
+`picoloco`. It answers mDNS queries, so the LAN can reach it as
+`picoloco.local`; if a client or network does not support mDNS, use the IP
+address printed on the USB serial console instead. Without both values it
+never starts Wi-Fi and reports `unprovisioned`.
+
+A failed join, a join that brings no link within 30 seconds, and a lost link
+are all retried after a jittered backoff that grows from 1 to 60 seconds and
+resets once the link is back. Once online, the Pico syncs its clock with
+`pool.ntp.org` over SNTP straight away and every 6 hours after that,
+retrying failures with the same backoff. No Spotify TLS connection starts
+before the first successful sync, because certificate dates cannot be
+checked without it.
+
+Besides the status line, the firmware prints these lines on USB serial:
+
+| Line | When |
+| --- | --- |
+| `picoloco: online ip=<a.b.c.d> host=picoloco.local` | Each time the network becomes ready |
+| `picoloco: wifi link lost` | The access point went away; a rejoin follows |
+| `picoloco: wifi join failed reason=<no_network\|bad_auth\|failed>` | A join failed: SSID not found, authentication refused, or any other error; a rejoin follows |
+| `picoloco: wifi driver init failed` | The Wi-Fi chip could not start; Wi-Fi stays off until reboot |
+| `picoloco: time synced` | An SNTP sync succeeded |
+| `picoloco: time sync failed` | An SNTP attempt failed or timed out; it is retried |
+
+Mongoose adds its own information and error messages, such as
+`Network is down` every second while the link is down. Its debug level,
+which would print the SSID while joining, is switched off, and neither
+PicoLoco nor Mongoose prints credentials or the config generation. The one
+exception to "no upstream data on the console" is Mongoose's reaction to an
+HTTP reply it cannot parse: it hex-dumps that reply's first 16 bytes.
+
+### TLS trust bundle
+
+`certs/roots.pem` is the only trust store for Spotify connections. The build
+embeds its certificate blocks, not its comments, into
+`build/<preset>/generated_certs/picoloco_roots.h`. Every upstream connection
+verifies the server's chain against these roots and its certificate against
+the host name; verification cannot be turned off. The bundle holds exactly
+two roots:
+
+| Root | Anchors | Expires | SHA-256 fingerprint (DER) |
+| --- | --- | --- | --- |
+| DigiCert Global Root G2 | `api.spotify.com` | 2038-01-15 | `CB3CCBB76031E5E0138F8DD39A23F9DE47FFC35E43C1144CEA27D46A5AB1CB5F` |
+| Starfield Root Certificate Authority - G2 | `accounts.spotify.com` | 2037-12-31 | `2CE1CB0BF9D2F9E102993FBE215152C3B2DD0CABDE1C68E5319B839154DBB7F5` |
+
+To update the bundle, for example when Spotify changes certificate
+authority:
+
+1. Find the root that anchors the host's chain, for example with
+   `openssl s_client -connect api.spotify.com:443 -servername api.spotify.com -showcerts </dev/null`,
+   and download that root from its CA's own repository.
+2. Compare its fingerprint, from
+   `openssl x509 -in root.pem -noout -fingerprint -sha256`, with the value
+   the CA publishes and with your operating system's trust store.
+3. Add its PEM block to `certs/roots.pem` after `#` comment lines giving its
+   subject, fingerprint, expiry and source, and remove roots that no host
+   needs any more.
+4. Update the fingerprints in `tests/tools/test_tls_trust.py` and this
+   table, then rebuild and run both `ctest --preset host` and
+   `ctest --preset host-network`. The live test builds its "bundle without
+   the issuing root" from the first block, so keep DigiCert Global Root G2
+   first, or update `tests/adapters/spotify_tls_live_test.cpp` with it.
+
+The build rejects a bundle that has no certificate, contains any other PEM
+block (such as a private key), has base64 that does not decode, or has text
+outside `#` comments and PEM blocks.
 
 ### Configuration
 

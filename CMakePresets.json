@@ -51,6 +51,27 @@
       "output": {
         "outputOnFailure": true
       },
+      "filter": {
+        "exclude": {
+          "label": "network"
+        }
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "host-network",
+      "displayName": "Live network tests",
+      "configurePreset": "host",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "network"
+        }
+      },
       "execution": {
         "noTestsAction": "error"
       }

@@ -14,6 +14,10 @@
 #define MG_IO_SIZE 2048
 #define MG_MAX_RECV_SIZE 20480
 
+// Built-in TLS offers only ChaCha20 unless this is 0; AES-128-GCM is the
+// cipher the Spotify handshakes were verified with (AD-7).
+#define MG_ENABLE_CHACHA20 0
+
 // Do not let mg_mgr_init() start the CYW43 driver with empty credentials.
-// Wi-Fi bring-up arrives with ConfigStore credentials in story 1.3.
+// adapters::platform::WifiLink starts it with the ConfigStore credentials.
 #define MG_ENABLE_TCPIP_DRIVER_INIT 0

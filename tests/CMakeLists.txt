@@ -12,9 +12,13 @@ FetchContent_MakeAvailable(googletest)
 
 # Core and ports, exercised through host fakes.
 add_executable(host_tests
+    core/backoff_test.cpp
     core/boot_status_test.cpp
     core/secret_test.cpp
     core/status_test.cpp
+    core/time_sync_test.cpp
+    core/upstream_channel_test.cpp
+    core/wifi_supervisor_test.cpp
 )
 target_include_directories(host_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(host_tests PRIVATE picoloco_ports GTest::gtest_main)
@@ -54,6 +58,81 @@ picoloco_add_compiled_config_test(empty
 picoloco_add_compiled_config_test(sample
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/config.local.sample PICOLOCO_TEST_CONFIG_SAMPLE)
 
+# The portable half of the Wi-Fi adapter, driven with synthetic interface
+# events. Mongoose declares the interface types only with its built-in TCP/IP
+# stack, so this target builds Mongoose with it.
+add_executable(wifi_link_events_test
+    adapters/wifi_link_events_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/adapters/platform/wifi_link_events.cpp
+    ${PROJECT_SOURCE_DIR}/third_party/mongoose/mongoose.c
+)
+target_include_directories(wifi_link_events_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${PROJECT_SOURCE_DIR}/third_party/mongoose
+)
+target_compile_definitions(wifi_link_events_test PRIVATE MG_ENABLE_TCPIP=1)
+target_link_libraries(wifi_link_events_test PRIVATE picoloco_ports GTest::gtest_main)
+gtest_discover_tests(wifi_link_events_test)
+
+# The SNTP adapter against a loopback fake server; no internet needed.
+add_executable(sntp_clock_test
+    adapters/sntp_clock_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/adapters/platform/sntp_clock.cpp
+    ${PROJECT_SOURCE_DIR}/third_party/mongoose/mongoose.c
+)
+target_include_directories(sntp_clock_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${PROJECT_SOURCE_DIR}/third_party/mongoose
+)
+target_link_libraries(sntp_clock_test PRIVATE picoloco_ports GTest::gtest_main)
+gtest_discover_tests(sntp_clock_test)
+
+# The upstream transport offline, against a loopback listener that never
+# answers. The definitions mirror the TLS-relevant settings of
+# src/adapters/mongoose_config.h, which the host build of Mongoose ignores.
+add_executable(upstream_transport_test
+    adapters/upstream_transport_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/adapters/spotify/upstream_transport.cpp
+    ${PROJECT_SOURCE_DIR}/third_party/mongoose/mongoose.c
+)
+add_dependencies(upstream_transport_test picoloco_roots)
+target_include_directories(upstream_transport_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${PROJECT_SOURCE_DIR}/third_party/mongoose
+    ${PICOLOCO_CERTS_DIR}
+)
+target_compile_definitions(upstream_transport_test PRIVATE
+    MG_TLS=MG_TLS_BUILTIN
+    MG_ENABLE_CHACHA20=0
+    MG_IO_SIZE=2048
+    MG_MAX_RECV_SIZE=20480
+)
+target_link_libraries(upstream_transport_test PRIVATE picoloco_ports GTest::gtest_main)
+gtest_discover_tests(upstream_transport_test)
+
+# Live TLS to the Spotify hosts. Labelled `network`: only the host-network
+# test preset runs it. The definitions mirror the TLS-relevant settings of
+# src/adapters/mongoose_config.h, which the host build of Mongoose ignores.
+add_executable(spotify_tls_live_test
+    adapters/spotify_tls_live_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/adapters/platform/sntp_clock.cpp
+    ${PROJECT_SOURCE_DIR}/src/adapters/spotify/upstream_transport.cpp
+    ${PROJECT_SOURCE_DIR}/third_party/mongoose/mongoose.c
+)
+add_dependencies(spotify_tls_live_test picoloco_roots)
+target_include_directories(spotify_tls_live_test PRIVATE
+    ${PROJECT_SOURCE_DIR}/third_party/mongoose
+    ${PICOLOCO_CERTS_DIR}
+)
+target_compile_definitions(spotify_tls_live_test PRIVATE
+    MG_TLS=MG_TLS_BUILTIN
+    MG_ENABLE_CHACHA20=0
+    MG_IO_SIZE=2048
+    MG_MAX_RECV_SIZE=20480
+)
+target_link_libraries(spotify_tls_live_test PRIVATE picoloco_ports GTest::gtest_main)
+gtest_discover_tests(spotify_tls_live_test PROPERTIES LABELS network TIMEOUT 120)
+
 # Python checks.
 add_test(NAME layering
     COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/check_layering.py
@@ -81,4 +160,11 @@ add_test(NAME auth_helper
 set_tests_properties(auth_helper PROPERTIES
     ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/auth_helper_work"
     TIMEOUT 120
+)
+add_test(NAME tls_trust
+    COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_tls_trust
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools
+)
+set_tests_properties(tls_trust PROPERTIES
+    ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/tls_trust_work"
 )

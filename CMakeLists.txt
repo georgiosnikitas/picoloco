@@ -52,8 +52,12 @@ find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 
 # Pure core: C++ standard headers only, no exceptions or RTTI, in both builds.
 add_library(picoloco_core STATIC
+    src/core/backoff.cpp
     src/core/boot_status.cpp
     src/core/status.cpp
+    src/core/time_sync.cpp
+    src/core/upstream_channel.cpp
+    src/core/wifi_supervisor.cpp
 )
 target_include_directories(picoloco_core PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_compile_options(picoloco_core PRIVATE -fno-exceptions -fno-rtti)
@@ -72,21 +76,45 @@ add_custom_target(picoloco_config ALL
     VERBATIM
 )
 
+# Build-dir-only TLS trust bundle header (AD-7): the CERTIFICATE blocks of
+# certs/roots.pem, regenerated when the bundle or its generator changes.
+set(PICOLOCO_CERTS_DIR ${CMAKE_BINARY_DIR}/generated_certs)
+set(PICOLOCO_ROOTS_HEADER ${PICOLOCO_CERTS_DIR}/picoloco_roots.h)
+add_custom_command(
+    OUTPUT ${PICOLOCO_ROOTS_HEADER}
+    COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tools/gen_roots.py
+            --pem ${CMAKE_SOURCE_DIR}/certs/roots.pem
+            --output ${PICOLOCO_ROOTS_HEADER}
+    DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_roots.py
+            ${CMAKE_SOURCE_DIR}/tools/gen_config.py
+            ${CMAKE_SOURCE_DIR}/certs/roots.pem
+    COMMENT "Generating picoloco_roots.h"
+    VERBATIM
+)
+add_custom_target(picoloco_roots ALL DEPENDS ${PICOLOCO_ROOTS_HEADER})
+
 if(NOT PICOLOCO_HOST)
     add_executable(picoloco
         src/app/main.cpp
+        src/adapters/platform/sntp_clock.cpp
+        src/adapters/platform/wifi_link.cpp
+        src/adapters/platform/wifi_link_events.cpp
+        src/adapters/spotify/upstream_transport.cpp
         src/adapters/store/compiled_config_store.cpp
         third_party/mongoose/mongoose.c
     )
-    add_dependencies(picoloco picoloco_config)
+    add_dependencies(picoloco picoloco_config picoloco_roots)
     target_include_directories(picoloco PRIVATE
         ${CMAKE_SOURCE_DIR}/src
         ${CMAKE_SOURCE_DIR}/src/adapters
         ${CMAKE_SOURCE_DIR}/third_party/mongoose
     )
-    # Only the compiled-config adapter may see the generated header.
+    # Only the compiled-config adapter may see the generated config header,
+    # and only the upstream transport may see the trust bundle.
     set_source_files_properties(src/adapters/store/compiled_config_store.cpp
         PROPERTIES INCLUDE_DIRECTORIES ${PICOLOCO_GENERATED_DIR})
+    set_source_files_properties(src/adapters/spotify/upstream_transport.cpp
+        PROPERTIES INCLUDE_DIRECTORIES ${PICOLOCO_CERTS_DIR})
     target_compile_options(picoloco PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
     target_link_libraries(picoloco PRIVATE
         picoloco_core

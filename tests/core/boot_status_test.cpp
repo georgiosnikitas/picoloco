@@ -49,5 +49,25 @@ TEST(BootStatusTest, AnyMissingCredentialIsUnprovisioned) {
   EXPECT_EQ(boot_status_via(no_refresh_token), Status::kUnprovisioned);
 }
 
+TEST(BootStatusTest, WifiOnlyConfigIsUnprovisionedButCanJoinWifi) {
+  ProvisionedConfig wifi_only;
+  ASSERT_TRUE(wifi_only.wifi_ssid.assign("fake-ssid"));
+  ASSERT_TRUE(wifi_only.wifi_password.assign("fake-password"));
+  EXPECT_EQ(boot_status_via(wifi_only), Status::kUnprovisioned);
+  EXPECT_TRUE(wifi_only.has_wifi_credentials());
+}
+
+TEST(BootStatusTest, WifiNeedsBothSsidAndPassword) {
+  EXPECT_FALSE(ProvisionedConfig{}.has_wifi_credentials());
+
+  ProvisionedConfig no_ssid = complete_config();
+  ASSERT_TRUE(no_ssid.wifi_ssid.assign(""));
+  EXPECT_FALSE(no_ssid.has_wifi_credentials());
+
+  ProvisionedConfig no_password = complete_config();
+  ASSERT_TRUE(no_password.wifi_password.assign(""));
+  EXPECT_FALSE(no_password.has_wifi_credentials());
+}
+
 }  // namespace
 }  // namespace picoloco::core

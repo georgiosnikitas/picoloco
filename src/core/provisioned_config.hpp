@@ -27,8 +27,12 @@ struct ProvisionedConfig {
   std::array<std::uint8_t, kGenerationSize> generation{};
 
   constexpr bool is_complete() const {
-    return !wifi_ssid.empty() && !wifi_password.empty() && !client_id.empty() &&
-           !refresh_token.empty();
+    return has_wifi_credentials() && !client_id.empty() && !refresh_token.empty();
+  }
+
+  // Gates Wi-Fi bring-up, which does not need the Spotify credentials.
+  constexpr bool has_wifi_credentials() const {
+    return !wifi_ssid.empty() && !wifi_password.empty();
   }
 };
 
