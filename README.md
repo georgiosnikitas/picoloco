@@ -49,10 +49,12 @@ $CMAKE/cmake --build --preset pico2_w
 ```
 
 This produces `build/pico2_w/picoloco.uf2` (and `.elf`) for flashing. The
-build fails if the link map references lwIP or mbedTLS. To flash, hold
-BOOTSEL while plugging in the board and copy the `.uf2` to the `RP2350`
-drive; the firmware then prints `picoloco: status=<name>` on its USB serial
-console every 5 seconds, followed by ` ip=<a.b.c.d>` while it is online.
+build fails if the link map references lwIP or mbedTLS, or if any loadable
+part of the image reaches the config sectors at flash offset `0x3FE000` (see
+[Configuration](#configuration)). To flash, hold BOOTSEL while plugging in
+the board and copy the `.uf2` to the `RP2350` drive; the firmware then
+prints `picoloco: status=<name>` on its USB serial console every 5 seconds,
+followed by ` ip=<a.b.c.d>` while it is online.
 
 ### Wi-Fi, mDNS and time
 
@@ -81,6 +83,7 @@ Besides the status line, the firmware prints these lines on USB serial:
 | `picoloco: wifi driver init failed` | The Wi-Fi chip could not start; Wi-Fi stays off until reboot |
 | `picoloco: time synced` | An SNTP sync succeeded |
 | `picoloco: time sync failed` | An SNTP attempt failed or timed out; it is retried |
+| `picoloco: config record write failed; using compiled values` | At boot, the compiled configuration could not be saved to flash; it is used anyway and the next boot tries again |
 
 Mongoose adds its own information and error messages, such as
 `Network is down` every second while the link is down. Its debug level,
@@ -138,6 +141,30 @@ together with `kConfigGeneration`, a SHA-256 fingerprint of the provisioned
 values that changes whenever any of them changes. The fingerprint is derived
 from the credentials, so treat it as sensitive too. Never commit or share
 `config.local`, generated headers or credential-bearing binaries.
+
+The Pico keeps its refresh token across restarts in the last two 4 KB
+sectors of its 4 MB flash (offsets `0x3FE000` and `0x3FF000`). Each holds one
+CRC-checked record with a sequence number, and a write always goes to the
+sector without the newest valid record, so a power cut mid-write leaves the
+previous record intact. At boot the newest valid record supplies the refresh
+token when it was saved for the same `kConfigGeneration` as the firmware, so
+reflashing a build of an unchanged `config.local` keeps the token the Pico
+saved. Firmware built from a changed `config.local` (or a Pico with no valid
+record) uses the compiled values instead and saves them as a new record, so
+reprovisioned credentials always take effect. Changing any value, even only
+the Wi-Fi settings, therefore replaces a token the Pico saved with the
+compiled `SPOTIFY_REFRESH_TOKEN`; if that one may be outdated, run
+`tools/auth_helper.py` again before rebuilding.
+
+The firmware image itself stays clear of these sectors, but every UF2 the
+build produces also carries the Pico SDK's workaround block for erratum
+RP2350-E10. On boards with an A2-stepping RP2350 that block can make the
+bootrom erase the last flash sector (`0x3FF000`) when you copy the UF2; the
+Pico then falls back to the record at `0x3FE000`, which may hold an older
+token. Loading `build/pico2_w/picoloco.elf` with `picotool load` in BOOTSEL
+mode writes no such block. The record stores the token unencrypted, so treat
+the board itself as credential-bearing; to wipe it, erase all of its flash
+with `picotool erase` in BOOTSEL mode.
 
 ### Provisioning Spotify
 

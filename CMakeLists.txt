@@ -54,6 +54,8 @@ find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 add_library(picoloco_core STATIC
     src/core/backoff.cpp
     src/core/boot_status.cpp
+    src/core/config_boot.cpp
+    src/core/config_record.cpp
     src/core/status.cpp
     src/core/time_sync.cpp
     src/core/upstream_channel.cpp
@@ -101,6 +103,7 @@ if(NOT PICOLOCO_HOST)
         src/adapters/platform/wifi_link_events.cpp
         src/adapters/spotify/upstream_transport.cpp
         src/adapters/store/compiled_config_store.cpp
+        src/adapters/store/flash_config_store.cpp
         third_party/mongoose/mongoose.c
     )
     add_dependencies(picoloco picoloco_config picoloco_roots)
@@ -123,9 +126,20 @@ if(NOT PICOLOCO_HOST)
         pico_cyw43_driver
         pico_cyw43_arch_none
         pico_rand
+        hardware_flash
+        pico_flash
     )
     pico_enable_stdio_usb(picoloco 1)
     pico_enable_stdio_uart(picoloco 0)
+    # The last two flash sectors hold the A/B config records (AD-8). Registered
+    # before pico_add_extra_outputs so that an overlapping image gets no UF2.
+    add_custom_command(TARGET picoloco POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -DELF_FILE=$<TARGET_FILE:picoloco>
+                -DREADELF=${CMAKE_READELF}
+                -P ${CMAKE_SOURCE_DIR}/tools/check_flash_reserve.cmake
+        COMMENT "Checking that the flash image stays clear of the config sectors"
+        VERBATIM
+    )
     pico_add_extra_outputs(picoloco)
     add_custom_command(TARGET picoloco POST_BUILD
         COMMAND ${CMAKE_COMMAND} -DMAP_FILE=$<TARGET_FILE_DIR:picoloco>/picoloco.elf.map

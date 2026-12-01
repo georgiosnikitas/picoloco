@@ -14,6 +14,8 @@ FetchContent_MakeAvailable(googletest)
 add_executable(host_tests
     core/backoff_test.cpp
     core/boot_status_test.cpp
+    core/config_boot_test.cpp
+    core/config_record_test.cpp
     core/secret_test.cpp
     core/status_test.cpp
     core/time_sync_test.cpp
@@ -57,6 +59,20 @@ picoloco_add_compiled_config_test(empty
     ${CMAKE_CURRENT_BINARY_DIR}/nonexistent/config.local PICOLOCO_TEST_CONFIG_EMPTY)
 picoloco_add_compiled_config_test(sample
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/config.local.sample PICOLOCO_TEST_CONFIG_SAMPLE)
+
+# The flash config store over a fake 4 MB NOR flash; fakes/pico_sdk stands in
+# for the Pico SDK flash headers.
+add_executable(flash_config_store_test
+    adapters/flash_config_store_test.cpp
+    fakes/fake_flash.cpp
+    ${PROJECT_SOURCE_DIR}/src/adapters/store/flash_config_store.cpp
+)
+target_include_directories(flash_config_store_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/fakes/pico_sdk
+)
+target_link_libraries(flash_config_store_test PRIVATE picoloco_ports GTest::gtest_main)
+gtest_discover_tests(flash_config_store_test)
 
 # The portable half of the Wi-Fi adapter, driven with synthetic interface
 # events. Mongoose declares the interface types only with its built-in TCP/IP
@@ -152,6 +168,13 @@ add_test(NAME check_layering
 )
 set_tests_properties(check_layering PROPERTIES
     ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/check_layering_work"
+)
+add_test(NAME check_flash_reserve
+    COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_check_flash_reserve
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools
+)
+set_tests_properties(check_flash_reserve PROPERTIES
+    ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/check_flash_reserve_work;PICOLOCO_CMAKE=${CMAKE_COMMAND}"
 )
 add_test(NAME auth_helper
     COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_auth_helper

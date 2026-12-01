@@ -8,6 +8,7 @@
 #include "adapters/platform/sntp_clock.hpp"
 #include "adapters/platform/wifi_link.hpp"
 #include "adapters/store/compiled_config_store.hpp"
+#include "adapters/store/flash_config_store.hpp"
 #include "core/boot_status.hpp"
 #include "core/status.hpp"
 #include "mongoose.h"
@@ -20,7 +21,7 @@ constexpr std::uint64_t kStatusReportPeriodMs = 5000;
 constexpr std::uint64_t kTimeSyncPollPeriodMs = 1000;
 constexpr int kPollTimeoutMs = 10;
 
-const adapters::store::CompiledConfigStore config_store;
+const adapters::store::CompiledConfigStore compiled_config;
 core::Status status = core::Status::kStarting;
 mg_mgr mgr;
 const adapters::platform::MongooseClock mongoose_clock;
@@ -46,9 +47,15 @@ void poll_time_sync(void*) { sntp.poll(wifi.ready()); }
 int main() {
   using namespace picoloco::app;
 
+  // Before USB stdio starts: a boot-time record write runs with interrupts
+  // disabled.
+  const picoloco::adapters::store::FlashConfigStore config_store(compiled_config.config());
   stdio_init_all();
   // First Mongoose call: at the default DEBUG level, joining prints the SSID.
   mg_log_set(MG_LL_INFO);
+  if (config_store.boot_write_failed()) {
+    std::printf("picoloco: config record write failed; using compiled values\n");
+  }
   status = picoloco::core::boot_status(config_store.config());
 
   mg_mgr_init(&mgr);
