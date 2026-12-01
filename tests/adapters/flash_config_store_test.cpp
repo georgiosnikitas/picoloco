@@ -23,8 +23,11 @@ using core::ProvisionedConfig;
 using tests::fake_flash;
 using tests::FakeFlash;
 
-constexpr std::uint32_t kSlotA = 0x3FE000;
-constexpr std::uint32_t kSlotB = 0x3FF000;
+constexpr std::uint32_t kSlotA = 0x3FD000;
+constexpr std::uint32_t kSlotB = 0x3FE000;
+// The last sector, which the RP2350-E10 block in every UF2 can erase. Earlier
+// builds kept slot B there.
+constexpr std::uint32_t kE10Sector = 0x3FF000;
 constexpr std::size_t kImageSize = 768;
 
 ConfigRecord::Generation generation_of(std::uint8_t seed) {
@@ -86,10 +89,13 @@ TEST_F(FlashConfigStoreTest, ErasedFlashStoresTheCompiledValuesInSlotA) {
   EXPECT_EQ(record->sequence, 1u);
   EXPECT_EQ(record->generation, compiled.generation);
   EXPECT_EQ(record->refresh_token.expose(), "compiled-token");
+  EXPECT_EQ(fake_flash().erase_count(), 1);
+  EXPECT_EQ(fake_flash().program_count(), 1);
   EXPECT_EQ(fake_flash().last_program_offset(), kSlotA);
   EXPECT_EQ(fake_flash().last_program_size(), kImageSize);
   EXPECT_TRUE(erased(kSlotA, ConfigRecord::kSize));
   EXPECT_TRUE(erased(kSlotB));
+  EXPECT_TRUE(erased(kE10Sector));
 }
 
 TEST_F(FlashConfigStoreTest, ChangedGenerationStoresTheCompiledValuesInTheOtherSlot) {
@@ -120,6 +126,49 @@ TEST_F(FlashConfigStoreTest, MatchingGenerationUsesTheNewestStoredTokenWithoutWr
   EXPECT_EQ(store.config().client_id.expose(), "client");
   EXPECT_EQ(fake_flash().erase_count(), 0);
   EXPECT_EQ(fake_flash().program_count(), 0);
+}
+
+// Earlier builds kept slot A at 0x3FE000, where slot B is now. The record
+// format is unchanged, so such a record still counts.
+TEST_F(FlashConfigStoreTest, EarlierLayoutRecordStaysInEffectAsSlotB) {
+  store_record(kSlotB, 7, 1, "saved-token");
+
+  FlashConfigStore store(compiled_config(1, "compiled-token"));
+
+  EXPECT_FALSE(store.boot_write_failed());
+  EXPECT_EQ(store.config().refresh_token.expose(), "saved-token");
+  EXPECT_EQ(fake_flash().erase_count(), 0);
+  EXPECT_EQ(fake_flash().program_count(), 0);
+
+  ASSERT_TRUE(store.persist_refresh_token("rotated-token"));
+  EXPECT_EQ(fake_flash().last_program_offset(), kSlotA);
+  const std::optional<ConfigRecord> record = read_record(kSlotA);
+  ASSERT_TRUE(record.has_value());
+  EXPECT_EQ(record->sequence, 8u);
+  EXPECT_EQ(record->refresh_token.expose(), "rotated-token");
+  EXPECT_EQ(sequence_in(kSlotB), 7u);
+}
+
+TEST_F(FlashConfigStoreTest, RecordInTheE10SectorIsIgnoredAndNeverWritten) {
+  store_record(kSlotB, 4, 1, "saved-token");
+  store_record(kE10Sector, 5, 1, "e10-token");
+
+  FlashConfigStore store(compiled_config(1, "compiled-token"));
+
+  EXPECT_FALSE(store.boot_write_failed());
+  EXPECT_EQ(store.config().refresh_token.expose(), "saved-token");
+  EXPECT_EQ(fake_flash().program_count(), 0);
+
+  ASSERT_TRUE(store.persist_refresh_token("rotated-token"));
+  EXPECT_EQ(sequence_in(kSlotA), 5u);
+  ASSERT_TRUE(store.persist_refresh_token("next-token"));
+  EXPECT_EQ(sequence_in(kSlotB), 6u);
+
+  const std::optional<ConfigRecord> untouched = read_record(kE10Sector);
+  ASSERT_TRUE(untouched.has_value());
+  EXPECT_EQ(untouched->sequence, 5u);
+  EXPECT_EQ(untouched->refresh_token.expose(), "e10-token");
+  EXPECT_TRUE(erased(kE10Sector, ConfigRecord::kSize));
 }
 
 TEST_F(FlashConfigStoreTest, FailedBootWriteKeepsTheCompiledValuesAndReportsIt) {
@@ -186,6 +235,7 @@ TEST_F(FlashConfigStoreTest, PersistWritesTheNextSequenceToTheOtherSlot) {
 
   ASSERT_TRUE(store.persist_refresh_token("next-token"));
   EXPECT_EQ(sequence_in(kSlotA), 11u);
+  EXPECT_TRUE(erased(kE10Sector));
 
   const FlashConfigStore rebooted(compiled_config(1, "compiled-token"));
   EXPECT_EQ(rebooted.config().refresh_token.expose(), "next-token");

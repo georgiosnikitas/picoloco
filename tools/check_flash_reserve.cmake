@@ -1,5 +1,5 @@
 # Fails when a loadable part of the firmware image reaches the reserved A/B
-# config sectors at XIP_BASE + 0x3FE000 = 0x103FE000 (AD-8). It reads the
+# config sectors at XIP_BASE + 0x3FD000 = 0x103FD000 (AD-8). It reads the
 # ELF's PT_LOAD segments, which hold every loadable section: their load
 # addresses and file sizes are what gets written to flash. Segments that load
 # outside the XIP address space (RAM-only data) are ignored.
@@ -13,7 +13,7 @@ endif()
 
 math(EXPR xip_start "0x10000000")
 math(EXPR xip_end "0x20000000")
-math(EXPR reserved_start "0x103FE000")
+math(EXPR reserved_start "0x103FD000")
 
 execute_process(
     COMMAND "${READELF}" --program-headers --wide "${ELF_FILE}"
@@ -49,7 +49,7 @@ foreach(segment IN LISTS segments)
             math(EXPR segment_end_hex "${segment_end}" OUTPUT_FORMAT HEXADECIMAL)
             message(FATAL_ERROR
                 "check_flash_reserve: the LOAD segment at ${load_address} (${load_size} bytes) "
-                "ends at ${segment_end_hex}, past the reserved config sectors at 0x103FE000")
+                "ends at ${segment_end_hex}, past the reserved config sectors at 0x103FD000")
         endif()
         if(segment_end GREATER image_end)
             set(image_end ${segment_end})
@@ -60,4 +60,4 @@ if(flash_segments EQUAL 0)
     message(FATAL_ERROR "check_flash_reserve: no LOAD segment of ${ELF_FILE} loads into flash")
 endif()
 math(EXPR image_end_hex "${image_end}" OUTPUT_FORMAT HEXADECIMAL)
-message(STATUS "check_flash_reserve: the flash image ends at ${image_end_hex}, clear of the config sectors at 0x103FE000")
+message(STATUS "check_flash_reserve: the flash image ends at ${image_end_hex}, clear of the config sectors at 0x103FD000")

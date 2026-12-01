@@ -131,8 +131,10 @@ if(NOT PICOLOCO_HOST)
     )
     pico_enable_stdio_usb(picoloco 1)
     pico_enable_stdio_uart(picoloco 0)
-    # The last two flash sectors hold the A/B config records (AD-8). Registered
-    # before pico_add_extra_outputs so that an overlapping image gets no UF2.
+    # The two flash sectors before the last one hold the A/B config records,
+    # and the last one stays free for the RP2350-E10 block in every UF2 (AD-8).
+    # Registered before pico_add_extra_outputs so that an overlapping image
+    # gets no UF2.
     add_custom_command(TARGET picoloco POST_BUILD
         COMMAND ${CMAKE_COMMAND} -DELF_FILE=$<TARGET_FILE:picoloco>
                 -DREADELF=${CMAKE_READELF}

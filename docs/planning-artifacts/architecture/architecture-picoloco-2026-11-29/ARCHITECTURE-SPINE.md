@@ -7,7 +7,7 @@ paradigm: 'Hexagonal (ports & adapters) core on a single-threaded Mongoose event
 scope: 'picoloco v1 firmware and console backend on a bare Raspberry Pi Pico 2 W, plus the build pipeline that embeds the web console'
 status: final
 created: '2026-11-29'
-updated: '2026-11-29'
+updated: '2026-12-01'
 binds: [FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, FR-8, FR-9, FR-10, FR-11, FR-12, FR-13, NFR-1, NFR-2, NFR-3, NFR-4, NFR-5]
 sources:
   - ../../prds/prd-picoloco-2026-11-29/prd.md
@@ -95,7 +95,7 @@ Snapshot fields: `status` is one of `starting|unprovisioned|offline|spotify_unav
 
 - **Binds:** FR-10, FR-11, FR-12, NFR-5
 - **Prevents:** tokens leaking into logs, diagnostics, the repository or the browser, and competing refresh paths.
-- **Rule:** `core::TokenManager` is the only holder of the access token (RAM only) and the only caller of `POST https://accounts.spotify.com/api/token` (`grant_type=refresh_token`, `client_id`, no secret). It refreshes 300 s before `expires_in` runs out. It also refreshes once, then retries once, on an upstream `401`. It persists a returned `refresh_token` through `ports::ConfigStore` and keeps the old token if Spotify omits a new one. On `invalid_grant` it latches `auth_expired`, which stops all upstream calls until the device boots with a new config generation (AD-8). All credentials are wrapped in `core::Secret<N>`, which has no formatter, stream operator or JSON serializer, so the only way to read the bytes is `Secret::expose()` and that is called only inside adapter request builders. `config.local` and every generated header stay in the git-ignored build directory.
+- **Rule:** `core::TokenManager` is the only holder of the access token (RAM only) and the only caller of `POST https://accounts.spotify.com/api/token` (`grant_type=refresh_token`, `client_id`, no secret). It refreshes 300 s before `expires_in` runs out. It also refreshes once, then retries once, on an upstream `401`. It persists a returned `refresh_token` through `ports::ConfigWriter` only when it differs from the current one, and keeps the old token if Spotify omits a new one. On `invalid_grant` it latches `auth_expired`, which stops all upstream calls until the device boots with a new config generation (AD-8). All credentials are wrapped in `core::Secret<N>`, which has no formatter, stream operator or JSON serializer, so the only way to read the bytes is `Secret::expose()` and that is called only inside adapter request builders. `config.local` and every generated header stay in the git-ignored build directory.
 
 ### AD-7 — Time, TLS trust and connection reuse
 
@@ -106,8 +106,8 @@ Snapshot fields: `status` is one of `starting|unprovisioned|offline|spotify_unav
 ### AD-8 — Persistent config store: A/B flash records, generation-gated
 
 - **Binds:** FR-11, FR-12, NFR-1, NFR-2
-- **Prevents:** a torn write destroying the refresh token, a fresh deployment being ignored in favour of stale saved values, and firmware overwriting the store.
-- **Rule:** The last two 4 KB sectors of the 4 MB flash (`0x3FE000`, `0x3FF000`) are reserved and excluded from the firmware image; the link step fails if the image overlaps them. Each sector holds one record `{magic, layout_version, config_generation, seq, wifi_ssid, wifi_password, client_id, refresh_token, crc32}`. A write goes to the sector **not** holding the highest valid `seq`, with `seq+1`. On boot, the store reads the highest valid record. `config_generation` is a hash that CMake generates from `config.local`. If the compiled generation differs from the stored one, or no valid record exists, the store writes the compiled values first (provisioning). A redeploy with a changed `config.local` therefore supersedes saved credentials, including a rotated refresh token (FR-12). Otherwise the stored values win, so a rotated refresh token persists across reboots. Writes happen only when the refresh token changes. `adapters::store` is the only code that calls `flash_range_erase` or `flash_range_program`, and it calls them only inside `flash_safe_execute` (`pico_flash`), from a function placed in RAM (`__not_in_flash_func`).
+- **Prevents:** a torn write destroying the refresh token, a UF2 copy erasing it through the RP2350-E10 workaround block, a fresh deployment being ignored in favour of stale saved values, and firmware overwriting the store.
+- **Rule:** The two 4 KB sectors before the last one in the 4 MB flash (`0x3FD000`, `0x3FE000`) are reserved and excluded from the firmware image; the firmware build fails if the image overlaps them. The last sector (`0x3FF000`) stays free: the RP2350-E10 workaround block that every UF2 carries can erase it, so the store never erases or programs it (the Pico SDK keeps BTstack storage off it for the same reason). The two reserved sectors are also the SDK's default BTstack flash bank, so adding Bluetooth would need `PICO_FLASH_BANK_STORAGE_OFFSET` moved. Each reserved sector holds one record `{magic, layout_version, token_length, seq, config_generation, refresh_token, crc32}`; the Wi-Fi credentials and client ID are never stored and always come from the compiled config. A write goes to the sector **not** holding the highest valid `seq`, with `seq+1`. On boot, the store reads the highest valid record. `config_generation` is a hash that CMake generates from `config.local`. If the compiled generation differs from the stored one, or no valid record exists, the store writes the compiled values first (provisioning). A redeploy with a changed `config.local` therefore supersedes saved credentials, including a rotated refresh token (FR-12). Otherwise the stored refresh token wins, so a rotated refresh token persists across reboots. Apart from provisioning, the store writes only when `ConfigWriter::persist_refresh_token` is called, and `TokenManager` calls it only with a refresh token that differs from the current one (AD-6). `adapters::store` is the only code that calls `flash_range_erase` or `flash_range_program`, and it calls them only inside `flash_safe_execute` (`pico_flash`), from a function placed in RAM (`__not_in_flash_func`).
 
 ### AD-9 — Console assets are embedded, gzipped and local-only
 
@@ -148,7 +148,7 @@ Snapshot fields: `status` is one of `starting|unprovisioned|offline|spotify_unav
 | Error handling | No exceptions. Fallible functions return `core::Result<T>` (a value or a `core::Error{code, message}`). `Error::code` uses the AD-5 `UPPER_SNAKE` vocabulary. |
 | Time | `uint64_t` monotonic milliseconds from `ports::Clock::now_ms()` for all deadlines. Wall time (SNTP) is used only by TLS validation. |
 | Spotify IDs | Spotify device IDs are opaque strings, compared exactly and never parsed. The active device is re-read from each snapshot, because Spotify device IDs can change. |
-| Config | Keys are the `config.local` names (`WIFI_SSID`, `WIFI_PASSWORD`, `SPOTIFY_CLIENT_ID`, `SPOTIFY_REFRESH_TOKEN`). Read only through `ports::ConfigStore`. |
+| Config | Keys are the `config.local` names (`WIFI_SSID`, `WIFI_PASSWORD`, `SPOTIFY_CLIENT_ID`, `SPOTIFY_REFRESH_TOKEN`). Read only through `ports::ConfigStore`; a rotated refresh token is written only through `ports::ConfigWriter`. |
 | State mutation | Only `PlaybackModel` (by the poller), `CommandQueue` and `TokenManager` mutate their own state. Adapters deliver events to the core and never touch these objects' fields. |
 | HTTP handlers | Thin: parse → call the core → serialize. No business rules in `adapters::http`. |
 
@@ -205,7 +205,7 @@ sequenceDiagram
   Note over M: change is confirmed only when the poll shows it
 ```
 
-Flash map (4 MB): `0x000000–0x1FFFFF` firmware and packed FS (≤ 2 MB budget) · `0x200000–0x3FDFFF` unused · `0x3FE000` store slot A · `0x3FF000` store slot B.
+Flash map (4 MB): `0x000000–0x1FFFFF` firmware and packed FS (≤ 2 MB budget) · `0x200000–0x3FCFFF` unused · `0x3FD000` store slot A · `0x3FE000` store slot B · `0x3FF000` kept free for the RP2350-E10 UF2 block.
 
 ```text
 picoloco/
@@ -214,7 +214,7 @@ picoloco/
   certs/roots.pem                        # AD-7 trust bundle
   third_party/mongoose/                  # vendored 7.24, unmodified
   src/core/                              # pure C++: model, queue, scheduler, poller, token, backoff, secret, result
-  src/ports/                             # interfaces: Clock, Log, ConfigStore, SpotifyApi, Http
+  src/ports/                             # interfaces: Clock, Log, ConfigStore, ConfigWriter, SpotifyApi, Http
   src/adapters/{http,spotify,store,platform}/
   src/adapters/mongoose_config.h
   src/app/main.cpp                       # composition root + mg_mgr_poll loop

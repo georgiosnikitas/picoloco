@@ -11,8 +11,9 @@
 
 namespace picoloco::adapters::store {
 
-// ConfigStore and ConfigWriter over A/B records in the last two 4 KB flash
-// sectors (AD-8). It is the only code that erases or programs flash.
+// ConfigStore and ConfigWriter over A/B records in the two 4 KB flash sectors
+// before the last one (AD-8). It is the only code that erases or programs
+// flash.
 class FlashConfigStore final : public ports::ConfigStore, public ports::ConfigWriter {
  public:
   // Reads both slots and resolves the effective configuration against

@@ -18,13 +18,16 @@ namespace {
 
 // Slot offsets from the start of flash, as flash_range_* take them.
 // tools/check_flash_reserve.cmake keeps the firmware image below
-// XIP_BASE + kSlotAOffset.
-constexpr std::uint32_t kSlotAOffset = 0x3FE000;
-constexpr std::uint32_t kSlotBOffset = 0x3FF000;
+// XIP_BASE + kSlotAOffset. These are also the SDK's default BTstack flash
+// bank, so adding Bluetooth would need PICO_FLASH_BANK_STORAGE_OFFSET moved.
+constexpr std::uint32_t kSlotAOffset = 0x3FD000;
+constexpr std::uint32_t kSlotBOffset = 0x3FE000;
 static_assert(kSlotAOffset % FLASH_SECTOR_SIZE == 0 && kSlotBOffset == kSlotAOffset + FLASH_SECTOR_SIZE,
               "the slots must be two consecutive flash sectors");
-static_assert(kSlotBOffset + FLASH_SECTOR_SIZE == PICO_FLASH_SIZE_BYTES,
-              "the slots must be the last two sectors of the flash");
+// The last sector stays free: the RP2350-E10 workaround block that every UF2
+// carries can erase it, and the SDK keeps BTstack storage off it for that reason.
+static_assert(kSlotBOffset + FLASH_SECTOR_SIZE == PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE,
+              "slot B must end one sector before the end of the flash");
 
 // A record padded with 0xFF to whole flash pages.
 constexpr std::size_t kImageSize = 768;
