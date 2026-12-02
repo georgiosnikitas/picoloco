@@ -6,6 +6,7 @@
 
 #include "core/config_boot.hpp"
 #include "core/provisioned_config.hpp"
+#include "core/secret.hpp"
 #include "ports/config_store.hpp"
 #include "ports/config_writer.hpp"
 
@@ -26,7 +27,8 @@ class FlashConfigStore final : public ports::ConfigStore, public ports::ConfigWr
 
   const core::ProvisionedConfig& config() const override;
 
-  [[nodiscard]] bool persist_refresh_token(std::string_view refresh_token) override;
+  [[nodiscard]] bool persist_refresh_token(
+      const core::Secret<core::ProvisionedConfig::kRefreshTokenCapacity>& refresh_token) override;
 
   // True when construction had to write the compiled values and could not.
   // They are effective anyway, and storage keeps its previous valid record.

@@ -30,6 +30,19 @@ class Secret {
 
   constexpr std::string_view expose() const { return std::string_view(bytes_.data(), length_); }
 
+  // Exact byte equality, so callers can compare without reading the bytes.
+  [[nodiscard]] constexpr bool matches(std::string_view value) const {
+    if (value.size() != length_) {
+      return false;
+    }
+    for (std::size_t i = 0; i < length_; ++i) {
+      if (bytes_[i] != value[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   constexpr bool empty() const { return length_ == 0; }
 
  private:

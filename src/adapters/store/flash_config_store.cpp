@@ -97,13 +97,17 @@ FlashConfigStore::FlashConfigStore(const core::ProvisionedConfig& compiled) {
 
 const core::ProvisionedConfig& FlashConfigStore::config() const { return config_; }
 
-bool FlashConfigStore::persist_refresh_token(std::string_view refresh_token) {
-  // Copied first: the view may point into config_, which changes on success.
-  core::Secret<core::ProvisionedConfig::kRefreshTokenCapacity> token;
-  if (!token.assign(refresh_token) || !write_record(token.expose())) {
+bool FlashConfigStore::persist_refresh_token(
+    const core::Secret<core::ProvisionedConfig::kRefreshTokenCapacity>& refresh_token) {
+  if (refresh_token.empty()) {
     return false;
   }
-  config_.refresh_token = token;
+  // write_record reads only config_.generation and its argument, so a token
+  // that aliases config_.refresh_token needs no copy.
+  if (!write_record(refresh_token.expose())) {
+    return false;
+  }
+  config_.refresh_token = refresh_token;
   return true;
 }
 

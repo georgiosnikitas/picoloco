@@ -58,7 +58,9 @@ add_library(picoloco_core STATIC
     src/core/config_record.cpp
     src/core/status.cpp
     src/core/time_sync.cpp
+    src/core/token_manager.cpp
     src/core/upstream_channel.cpp
+    src/core/upstream_scheduler.cpp
     src/core/wifi_supervisor.cpp
 )
 target_include_directories(picoloco_core PUBLIC ${CMAKE_SOURCE_DIR}/src)
@@ -101,6 +103,8 @@ if(NOT PICOLOCO_HOST)
         src/adapters/platform/sntp_clock.cpp
         src/adapters/platform/wifi_link.cpp
         src/adapters/platform/wifi_link_events.cpp
+        src/adapters/spotify/token_endpoint.cpp
+        src/adapters/spotify/upstream_dispatcher.cpp
         src/adapters/spotify/upstream_transport.cpp
         src/adapters/store/compiled_config_store.cpp
         src/adapters/store/flash_config_store.cpp

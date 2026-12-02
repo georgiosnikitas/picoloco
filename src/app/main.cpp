@@ -7,15 +7,24 @@
 #include "adapters/platform/mongoose_clock.hpp"
 #include "adapters/platform/sntp_clock.hpp"
 #include "adapters/platform/wifi_link.hpp"
+#include "adapters/spotify/upstream_dispatcher.hpp"
+#include "adapters/spotify/upstream_transport.hpp"
 #include "adapters/store/compiled_config_store.hpp"
 #include "adapters/store/flash_config_store.hpp"
 #include "core/boot_status.hpp"
 #include "core/status.hpp"
+#include "core/token_manager.hpp"
+#include "core/upstream_scheduler.hpp"
 #include "mongoose.h"
 #include "pico/stdlib.h"
 
 namespace picoloco::app {
 namespace {
+
+// Mongoose's log sink prints only when MG_ENABLE_POSIX_FS is set. Keeping it 0
+// keeps Mongoose's messages and hex dumps, and any upstream bytes in them, off
+// USB serial.
+static_assert(MG_ENABLE_POSIX_FS == 0, "Mongoose must not print to USB serial");
 
 constexpr std::uint64_t kStatusReportPeriodMs = 5000;
 constexpr std::uint64_t kTimeSyncPollPeriodMs = 1000;
@@ -27,6 +36,7 @@ mg_mgr mgr;
 const adapters::platform::MongooseClock mongoose_clock;
 adapters::platform::WifiLink wifi(mgr, mongoose_clock);
 adapters::platform::SntpClock sntp(mgr, mongoose_clock);
+adapters::spotify::UpstreamTransport transport(mgr, mongoose_clock, sntp.time_sync());
 
 // Prints only the status name and the IP, never configuration values.
 void report_status(void*) {
@@ -48,15 +58,23 @@ int main() {
   using namespace picoloco::app;
 
   // Before USB stdio starts: a boot-time record write runs with interrupts
-  // disabled.
-  const picoloco::adapters::store::FlashConfigStore config_store(compiled_config.config());
+  // disabled. Static storage keeps the configuration off the main stack.
+  static picoloco::adapters::store::FlashConfigStore config_store(compiled_config.config());
   stdio_init_all();
-  // First Mongoose call: at the default DEBUG level, joining prints the SSID.
+  // First Mongoose call. Its log sink is silent in this build (see the
+  // MG_ENABLE_POSIX_FS check), and INFO level keeps debug output and the SSID
+  // out anyway.
   mg_log_set(MG_LL_INFO);
   if (config_store.boot_write_failed()) {
     std::printf("picoloco: config record write failed; using compiled values\n");
   }
   status = picoloco::core::boot_status(config_store.config());
+
+  // Static storage keeps the tokens and the request body off the main stack.
+  static picoloco::core::TokenManager tokens(config_store.config());
+  static picoloco::core::UpstreamScheduler scheduler(tokens);
+  static picoloco::adapters::spotify::UpstreamDispatcher dispatcher(
+      transport, scheduler, tokens, config_store, config_store, mongoose_clock);
 
   mg_mgr_init(&mgr);
   if (config_store.config().has_wifi_credentials()) {
@@ -66,5 +84,10 @@ int main() {
   mg_timer_add(&mgr, kTimeSyncPollPeriodMs, MG_TIMER_REPEAT, poll_time_sync, nullptr);
   for (;;) {
     mg_mgr_poll(&mgr, kPollTimeoutMs);
+    // Saves and sends from the loop, never from a Mongoose callback.
+    dispatcher.poll(wifi.ready() && sntp.time_sync().trusted());
+    if (tokens.auth_expired()) {
+      status = picoloco::core::Status::kAuthExpired;
+    }
   }
 }

@@ -49,5 +49,23 @@ TEST(SecretTest, AssigningEmptyClears) {
   EXPECT_TRUE(secret.empty());
 }
 
+TEST(SecretTest, MatchesOnlyTheExactBytes) {
+  Secret<8> secret;
+  ASSERT_TRUE(secret.assign(std::string_view("ab\0c", 4)));
+  EXPECT_TRUE(secret.matches(std::string_view("ab\0c", 4)));
+  EXPECT_FALSE(secret.matches(std::string_view("ab\0d", 4)));
+  EXPECT_FALSE(secret.matches("abc"));
+  EXPECT_FALSE(secret.matches("ab"));
+  EXPECT_FALSE(secret.matches(std::string_view("ab\0cd", 5)));
+  EXPECT_FALSE(secret.matches(""));
+}
+
+TEST(SecretTest, EmptyMatchesOnlyEmpty) {
+  const Secret<8> secret;
+  EXPECT_TRUE(secret.matches(""));
+  EXPECT_FALSE(secret.matches("a"));
+  EXPECT_FALSE(secret.matches(std::string_view("\0", 1)));
+}
+
 }  // namespace
 }  // namespace picoloco::core

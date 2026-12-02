@@ -84,13 +84,21 @@ Besides the status line, the firmware prints these lines on USB serial:
 | `picoloco: time synced` | An SNTP sync succeeded |
 | `picoloco: time sync failed` | An SNTP attempt failed or timed out; it is retried |
 | `picoloco: config record write failed; using compiled values` | At boot, the compiled configuration could not be saved to flash; it is used anyway and the next boot tries again |
+| `picoloco: spotify token renewed` | Spotify issued a new access token |
+| `picoloco: spotify token renewal failed reason=<timeout\|connection\|http_<code>\|unusable_reply>` | A token renewal failed: no complete reply within 10 seconds, a DNS, connection or TLS failure, an HTTP error status, or a `200` reply the Pico cannot use; it is retried after a backoff |
+| `picoloco: spotify token renewal rate limited retry_after_s=<wait>` | Spotify answered `429` with a `Retry-After`; the next renewal waits `<wait>` seconds |
+| `picoloco: spotify authorization expired; reprovision the Pico` | Spotify rejected the refresh token; see [Spotify access](#spotify-access) |
+| `picoloco: refresh token saved` | Spotify replaced the refresh token, and the new one was saved to flash |
+| `picoloco: refresh token save failed` | The replacement refresh token could not be saved; it stays in use, and the next successful renewal saves it again |
 
-Mongoose adds its own information and error messages, such as
-`Network is down` every second while the link is down. Its debug level,
-which would print the SSID while joining, is switched off, and neither
-PicoLoco nor Mongoose prints credentials or the config generation. The one
-exception to "no upstream data on the console" is Mongoose's reaction to an
-HTTP reply it cannot parse: it hex-dumps that reply's first 16 bytes.
+Mongoose's own log messages never reach USB serial on the firmware, and
+neither do the hex dumps it makes of replies it cannot parse: Mongoose writes
+its log to standard output only in builds with POSIX file support, which the
+Pico build does not have, and `src/app/main.cpp` fails to compile if that
+setting (`MG_ENABLE_POSIX_FS`) is ever switched on. Its log level is also set
+to INFO, which keeps out its debug output, such as the SSID while joining.
+PicoLoco itself never prints credentials, tokens, the client ID, the config
+generation, or any upstream request or response body.
 
 ### TLS trust bundle
 
@@ -154,8 +162,13 @@ a changed `config.local` (or a Pico with no valid record) uses the compiled
 values instead and saves them as a new record, so reprovisioned credentials
 always take effect. Changing any value, even only the Wi-Fi settings,
 therefore replaces a token the Pico saved with the compiled
-`SPOTIFY_REFRESH_TOKEN`; if that one may be outdated, run
-`tools/auth_helper.py` again before rebuilding.
+`SPOTIFY_REFRESH_TOKEN`. Once the Pico has printed `refresh token saved`
+(see [Spotify access](#spotify-access)), that compiled token is outdated and
+Spotify may no longer accept it, so run `tools/auth_helper.py` again before
+rebuilding from a changed `config.local`. For the same reason, each Pico
+needs its own run of `tools/auth_helper.py`: two Picos built from the same
+`config.local` share one refresh token, and a renewal on one of them can
+replace the token the other holds.
 
 The firmware image itself stays clear of these sectors. The last sector stays
 free because every UF2 the build produces also carries the Pico SDK's
@@ -205,6 +218,59 @@ client ID or an unregistered redirect URI), press Ctrl-C and run it again.
 Use `--port N` if 8888 is busy (register `http://127.0.0.1:N/callback` too)
 and `--timeout SECONDS` to wait longer. `--output PATH` writes elsewhere, but
 the build only reads `config.local` in the repository root.
+
+### Spotify access
+
+Once the Pico is provisioned, online and its clock has synced, it trades the
+refresh token for a Spotify access token: it posts the refresh token and the
+client ID, and no client secret, to `https://accounts.spotify.com/api/token`.
+The access token stays in RAM and is never written to flash. Spotify usually
+grants it for an hour, and the Pico renews it 300 seconds before it expires
+(or halfway through its lifetime, if Spotify ever grants less than 10
+minutes). Only one Spotify request is in flight at a time, and a due renewal
+goes first.
+
+Spotify may send a new refresh token with a renewal. The Pico then uses it
+straight away and saves it to flash (see [Configuration](#configuration)) on
+its next pass through the main loop, a few milliseconds later, printing
+`refresh token saved`. When Spotify sends no refresh token, or the same one,
+nothing is written. If the save fails, the new token stays in use and the
+next successful renewal saves it again. Until the new token is saved,
+though, a restart (or a power cut in those few milliseconds) brings back the
+previously saved token, which Spotify may no longer accept.
+
+A failed renewal (no complete reply within 10 seconds, a DNS, connection or
+TLS failure, an HTTP error, or a reply the Pico cannot use) is retried after
+the same jittered backoff as Wi-Fi, growing from 1 to 60 seconds and
+resetting after a success. When Spotify answers `429 Too Many Requests` with
+a `Retry-After` in seconds, the next attempt waits exactly that long instead
+(at least 1 second and at most a day); any other `429` backs off like the
+other failures. An access token that has not expired stays in use
+meanwhile. Renewals that keep failing with `reason=http_400` usually mean
+Spotify no longer accepts the client ID, for example because the app was
+deleted from the developer dashboard; the Pico keeps retrying, so reprovision
+it with the same steps as for `auth_expired` below.
+
+If Spotify rejects the refresh token (`invalid_grant`), the Pico prints
+`spotify authorization expired; reprovision the Pico`, stops using both
+tokens (the saved refresh token stays in flash) and sends nothing more to
+Spotify until it restarts. Its status line then reads
+`picoloco: status=auth_expired`. Spotify does this when the app's access was
+removed from the Spotify account, and also when the refresh token reaches the
+end of its
+[lifetime](https://developer.spotify.com/documentation/web-api/tutorials/refreshing-tokens):
+refresh tokens expire 6 months after you approve the app in
+`tools/auth_helper.py`, and renewals do not extend that, so expect
+`auth_expired` about every 6 months even if nothing else changes. To recover:
+
+1. Run `tools/auth_helper.py` again (see
+   [Provisioning Spotify](#provisioning-spotify)).
+2. Rebuild the `pico2_w` preset and flash the new UF2.
+
+The new `config.local` changes `kConfigGeneration`, so its refresh token
+replaces the saved one. A plain restart without reprovisioning keeps the
+saved token: the Pico tries it once more, Spotify rejects it again, and the
+Pico is back at `auth_expired` with no further attempts.
 
 ## License
 

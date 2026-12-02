@@ -12,6 +12,7 @@
 
 #include "core/config_record.hpp"
 #include "core/provisioned_config.hpp"
+#include "core/secret.hpp"
 #include "fakes/fake_flash.hpp"
 #include "pico/flash.h"
 
@@ -20,6 +21,7 @@ namespace {
 
 using core::ConfigRecord;
 using core::ProvisionedConfig;
+using RefreshToken = core::Secret<ProvisionedConfig::kRefreshTokenCapacity>;
 using tests::fake_flash;
 using tests::FakeFlash;
 
@@ -34,6 +36,12 @@ ConfigRecord::Generation generation_of(std::uint8_t seed) {
   ConfigRecord::Generation generation{};
   generation.fill(seed);
   return generation;
+}
+
+RefreshToken token_of(std::string_view value) {
+  RefreshToken token;
+  EXPECT_TRUE(token.assign(value));
+  return token;
 }
 
 ProvisionedConfig compiled_config(std::uint8_t generation_seed, std::string_view token) {
@@ -140,7 +148,7 @@ TEST_F(FlashConfigStoreTest, EarlierLayoutRecordStaysInEffectAsSlotB) {
   EXPECT_EQ(fake_flash().erase_count(), 0);
   EXPECT_EQ(fake_flash().program_count(), 0);
 
-  ASSERT_TRUE(store.persist_refresh_token("rotated-token"));
+  ASSERT_TRUE(store.persist_refresh_token(token_of("rotated-token")));
   EXPECT_EQ(fake_flash().last_program_offset(), kSlotA);
   const std::optional<ConfigRecord> record = read_record(kSlotA);
   ASSERT_TRUE(record.has_value());
@@ -159,9 +167,9 @@ TEST_F(FlashConfigStoreTest, RecordInTheE10SectorIsIgnoredAndNeverWritten) {
   EXPECT_EQ(store.config().refresh_token.expose(), "saved-token");
   EXPECT_EQ(fake_flash().program_count(), 0);
 
-  ASSERT_TRUE(store.persist_refresh_token("rotated-token"));
+  ASSERT_TRUE(store.persist_refresh_token(token_of("rotated-token")));
   EXPECT_EQ(sequence_in(kSlotA), 5u);
-  ASSERT_TRUE(store.persist_refresh_token("next-token"));
+  ASSERT_TRUE(store.persist_refresh_token(token_of("next-token")));
   EXPECT_EQ(sequence_in(kSlotB), 6u);
 
   const std::optional<ConfigRecord> untouched = read_record(kE10Sector);
@@ -190,7 +198,7 @@ TEST_F(FlashConfigStoreTest, TornWriteLeavesThePreviousRecordAfterReboot) {
   {
     FlashConfigStore store(compiled);
     fake_flash().cut_power_during_next_program();
-    EXPECT_FALSE(store.persist_refresh_token("rotated-token"));
+    EXPECT_FALSE(store.persist_refresh_token(token_of("rotated-token")));
     EXPECT_EQ(store.config().refresh_token.expose(), "saved-token");
   }
   EXPECT_FALSE(read_record(kSlotB).has_value());
@@ -207,7 +215,7 @@ TEST_F(FlashConfigStoreTest, TornWriteIntoSlotALeavesSlotBAfterReboot) {
   {
     FlashConfigStore store(compiled);
     fake_flash().cut_power_during_next_program();
-    EXPECT_FALSE(store.persist_refresh_token("rotated-token"));
+    EXPECT_FALSE(store.persist_refresh_token(token_of("rotated-token")));
     EXPECT_EQ(fake_flash().last_program_offset(), kSlotA);
   }
   EXPECT_FALSE(read_record(kSlotA).has_value());
@@ -224,7 +232,7 @@ TEST_F(FlashConfigStoreTest, PersistWritesTheNextSequenceToTheOtherSlot) {
   FlashConfigStore store(compiled_config(1, "compiled-token"));
   const std::string token(ProvisionedConfig::kRefreshTokenCapacity, 'r');
 
-  ASSERT_TRUE(store.persist_refresh_token(token));
+  ASSERT_TRUE(store.persist_refresh_token(token_of(token)));
   EXPECT_EQ(store.config().refresh_token.expose(), token);
   EXPECT_EQ(fake_flash().erase_count(), 1);
   const std::optional<ConfigRecord> record = read_record(kSlotB);
@@ -233,7 +241,7 @@ TEST_F(FlashConfigStoreTest, PersistWritesTheNextSequenceToTheOtherSlot) {
   EXPECT_EQ(record->refresh_token.expose(), token);
   EXPECT_EQ(sequence_in(kSlotA), 9u);
 
-  ASSERT_TRUE(store.persist_refresh_token("next-token"));
+  ASSERT_TRUE(store.persist_refresh_token(token_of("next-token")));
   EXPECT_EQ(sequence_in(kSlotA), 11u);
   EXPECT_TRUE(erased(kE10Sector));
 
@@ -241,20 +249,20 @@ TEST_F(FlashConfigStoreTest, PersistWritesTheNextSequenceToTheOtherSlot) {
   EXPECT_EQ(rebooted.config().refresh_token.expose(), "next-token");
 }
 
-TEST_F(FlashConfigStoreTest, PersistAcceptsAViewOfTheEffectiveToken) {
+TEST_F(FlashConfigStoreTest, PersistAcceptsTheEffectiveTokenItself) {
   store_record(kSlotA, 9, 1, "saved-token");
   FlashConfigStore store(compiled_config(1, "compiled-token"));
 
-  ASSERT_TRUE(store.persist_refresh_token(store.config().refresh_token.expose()));
+  ASSERT_TRUE(store.persist_refresh_token(store.config().refresh_token));
   EXPECT_EQ(store.config().refresh_token.expose(), "saved-token");
   EXPECT_EQ(sequence_in(kSlotB), 10u);
 }
 
-TEST_F(FlashConfigStoreTest, PersistRefusesAnOversizeTokenWithoutTouchingFlash) {
+TEST_F(FlashConfigStoreTest, PersistRefusesAnEmptyTokenWithoutTouchingFlash) {
   store_record(kSlotA, 9, 1, "saved-token");
   FlashConfigStore store(compiled_config(1, "compiled-token"));
 
-  EXPECT_FALSE(store.persist_refresh_token(std::string(ProvisionedConfig::kRefreshTokenCapacity + 1, 'r')));
+  EXPECT_FALSE(store.persist_refresh_token(RefreshToken()));
   EXPECT_EQ(store.config().refresh_token.expose(), "saved-token");
   EXPECT_EQ(fake_flash().erase_count(), 0);
   EXPECT_EQ(fake_flash().program_count(), 0);
@@ -264,7 +272,7 @@ TEST_F(FlashConfigStoreTest, PersistRefusesWhenTheSequenceCannotAdvance) {
   store_record(kSlotA, std::numeric_limits<std::uint32_t>::max(), 1, "saved-token");
   FlashConfigStore store(compiled_config(1, "compiled-token"));
 
-  EXPECT_FALSE(store.persist_refresh_token("rotated-token"));
+  EXPECT_FALSE(store.persist_refresh_token(token_of("rotated-token")));
   EXPECT_EQ(store.config().refresh_token.expose(), "saved-token");
   EXPECT_EQ(fake_flash().erase_count(), 0);
   EXPECT_EQ(fake_flash().program_count(), 0);

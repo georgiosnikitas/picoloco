@@ -19,7 +19,9 @@ add_executable(host_tests
     core/secret_test.cpp
     core/status_test.cpp
     core/time_sync_test.cpp
+    core/token_manager_test.cpp
     core/upstream_channel_test.cpp
+    core/upstream_scheduler_test.cpp
     core/wifi_supervisor_test.cpp
 )
 target_include_directories(host_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -125,6 +127,26 @@ target_compile_definitions(upstream_transport_test PRIVATE
 )
 target_link_libraries(upstream_transport_test PRIVATE picoloco_ports GTest::gtest_main)
 gtest_discover_tests(upstream_transport_test)
+
+# Token renewal: the token endpoint's request body and reply parsing against
+# the fixtures in fixtures/spotify/, and the dispatcher that sends, saves and
+# prints, against a fake sender and a fake config writer.
+add_executable(spotify_renewal_test
+    adapters/token_endpoint_test.cpp
+    adapters/upstream_dispatcher_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/adapters/spotify/token_endpoint.cpp
+    ${PROJECT_SOURCE_DIR}/src/adapters/spotify/upstream_dispatcher.cpp
+    ${PROJECT_SOURCE_DIR}/third_party/mongoose/mongoose.c
+)
+target_include_directories(spotify_renewal_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${PROJECT_SOURCE_DIR}/third_party/mongoose
+)
+target_compile_definitions(spotify_renewal_test PRIVATE
+    PICOLOCO_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+)
+target_link_libraries(spotify_renewal_test PRIVATE picoloco_ports GTest::gtest_main)
+gtest_discover_tests(spotify_renewal_test)
 
 # Live TLS to the Spotify hosts. Labelled `network`: only the host-network
 # test preset runs it. The definitions mirror the TLS-relevant settings of
