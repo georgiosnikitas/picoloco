@@ -12,15 +12,6 @@ context:
 warnings: [oversized]
 deferred:
   - summary: >-
-      The planning docs still describe a durable invalid_grant latch, while story 1.5's intent makes it last only one boot.
-    evidence: |-
-      AD-6 (ARCHITECTURE-SPINE.md:98) says the latch "stops all upstream calls until the device boots with a new config generation (AD-8)". Story 1.5 AC4 and story 1.12 AC4 in epics.md say the same.
-      Story 1.5's intent forbids a durable latch ("Do not ... make the latch durable") and specifies one more attempt after a same-generation reboot. The spec's Design Notes give the reasons: AD-8 fixes the record layout, and story 1.4's handoff forbids persisting an empty token.
-      The spec and README record this choice. AD-6 and the epics, which feed epic-1-context.md, were not amended, so story 1.12 may be built against the durable wording. The architect, or a correct-course pass, needs to decide which record to change.
-    location: >-
-      docs/planning-artifacts/architecture/architecture-picoloco-2026-11-29/ARCHITECTURE-SPINE.md:98
-    severity: medium
-  - summary: >-
       An API request held after a first-attempt 401 waits out any pending Backoff or Retry-After wait, up to a day, before its replay.
     evidence: |-
       UpstreamScheduler::request_answered(401) holds the request and drops the access token. next() then returns kWait until TokenManager::refresh_due() is true, and that waits for retry_at_ms_. So a 401 that arrives during a pending renewal wait is replayed only after the wait ends. Story 1.5 sends no API requests, so this cannot happen yet.
@@ -380,7 +371,7 @@ Status: done
   - Test `TokenManagerTest.RetryWaitsCountFromTheReplyNotTheSend`.
   - Test `UpstreamSchedulerTest.RenewalRetriesAreJittered`.
 - Deferred (3 entries, in frontmatter `deferred`):
-  - The planning docs (AD-6, story 1.5 AC4, story 1.12 AC4) still describe a durable latch. Medium.
+  - The planning docs (AD-6, story 1.5 AC4, story 1.12 AC4) still describe a durable latch. Medium. Resolved on 2026-12-03; see the follow-up below.
   - A request held after a 401 waits out any pending retry wait before its replay. Medium (unverified); a story 1.6 concern.
   - No end-to-end run on a provisioned Pico 2 W. High (unverified); settled by the spec's manual checks.
 - Rejected (29), with their recorded reasons:
@@ -413,8 +404,14 @@ Status: done
 
 **Residual risks**
 - No live Spotify or hardware run (deferred).
-- The latch lasts one boot: each same-generation restart sends one rejected request, and the planning docs are not reconciled (deferred).
+- The latch lasts one boot, so each same-generation restart sends one rejected request. George accepted this as architect; see the follow-up below.
 - A replacement refresh token is lost if power fails in the roughly 10 ms before `poll()` saves it. After a failed save, a restart returns to the previously saved token.
 - The flash-write stack peak from story 1.4 (about 4.7 KB against a 2 KB reservation) stays safe only while core 1 and stack guards are unused (AD-2).
 - The timing of a held 401 request (deferred) needs review when story 1.6 adds request sources.
-- `docs/implementation-artifacts/sprint-status.yaml` still lists story 1.5 as `backlog`; this workflow does not update it.
+- `docs/implementation-artifacts/sprint-status.yaml` listed story 1.5 as `backlog` at the end of the run; the follow-up below marks it `done`.
+
+**Follow-up (2026-12-03)**
+- George, as architect, signed off on the per-boot `invalid_grant` latch.
+- To match, these were reworded: AD-6 in `ARCHITECTURE-SPINE.md` (its `updated` date bumped), the AD-6 summary in `epics.md`, story 1.5 AC4, story 1.12 AC4 and `epic-1-context.md`. The decision is also logged in the architecture `.memlog.md`.
+- This resolves the deferred planning-docs item, so it was removed from `deferred`.
+- `sprint-status.yaml` now marks story 1.5 `done`, set through `bmad-sprint-planning`'s fix flow.

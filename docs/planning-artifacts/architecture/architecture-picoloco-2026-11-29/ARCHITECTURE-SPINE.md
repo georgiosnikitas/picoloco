@@ -7,7 +7,7 @@ paradigm: 'Hexagonal (ports & adapters) core on a single-threaded Mongoose event
 scope: 'picoloco v1 firmware and console backend on a bare Raspberry Pi Pico 2 W, plus the build pipeline that embeds the web console'
 status: final
 created: '2026-11-29'
-updated: '2026-12-01'
+updated: '2026-12-03'
 binds: [FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, FR-8, FR-9, FR-10, FR-11, FR-12, FR-13, NFR-1, NFR-2, NFR-3, NFR-4, NFR-5]
 sources:
   - ../../prds/prd-picoloco-2026-11-29/prd.md
@@ -95,7 +95,7 @@ Snapshot fields: `status` is one of `starting|unprovisioned|offline|spotify_unav
 
 - **Binds:** FR-10, FR-11, FR-12, NFR-5
 - **Prevents:** tokens leaking into logs, diagnostics, the repository or the browser, and competing refresh paths.
-- **Rule:** `core::TokenManager` is the only holder of the access token (RAM only) and the only caller of `POST https://accounts.spotify.com/api/token` (`grant_type=refresh_token`, `client_id`, no secret). It refreshes 300 s before `expires_in` runs out. It also refreshes once, then retries once, on an upstream `401`. It persists a returned `refresh_token` through `ports::ConfigWriter` only when it differs from the current one, and keeps the old token if Spotify omits a new one. On `invalid_grant` it latches `auth_expired`, which stops all upstream calls until the device boots with a new config generation (AD-8). All credentials are wrapped in `core::Secret<N>`, which has no formatter, stream operator or JSON serializer, so the only way to read the bytes is `Secret::expose()` and that is called only inside adapter request builders. `config.local` and every generated header stay in the git-ignored build directory.
+- **Rule:** `core::TokenManager` is the only holder of the access token (RAM only) and the only caller of `POST https://accounts.spotify.com/api/token` (`grant_type=refresh_token`, `client_id`, no secret). It refreshes 300 s before `expires_in` runs out. It also refreshes once, then retries once, on an upstream `401`. It persists a returned `refresh_token` through `ports::ConfigWriter` only when it differs from the current one, and keeps the old token if Spotify omits a new one. On `invalid_grant` it latches `auth_expired` for the rest of the boot: it wipes both tokens and stops all upstream calls. The latch lives in RAM only, because AD-8 records hold just the refresh token and an empty token is never written, so a restart with the same config generation makes one more attempt with the stored token and latches again, and a boot with a new config generation (AD-8) recovers. All credentials are wrapped in `core::Secret<N>`, which has no formatter, stream operator or JSON serializer, so the only way to read the bytes is `Secret::expose()` and that is called only inside adapter request builders. `config.local` and every generated header stay in the git-ignored build directory.
 
 ### AD-7 — Time, TLS trust and connection reuse
 
