@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>PicoLoco</title>
+  <link rel="stylesheet" href="console.css">
+  <script type="module" src="app.mjs"></script>
+</head>
+<body>
+  <main class="console-chassis" aria-label="PicoLoco Spotify Connect Console">
+    <span class="screw tl" aria-hidden="true"></span>
+    <span class="screw tr" aria-hidden="true"></span>
+    <span class="screw bl" aria-hidden="true"></span>
+    <span class="screw br" aria-hidden="true"></span>
+
+    <div class="rack-main-grid">
+      <section class="rack-bay" aria-label="Now Playing Stage">
+        <div class="bay-header">
+          <span class="playback-status" id="playbackStatusLabel">Paused</span>
+          <span class="active-output-pill">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            </svg>
+            <span id="activeDeviceLabel">No Active Device</span>
+          </span>
+        </div>
+
+        <div class="visual-stage" aria-hidden="true">
+          <div class="stage-glow"></div>
+
+          <div class="record-assembly">
+            <div class="vinyl-carriage" id="vinylCarriage">
+              <div class="vinyl-disc paused" id="vinylDisc">
+                <div class="vinyl-center-label"><img id="vinylLabelImage" alt=""></div>
+                <div class="spindle-cap"></div>
+              </div>
+            </div>
+
+            <div class="album-sleeve">
+              <div class="album-cover-media"><img id="albumCoverImage" alt=""></div>
+            </div>
+          </div>
+
+          <div class="visualizer-strip paused" id="visualizerStrip">
+            <span class="viz-bar"></span>
+            <span class="viz-bar"></span>
+            <span class="viz-bar"></span>
+            <span class="viz-bar"></span>
+            <span class="viz-bar"></span>
+          </div>
+        </div>
+
+        <div class="track-meta">
+          <h1 class="track-title" id="trackTitle">Connecting…</h1>
+          <div class="track-artist" id="trackArtist">picoloco.local</div>
+        </div>
+      </section>
+
+      <section class="rack-bay" aria-label="Playback Progress">
+        <div class="control-card">
+          <div class="card-label-row">
+            <span>Progress</span>
+          </div>
+          <div class="progress-well">
+            <div class="progress-rail" id="progressRail" role="progressbar" aria-label="Track progress"
+                 aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="0:00 of 0:00">
+              <div class="progress-fill" id="progressFill"></div>
+            </div>
+            <div class="time-row" aria-hidden="true">
+              <span id="timeElapsed">00:00</span>
+              <span id="timeTotal">00:00</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,103 @@
+{
+  "device": {
+    "id": "0000000000000000000000000000000000000001",
+    "is_active": true,
+    "is_private_session": false,
+    "is_restricted": false,
+    "name": "Placeholder Speaker",
+    "supports_volume": true,
+    "type": "Speaker",
+    "volume_percent": 59
+  },
+  "shuffle_state": false,
+  "smart_shuffle": false,
+  "repeat_state": "off",
+  "timestamp": 1796000000000,
+  "context": {
+    "external_urls": {
+      "spotify": "https://open.spotify.com/album/0000000000000000000a01"
+    },
+    "href": "https://api.spotify.com/v1/albums/0000000000000000000a01",
+    "type": "album",
+    "uri": "spotify:album:0000000000000000000a01"
+  },
+  "progress_ms": 1000,
+  "item": {
+    "album": {
+      "external_urls": {
+        "spotify": "https://open.spotify.com/album/0000000000000000000a01"
+      },
+      "href": "https://api.spotify.com/v1/albums/0000000000000000000a01",
+      "id": "0000000000000000000a01",
+      "album_type": "album",
+      "artists": [
+        {
+          "external_urls": {
+            "spotify": "https://open.spotify.com/artist/0000000000000000000b01"
+          },
+          "href": "https://api.spotify.com/v1/artists/0000000000000000000b01",
+          "id": "0000000000000000000b01",
+          "name": "Placeholder Artist One",
+          "type": "artist",
+          "uri": "spotify:artist:0000000000000000000b01"
+        }
+      ],
+      "images": [],
+      "is_playable": true,
+      "name": "Placeholder Album",
+      "release_date": "2026-01-01",
+      "release_date_precision": "day",
+      "total_tracks": 10,
+      "type": "album",
+      "uri": "spotify:album:0000000000000000000a01"
+    },
+    "artists": [
+      {
+        "external_urls": {
+          "spotify": "https://open.spotify.com/artist/0000000000000000000b01"
+        },
+        "href": "https://api.spotify.com/v1/artists/0000000000000000000b01",
+        "id": "0000000000000000000b01",
+        "name": "Placeholder Artist One",
+        "type": "artist",
+        "uri": "spotify:artist:0000000000000000000b01"
+      },
+      {
+        "external_urls": {
+          "spotify": "https://open.spotify.com/artist/0000000000000000000b02"
+        },
+        "href": "https://api.spotify.com/v1/artists/0000000000000000000b02",
+        "id": "0000000000000000000b02",
+        "name": "Placeholder Artist Two",
+        "type": "artist",
+        "uri": "spotify:artist:0000000000000000000b02"
+      }
+    ],
+    "disc_number": 1,
+    "duration_ms": 200000,
+    "explicit": false,
+    "external_ids": {
+      "isrc": "XX0000000001"
+    },
+    "external_urls": {
+      "spotify": "https://open.spotify.com/track/0000000000000000000c04"
+    },
+    "href": "https://api.spotify.com/v1/tracks/0000000000000000000c04",
+    "id": "0000000000000000000c04",
+    "is_local": false,
+    "is_playable": true,
+    "name": "Placeholder Track Without Art",
+    "popularity": 50,
+    "preview_url": null,
+    "track_number": 1,
+    "type": "track",
+    "uri": "spotify:track:0000000000000000000c04"
+  },
+  "currently_playing_type": "track",
+  "actions": {
+    "disallows": {
+      "resuming": true
+    }
+  },
+  "is_playing": true
+}

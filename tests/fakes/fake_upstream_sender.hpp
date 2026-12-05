@@ -41,8 +41,10 @@ class FakeUpstreamSender final : public adapters::spotify::UpstreamSender {
     last_host = host;
     last_method = method;
     last_target = target;
+    // Copied, as the real sender does.
     last_headers = headers;
-    last_body = body;  // Copied, as the real sender does.
+    last_body = body;
+    last_headers_view = headers;
     last_body_view = body;
     if (result == SendResult::kAccepted) {
       pending_ = &listener;
@@ -74,7 +76,9 @@ class FakeUpstreamSender final : public adapters::spotify::UpstreamSender {
   std::string last_target;
   std::string last_headers;
   std::string last_body;
-  // The caller's own buffer, to check what it holds once send() has returned.
+  // The caller's own buffers, to check what they hold once send() has
+  // returned.
+  std::string_view last_headers_view;
   std::string_view last_body_view;
 
  private:

@@ -1,0 +1,26 @@
+{
+  "device": {
+    "id": "0000000000000000000000000000000000000001",
+    "is_active": true,
+    "is_private_session": false,
+    "is_restricted": false,
+    "name": "Placeholder Speaker",
+    "supports_volume": true,
+    "type": "Speaker",
+    "volume_percent": 59
+  },
+  "shuffle_state": false,
+  "smart_shuffle": false,
+  "repeat_state": "off",
+  "timestamp": 1796000000000,
+  "context": null,
+  "progress_ms": 0,
+  "item": null,
+  "currently_playing_type": "unknown",
+  "actions": {
+    "disallows": {
+      "pausing": true
+    }
+  },
+  "is_playing": false
+}

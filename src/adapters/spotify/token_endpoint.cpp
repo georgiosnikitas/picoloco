@@ -5,6 +5,8 @@
 #include <limits>
 #include <optional>
 
+#include "adapters/spotify/json_text.hpp"
+
 namespace picoloco::adapters::spotify {
 namespace {
 
@@ -25,7 +27,6 @@ static_assert(kRefreshBodyCapacity >=
 
 constexpr int kOk = 200;
 constexpr int kTooManyRequests = 429;
-constexpr std::size_t kMaxRetryAfterDigits = 9;
 
 bool append(std::string_view text, RefreshBody& buffer, std::size_t& length) {
   if (text.size() > buffer.size() - length) {
@@ -42,39 +43,6 @@ bool append_encoded(std::string_view value, RefreshBody& buffer, std::size_t& le
       mg_url_encode(value.data(), value.size(), buffer.data() + length, buffer.size() - length);
   length += written;
   return written != 0;
-}
-
-std::string_view view_of(struct mg_str text) {
-  return text.buf == nullptr ? std::string_view() : std::string_view(text.buf, text.len);
-}
-
-// The text between the quotes of a JSON string token, escapes and all, or
-// nullopt for any other token.
-std::optional<std::string_view> string_text(std::string_view token) {
-  if (token.size() < 2 || token.front() != '"' || token.back() != '"') {
-    return std::nullopt;
-  }
-  return token.substr(1, token.size() - 2);
-}
-
-std::string_view json_token(struct mg_str json, const char* path) {
-  return view_of(mg_json_get_tok(json, path));
-}
-
-// 1 to `max_digits` decimal digits; values past UINT32_MAX saturate.
-std::optional<std::uint32_t> parse_digits(std::string_view text, std::size_t max_digits) {
-  if (text.empty() || text.size() > max_digits) {
-    return std::nullopt;
-  }
-  constexpr std::uint64_t kMax = std::numeric_limits<std::uint32_t>::max();
-  std::uint64_t value = 0;
-  for (const char c : text) {
-    if (c < '0' || c > '9') {
-      return std::nullopt;
-    }
-    value = std::min(value * 10 + static_cast<std::uint64_t>(c - '0'), kMax);
-  }
-  return static_cast<std::uint32_t>(value);
 }
 
 core::TokenManager::Reply parse_grant(struct mg_str body) {
@@ -121,12 +89,7 @@ core::TokenManager::Reply parse_token_reply(const mg_http_message& response) {
     return parse_grant(response.body);
   }
   if (status == kTooManyRequests) {
-    // mg_http_get_header() takes a non-const message but only reads it.
-    const struct mg_str* retry_after =
-        mg_http_get_header(const_cast<mg_http_message*>(&response), "Retry-After");
-    const std::optional<std::uint32_t> wait =
-        retry_after == nullptr ? std::nullopt
-                               : parse_digits(view_of(*retry_after), kMaxRetryAfterDigits);
+    const std::optional<std::uint32_t> wait = retry_after_s(response);
     if (wait) {
       reply.kind = Kind::kRateLimited;
       reply.retry_after_s = *wait;

@@ -1,0 +1,172 @@
+#include "adapters/spotify/player_endpoint.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+
+#include "adapters/spotify/json_text.hpp"
+#include "core/playback_model.hpp"
+
+namespace picoloco::adapters::spotify {
+namespace {
+
+using Device = core::PlaybackModel::Device;
+using Kind = core::PlayerReply::Kind;
+using Track = core::PlaybackModel::Track;
+
+constexpr int kOk = 200;
+constexpr int kNoContent = 204;
+constexpr int kTooManyRequests = 429;
+constexpr std::size_t kAnyDigits = std::numeric_limits<std::size_t>::max();
+constexpr std::size_t kMaxPercentDigits = 3;
+constexpr std::uint32_t kMaxPercent = 100;
+constexpr std::uint32_t kMinCoverWidth = 300;
+constexpr std::string_view kHttps = "https://";
+constexpr std::string_view kArtistSeparator = ", ";
+
+bool starts_with(std::string_view token, char c) { return !token.empty() && token.front() == c; }
+
+std::optional<bool> boolean(std::string_view token) {
+  if (token == "true") {
+    return true;
+  }
+  if (token == "false") {
+    return false;
+  }
+  return std::nullopt;
+}
+
+// Calls `visit` with each element of a JSON array token until it returns
+// false.
+template <typename Visit>
+void for_each_element(std::string_view array, Visit visit) {
+  if (!starts_with(array, '[')) {
+    return;
+  }
+  const struct mg_str json = mg_str_n(array.data(), array.size());
+  struct mg_str value{};
+  std::size_t offset = 0;
+  while ((offset = mg_json_next(json, offset, nullptr, &value)) > 0) {
+    if (!visit(view_of(value))) {
+      return;
+    }
+  }
+}
+
+// Spotify lists album images widest first; prefer the smallest one at least
+// 300 px wide, else the first.
+std::string_view choose_image(std::string_view images) {
+  std::string_view first;
+  std::string_view chosen;
+  std::uint32_t chosen_width = 0;
+  for_each_element(images, [&](std::string_view image) {
+    if (first.empty()) {
+      first = image;
+    }
+    const std::optional<std::uint32_t> width =
+        parse_digits(json_token(image, "$.width"), kAnyDigits);
+    if (width && *width >= kMinCoverWidth && (chosen.empty() || *width < chosen_width)) {
+      chosen = image;
+      chosen_width = *width;
+    }
+    return true;
+  });
+  return chosen.empty() ? first : chosen;
+}
+
+void parse_artists(std::string_view artists, Track& track) {
+  for_each_element(artists, [&track](std::string_view artist) {
+    const std::string_view name = json_token(artist, "$.name");
+    const std::optional<std::size_t> size = json_text_size(name);
+    if (!size || *size == 0) {
+      return true;  // Nothing to show for this one.
+    }
+    if (!track.artist.empty() && !track.artist.append(kArtistSeparator)) {
+      return false;
+    }
+    const std::size_t before = track.artist.size();
+    static_cast<void>(append_json_text(name, track.artist));
+    return track.artist.size() == before + *size;  // Stop once a name was cut.
+  });
+}
+
+void parse_cover(std::string_view images, Track& track) {
+  const std::string_view url = json_token(choose_image(images), "$.url");
+  const std::optional<std::size_t> size = json_text_size(url);
+  // A cut URL would point somewhere else, so one that does not fit is dropped.
+  if (!size || *size > core::PlaybackModel::kCoverUrlCapacity ||
+      !decode_json_text(url, track.cover_url) || !track.cover_url.view().starts_with(kHttps)) {
+    track.cover_url.clear();
+  }
+}
+
+void parse_track(std::string_view item, Track& track) {
+  static_cast<void>(decode_json_text(json_token(item, "$.name"), track.title));
+  parse_artists(json_token(item, "$.artists"), track);
+  parse_cover(json_token(item, "$.album.images"), track);
+  track.duration_ms = parse_digits(json_token(item, "$.duration_ms"), kAnyDigits).value_or(0);
+}
+
+void parse_device(std::string_view json, Device& device) {
+  // A cut ID would name another device, so one that does not fit is dropped.
+  const std::string_view id = json_token(json, "$.id");
+  const std::optional<std::size_t> id_size = json_text_size(id);
+  if (id_size && *id_size <= core::PlaybackModel::kDeviceIdCapacity) {
+    static_cast<void>(decode_json_text(id, device.id));
+  }
+  static_cast<void>(decode_json_text(json_token(json, "$.name"), device.name));
+  static_cast<void>(decode_json_text(json_token(json, "$.type"), device.type));
+  device.active = boolean(json_token(json, "$.is_active")).value_or(false);
+  device.restricted = boolean(json_token(json, "$.is_restricted")).value_or(false);
+  device.supports_volume = boolean(json_token(json, "$.supports_volume")).value_or(false);
+}
+
+std::optional<std::uint8_t> percent(std::string_view token) {
+  const std::optional<std::uint32_t> value = parse_digits(token, kMaxPercentDigits);
+  if (!value || *value > kMaxPercent) {
+    return std::nullopt;
+  }
+  return static_cast<std::uint8_t>(*value);
+}
+
+}  // namespace
+
+void parse_player_reply(const mg_http_message& response, core::PlayerReply& reply) {
+  reply.clear();
+  const int status = mg_http_status(&response);
+  if (status == kNoContent || (status == kOk && response.body.len == 0)) {
+    reply.kind = Kind::kNoPlayback;
+    return;
+  }
+  if (status == kTooManyRequests) {
+    const std::optional<std::uint32_t> wait = retry_after_s(response);
+    if (wait) {
+      reply.kind = Kind::kRateLimited;
+      reply.retry_after_s = *wait;
+    }
+    return;
+  }
+  const std::string_view body = view_of(response.body);
+  if (status != kOk || !starts_with(json_token(body, "$"), '{')) {
+    return;
+  }
+  const std::optional<bool> is_playing = boolean(json_token(body, "$.is_playing"));
+  if (!is_playing) {
+    return;
+  }
+  reply.kind = Kind::kPlayback;
+  reply.is_playing = *is_playing;
+  reply.progress_ms = parse_digits(json_token(body, "$.progress_ms"), kAnyDigits).value_or(0);
+  const std::string_view item = json_token(body, "$.item");
+  if (starts_with(item, '{') && string_text(json_token(item, "$.type")) == "track") {
+    parse_track(item, reply.track.emplace());
+  }
+  const std::string_view device = json_token(body, "$.device");
+  if (starts_with(device, '{')) {
+    parse_device(device, reply.device.emplace());
+    reply.volume_percent = percent(json_token(device, "$.volume_percent"));
+  }
+}
+
+}  // namespace picoloco::adapters::spotify

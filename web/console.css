@@ -1,0 +1,584 @@
+/* PicoLoco console: the Now Playing stage and the progress card, ported from
+   mockups/picoloco_rp2350_spotify_connect_console.html in the Catppuccin
+   Macchiato theme. System fonts only; nothing loads from outside the Pico. */
+
+:root {
+  /* Catppuccin Macchiato */
+  --crust: #181926;
+  --mantle: #1e2030;
+  --base: #24273a;
+  --surface0: #363a4f;
+  --surface1: #494d64;
+  --surface2: #5b6078;
+  --overlay0: #6e738d;
+  --overlay2: #939ab7;
+  --subtext0: #a5adcb;
+  --subtext1: #b8c0e0;
+  --text: #cad3f5;
+  --lavender: #b7bdf8;
+  --blue: #8aadf4;
+  --teal: #8bd5ca;
+  --green: #a6da95;
+  --peach: #f5a97f;
+  --red: #ed8796;
+  --mauve: #c6a0f6;
+  --pink: #f5bde6;
+
+  /* Ambient backdrop */
+  --ambient-filter: blur(64px) saturate(165%) brightness(0.75);
+  --ambient-opacity: 0.42;
+  --ambient-vignette:
+    radial-gradient(circle at 28% 36%, rgba(var(--ambient-rgb), 0.20) 0%, rgba(24, 25, 38, 0.72) 68%),
+    linear-gradient(180deg, rgba(24, 25, 38, 0.24) 0%, rgba(24, 25, 38, 0.86) 100%);
+
+  /* Outer frosted shell */
+  --chassis-bg: rgba(36, 39, 58, 0.74);
+  --chassis-border: rgba(202, 211, 245, 0.14);
+  --chassis-shadow:
+    0 28px 72px rgba(10, 11, 20, 0.78),
+    0 0 0 1px rgba(24, 25, 38, 0.85),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+
+  /* Inner panels and glass controls */
+  --bay-bg: rgba(30, 32, 48, 0.48);
+  --card-bg: rgba(36, 39, 58, 0.46);
+  --well-bg: rgba(24, 25, 38, 0.56);
+  --glass-control-bg: rgba(54, 58, 79, 0.56);
+  --glass-control-hover: rgba(73, 77, 100, 0.68);
+  --glass-border: rgba(202, 211, 245, 0.13);
+  --specular-rim: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --well-shadow: inset 0 2px 6px rgba(12, 13, 22, 0.62);
+  --control-shadow: 0 4px 12px rgba(12, 13, 22, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+
+  /* Play/pause key */
+  --play-bg: #c6a0f6;
+  --play-hover: #d1b2f8;
+  --play-fg: #181926;
+  --play-border: rgba(255, 255, 255, 0.34);
+  --play-shadow: 0 6px 22px rgba(198, 160, 246, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+
+  /* Active device tint */
+  --device-active-bg: rgba(198, 160, 246, 0.16);
+  --device-active-shadow: 0 4px 16px rgba(198, 160, 246, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+
+  --dot-grid: rgba(183, 189, 248, 0.055);
+  --sleeve-shadow: 12px 18px 34px rgba(10, 11, 20, 0.82), 0 2px 6px rgba(10, 11, 20, 0.62);
+  --ambient-rgb: 198, 160, 246;
+
+  /* Fluid record sleeve, mobile first */
+  --sleeve-size: clamp(166px, 46vw, 196px);
+
+  /* System font stacks */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --ease-tactile: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* A larger sleeve on wide screens, without clipping mid-width. */
+@media (min-width: 840px) {
+  :root {
+    --sleeve-size: clamp(190px, 22vw, 250px);
+  }
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html, body {
+  min-height: 100%;
+  background-color: var(--crust);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.45;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  background-image: radial-gradient(var(--dot-grid) 1px, transparent 1px);
+  background-size: 18px 18px;
+  padding: 14px 12px 36px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+
+/* ==========================================================================
+   Frosted-glass chassis and bays
+   ========================================================================== */
+.console-chassis {
+  width: 100%;
+  max-width: 440px;
+  background: var(--chassis-bg);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  border: 1px solid var(--chassis-border);
+  border-radius: 22px;
+  box-shadow: var(--chassis-shadow);
+  padding: 14px;
+  position: relative;
+  z-index: 1;
+}
+
+.screw {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--crust);
+  border: 1px solid var(--glass-border);
+  pointer-events: none;
+}
+
+.screw::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 1px;
+  right: 1px;
+  height: 1px;
+  background: var(--overlay0);
+  transform: rotate(-35deg);
+}
+
+.screw.tl { top: 9px; left: 9px; }
+.screw.tr { top: 9px; right: 9px; }
+.screw.bl { bottom: 9px; left: 9px; }
+.screw.br { bottom: 9px; right: 9px; }
+
+.rack-main-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+.rack-bay {
+  min-width: 0;
+  background: var(--bay-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 16px;
+  padding: 15px;
+  box-shadow: var(--specular-rim);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.bay-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--subtext0);
+  margin-bottom: 14px;
+}
+
+.playback-status {
+  color: var(--peach);
+}
+
+.playback-status.is-playing {
+  color: var(--green);
+}
+
+.active-output-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--well-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  padding: 3px 10px;
+  color: var(--teal);
+  font-size: 11px;
+  font-weight: 600;
+  max-width: 210px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.active-output-pill svg {
+  flex-shrink: 0;
+}
+
+.active-output-pill span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ==========================================================================
+   Stage: record sleeve, emerging spinning vinyl and visualizer
+   ========================================================================== */
+.visual-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 0 8px;
+  width: 100%;
+}
+
+.stage-glow {
+  position: absolute;
+  width: calc(var(--sleeve-size) * 1.15);
+  height: calc(var(--sleeve-size) * 0.92);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(var(--ambient-rgb), 0.34) 0%, transparent 70%);
+  filter: blur(24px);
+  pointer-events: none;
+  transition: background 0.7s ease;
+}
+
+.record-assembly {
+  position: relative;
+  width: calc(var(--sleeve-size) * 1.48);
+  max-width: 100%;
+  height: var(--sleeve-size);
+  display: flex;
+  align-items: center;
+  user-select: none;
+}
+
+.vinyl-carriage {
+  position: absolute;
+  top: calc(var(--sleeve-size) * 0.04);
+  left: 0;
+  width: calc(var(--sleeve-size) * 0.92);
+  height: calc(var(--sleeve-size) * 0.92);
+  z-index: 1;
+  transform: translateX(calc(var(--sleeve-size) * 0.24));
+  transition: transform 0.65s var(--ease-tactile);
+  will-change: transform;
+}
+
+.vinyl-carriage.is-playing {
+  transform: translateX(calc(var(--sleeve-size) * 0.56));
+}
+
+.vinyl-disc {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 50% 50%, transparent 33%, rgba(198, 160, 246, 0.20) 34%, transparent 35.5%),
+    repeating-radial-gradient(
+      circle at 50% 50%,
+      #181926 0px,
+      #181926 2px,
+      #24273a 3px,
+      #181926 4px
+    );
+  border: 1px solid rgba(183, 189, 248, 0.32);
+  box-shadow:
+    0 14px 30px rgba(10, 11, 20, 0.68),
+    inset 0 0 16px rgba(10, 11, 20, 0.94);
+  display: grid;
+  place-items: center;
+  animation: spinPlatter 14s linear infinite;
+  animation-play-state: running;
+}
+
+.vinyl-disc.paused {
+  animation-play-state: paused;
+}
+
+.vinyl-disc::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 26deg,
+    transparent 0deg,
+    rgba(183, 189, 248, 0.24) 20deg,
+    rgba(198, 160, 246, 0.16) 34deg,
+    transparent 52deg,
+    transparent 182deg,
+    rgba(198, 160, 246, 0.20) 204deg,
+    rgba(183, 189, 248, 0.14) 218deg,
+    transparent 236deg
+  );
+  pointer-events: none;
+}
+
+@keyframes spinPlatter {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.vinyl-center-label {
+  position: relative;
+  width: 38%;
+  height: 38%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, rgba(var(--ambient-rgb), 0.94), rgba(var(--ambient-rgb), 0.45) 75%, #181926 100%);
+  border: 2px solid #181926;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.28);
+  overflow: hidden;
+  z-index: 2;
+}
+
+.vinyl-center-label img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.vinyl-center-label::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  border: 1px dashed rgba(255, 255, 255, 0.35);
+  pointer-events: none;
+}
+
+.spindle-cap {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 15px;
+  height: 15px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #5b6078, #181926);
+  border: 1.5px solid rgba(202, 211, 245, 0.42);
+  z-index: 4;
+}
+
+.spindle-cap::after {
+  content: "";
+  position: absolute;
+  inset: 3.5px;
+  border-radius: 50%;
+  background: #181926;
+}
+
+.album-sleeve {
+  position: relative;
+  width: var(--sleeve-size);
+  height: var(--sleeve-size);
+  border-radius: 10px;
+  overflow: hidden;
+  z-index: 3;
+  background: var(--mantle);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--sleeve-shadow);
+  flex-shrink: 0;
+}
+
+/* Left spine crease and specular edge bevel */
+.album-sleeve::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 12px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.32) 0%,
+    rgba(24, 25, 38, 0.44) 38%,
+    rgba(255, 255, 255, 0.16) 65%,
+    transparent 100%
+  );
+  z-index: 4;
+  pointer-events: none;
+}
+
+.album-sleeve::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    inset -3px 0 9px rgba(24, 25, 38, 0.40),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  z-index: 4;
+  pointer-events: none;
+}
+
+.album-cover-media {
+  width: 100%;
+  height: 100%;
+  position: relative;
+  z-index: 2;
+}
+
+.album-cover-media img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+/* Nothing to show until the console picks a cover. */
+.visual-stage img:not([src]) {
+  visibility: hidden;
+}
+
+/* Five-bar visualizer; frozen unless playing */
+.visualizer-strip {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  margin: 16px 0 10px;
+  padding: 4px 12px;
+  background: var(--well-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  box-shadow: var(--well-shadow);
+}
+
+.viz-bar {
+  width: 4px;
+  height: 14px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--pink) 0%, var(--mauve) 55%, var(--teal) 100%);
+  transform-origin: bottom center;
+  animation: eqBounce 0.72s ease-in-out infinite alternate;
+  animation-play-state: running;
+}
+
+.viz-bar:nth-child(1) { animation-duration: 0.64s; animation-delay: -0.10s; }
+.viz-bar:nth-child(2) { animation-duration: 0.52s; animation-delay: -0.32s; }
+.viz-bar:nth-child(3) { animation-duration: 0.76s; animation-delay: -0.18s; }
+.viz-bar:nth-child(4) { animation-duration: 0.58s; animation-delay: -0.44s; }
+.viz-bar:nth-child(5) { animation-duration: 0.68s; animation-delay: -0.24s; }
+
+@keyframes eqBounce {
+  0% { transform: scaleY(0.28); }
+  100% { transform: scaleY(1); }
+}
+
+.visualizer-strip.paused .viz-bar {
+  animation-play-state: paused;
+  transform: scaleY(0.24);
+  background: var(--surface2);
+}
+
+.track-meta {
+  text-align: center;
+  padding: 0 6px;
+  min-width: 0;
+}
+
+.track-title {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  margin-bottom: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (min-width: 840px) {
+  .track-title {
+    font-size: 23px;
+  }
+}
+
+.track-artist {
+  min-height: 1.45em;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--subtext0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ==========================================================================
+   Progress card: read-only rail with mono MM:SS readouts
+   ========================================================================== */
+.control-card {
+  background: var(--card-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 13px;
+  padding: 11px 13px;
+  box-shadow: var(--specular-rim);
+}
+
+.card-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--subtext1);
+  margin-bottom: 8px;
+}
+
+.progress-well {
+  background: var(--well-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  padding: 10px 12px 8px;
+  box-shadow: var(--well-shadow);
+}
+
+.progress-rail {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--crust);
+  border: 1px solid var(--glass-border);
+  overflow: hidden;
+  margin-bottom: 7px;
+}
+
+.progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--mauve) 0%, var(--pink) 55%, var(--lavender) 100%);
+  box-shadow: 0 0 10px rgba(var(--ambient-rgb), 0.45);
+  transition: width 0.35s linear;
+}
+
+.time-row {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--subtext1);
+}
+
+/* ==========================================================================
+   Reduced motion: state changes appear at once
+   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  .vinyl-disc,
+  .viz-bar {
+    animation: none !important;
+  }
+
+  .vinyl-carriage,
+  .stage-glow,
+  .progress-fill {
+    transition: none !important;
+  }
+}

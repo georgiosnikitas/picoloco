@@ -56,6 +56,8 @@ add_library(picoloco_core STATIC
     src/core/boot_status.cpp
     src/core/config_boot.cpp
     src/core/config_record.cpp
+    src/core/playback_model.cpp
+    src/core/poller.cpp
     src/core/status.cpp
     src/core/time_sync.cpp
     src/core/token_manager.cpp
@@ -97,20 +99,44 @@ add_custom_command(
 )
 add_custom_target(picoloco_roots ALL DEPENDS ${PICOLOCO_ROOTS_HEADER})
 
+# Build-dir-only packed console (AD-9): every file in web/, gzipped into one
+# Mongoose packed-FS C file, regenerated when web/ or its generator changes.
+set(PICOLOCO_WEB_DIR ${CMAKE_BINARY_DIR}/generated_web)
+set(PICOLOCO_WEB_FS ${PICOLOCO_WEB_DIR}/picoloco_web_fs.c)
+file(GLOB_RECURSE PICOLOCO_WEB_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/web/*)
+add_custom_command(
+    OUTPUT ${PICOLOCO_WEB_FS}
+    COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tools/pack_web.py
+            --web ${CMAKE_SOURCE_DIR}/web
+            --output ${PICOLOCO_WEB_FS}
+    DEPENDS ${CMAKE_SOURCE_DIR}/tools/pack_web.py
+            ${CMAKE_SOURCE_DIR}/tools/gen_config.py
+            ${PICOLOCO_WEB_SOURCES}
+    COMMENT "Packing the web console"
+    VERBATIM
+)
+add_custom_target(picoloco_web ALL DEPENDS ${PICOLOCO_WEB_FS})
+
 if(NOT PICOLOCO_HOST)
     add_executable(picoloco
         src/app/main.cpp
+        src/adapters/http/console_server.cpp
+        src/adapters/http/state_json.cpp
         src/adapters/platform/sntp_clock.cpp
         src/adapters/platform/wifi_link.cpp
         src/adapters/platform/wifi_link_events.cpp
+        src/adapters/spotify/bearer_header.cpp
+        src/adapters/spotify/json_text.cpp
+        src/adapters/spotify/player_endpoint.cpp
         src/adapters/spotify/token_endpoint.cpp
         src/adapters/spotify/upstream_dispatcher.cpp
         src/adapters/spotify/upstream_transport.cpp
         src/adapters/store/compiled_config_store.cpp
         src/adapters/store/flash_config_store.cpp
         third_party/mongoose/mongoose.c
+        ${PICOLOCO_WEB_FS}
     )
-    add_dependencies(picoloco picoloco_config picoloco_roots)
+    add_dependencies(picoloco picoloco_config picoloco_roots picoloco_web)
     target_include_directories(picoloco PRIVATE
         ${CMAKE_SOURCE_DIR}/src
         ${CMAKE_SOURCE_DIR}/src/adapters

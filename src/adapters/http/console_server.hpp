@@ -1,0 +1,62 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+#include "core/playback_model.hpp"
+#include "core/poller.hpp"
+#include "mongoose.h"
+#include "ports/clock.hpp"
+
+namespace picoloco::adapters::http {
+
+// The console's HTTP server (AD-5, AD-9). GET /api/state answers from the
+// cached model and tells the poller a browser is reading; it never sends
+// anything upstream. Every other request is served from the packed console
+// files. Every response says "Connection: close" and the connection closes
+// once it is sent, so idle keep-alive sockets cannot hold the at most 6
+// inbound connections (AD-10); a 7th is closed as soon as it is accepted.
+// Mongoose holds a pointer to it for every connection, so it must outlive
+// the manager's connections.
+class ConsoleServer {
+ public:
+  static constexpr std::size_t kMaxConnections = 6;
+
+  ConsoleServer(mg_mgr& mgr, const core::PlaybackModel& model, core::Poller& poller,
+                const ports::Clock& clock);
+  ConsoleServer(const ConsoleServer&) = delete;
+  ConsoleServer& operator=(const ConsoleServer&) = delete;
+
+  // Serves `files`, a packed file array whose paths start with "/web/", and
+  // listens on `url`, e.g. "http://0.0.0.0:80". False when it cannot listen.
+  [[nodiscard]] bool start(const mg_mem_file* files, const char* url);
+
+  // Inbound connections open now.
+  std::size_t open_connections() const;
+
+  // The port it listens on, or 0 before a successful start().
+  std::uint16_t port() const;
+
+ private:
+  struct Slot {
+    mg_connection* connection = nullptr;
+    bool answered = false;
+  };
+
+  static void on_event(mg_connection* c, int ev, void* ev_data);
+  void accept(mg_connection* c);
+  void answer(mg_connection* c, mg_http_message& request);
+  void close_when_sent(mg_connection* c);
+  void closed(mg_connection* c);
+  Slot* slot_of(const mg_connection* c);
+
+  mg_mgr& mgr_;
+  const core::PlaybackModel& model_;
+  core::Poller& poller_;
+  const ports::Clock& clock_;
+  mg_connection* listener_ = nullptr;
+  std::array<Slot, kMaxConnections> slots_{};
+};
+
+}  // namespace picoloco::adapters::http

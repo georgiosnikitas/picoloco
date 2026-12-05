@@ -16,6 +16,8 @@ add_executable(host_tests
     core/boot_status_test.cpp
     core/config_boot_test.cpp
     core/config_record_test.cpp
+    core/fixed_string_test.cpp
+    core/poller_test.cpp
     core/secret_test.cpp
     core/status_test.cpp
     core/time_sync_test.cpp
@@ -128,25 +130,58 @@ target_compile_definitions(upstream_transport_test PRIVATE
 target_link_libraries(upstream_transport_test PRIVATE picoloco_ports GTest::gtest_main)
 gtest_discover_tests(upstream_transport_test)
 
-# Token renewal: the token endpoint's request body and reply parsing against
-# the fixtures in fixtures/spotify/, and the dispatcher that sends, saves and
-# prints, against a fake sender and a fake config writer.
-add_executable(spotify_renewal_test
-    adapters/token_endpoint_test.cpp
-    adapters/upstream_dispatcher_test.cpp
+# The Spotify adapters: JSON text decoding, the bearer header, the token and
+# player endpoints' requests and reply parsing against the fixtures in
+# fixtures/spotify/, and the dispatcher that sends, saves and prints, against
+# a fake sender and a fake config writer, with the core poller and model.
+set(PICOLOCO_SPOTIFY_SOURCES
+    ${PROJECT_SOURCE_DIR}/src/adapters/spotify/bearer_header.cpp
+    ${PROJECT_SOURCE_DIR}/src/adapters/spotify/json_text.cpp
+    ${PROJECT_SOURCE_DIR}/src/adapters/spotify/player_endpoint.cpp
     ${PROJECT_SOURCE_DIR}/src/adapters/spotify/token_endpoint.cpp
     ${PROJECT_SOURCE_DIR}/src/adapters/spotify/upstream_dispatcher.cpp
+)
+add_executable(spotify_upstream_test
+    adapters/bearer_header_test.cpp
+    adapters/json_text_test.cpp
+    adapters/player_endpoint_test.cpp
+    adapters/token_endpoint_test.cpp
+    adapters/upstream_dispatcher_test.cpp
+    ${PICOLOCO_SPOTIFY_SOURCES}
     ${PROJECT_SOURCE_DIR}/third_party/mongoose/mongoose.c
 )
-target_include_directories(spotify_renewal_test PRIVATE
+target_include_directories(spotify_upstream_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${PROJECT_SOURCE_DIR}/third_party/mongoose
 )
-target_compile_definitions(spotify_renewal_test PRIVATE
+target_compile_definitions(spotify_upstream_test PRIVATE
     PICOLOCO_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
 )
-target_link_libraries(spotify_renewal_test PRIVATE picoloco_ports GTest::gtest_main)
-gtest_discover_tests(spotify_renewal_test)
+target_link_libraries(spotify_upstream_test PRIVATE picoloco_ports GTest::gtest_main)
+gtest_discover_tests(spotify_upstream_test)
+
+# The console's HTTP surface over loopback: the snapshot printer, the packed
+# console generated from web/, the connection cap, and a state read end to
+# end through the core poller and the dispatcher with a fake sender.
+add_executable(console_http_test
+    adapters/console_server_test.cpp
+    adapters/state_json_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/adapters/http/console_server.cpp
+    ${PROJECT_SOURCE_DIR}/src/adapters/http/state_json.cpp
+    ${PICOLOCO_SPOTIFY_SOURCES}
+    ${PICOLOCO_WEB_FS}
+    ${PROJECT_SOURCE_DIR}/third_party/mongoose/mongoose.c
+)
+add_dependencies(console_http_test picoloco_web)
+target_include_directories(console_http_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${PROJECT_SOURCE_DIR}/third_party/mongoose
+)
+target_compile_definitions(console_http_test PRIVATE
+    PICOLOCO_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+)
+target_link_libraries(console_http_test PRIVATE picoloco_ports GTest::gtest_main)
+gtest_discover_tests(console_http_test)
 
 # Live TLS to the Spotify hosts. Labelled `network`: only the host-network
 # test preset runs it. The definitions mirror the TLS-relevant settings of
@@ -213,3 +248,20 @@ add_test(NAME tls_trust
 set_tests_properties(tls_trust PROPERTIES
     ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/tls_trust_work"
 )
+add_test(NAME pack_web
+    COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_pack_web
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools
+)
+set_tests_properties(pack_web PROPERTIES
+    ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/pack_web_work"
+)
+
+# The browser console's logic, with Node.js 18 or later when it is installed.
+find_program(PICOLOCO_NODE node)
+if(PICOLOCO_NODE)
+    add_test(NAME web_console
+        COMMAND ${PICOLOCO_NODE} --test ${CMAKE_CURRENT_SOURCE_DIR}/web/console_test.mjs
+    )
+else()
+    message(STATUS "Node.js not found: the web_console test is skipped")
+endif()

@@ -1,0 +1,74 @@
+{
+  "device": {
+    "id": "0000000000000000000000000000000000000001",
+    "is_active": true,
+    "is_private_session": false,
+    "is_restricted": false,
+    "name": "Placeholder Speaker",
+    "supports_volume": true,
+    "type": "Speaker",
+    "volume_percent": 59
+  },
+  "shuffle_state": false,
+  "smart_shuffle": false,
+  "repeat_state": "off",
+  "timestamp": 1796000000000,
+  "context": null,
+  "progress_ms": 120000,
+  "item": {
+    "external_urls": {
+      "spotify": "https://open.spotify.com/episode/0000000000000000000e01"
+    },
+    "href": "https://api.spotify.com/v1/episodes/0000000000000000000e01",
+    "id": "0000000000000000000e01",
+    "audio_preview_url": null,
+    "description": "Placeholder episode description.",
+    "duration_ms": 1800000,
+    "explicit": false,
+    "images": [
+      {
+        "height": 640,
+        "url": "https://i.scdn.co/image/placeholder-episode-640",
+        "width": 640
+      },
+      {
+        "height": 300,
+        "url": "https://i.scdn.co/image/placeholder-episode-300",
+        "width": 300
+      },
+      {
+        "height": 64,
+        "url": "https://i.scdn.co/image/placeholder-episode-64",
+        "width": 64
+      }
+    ],
+    "is_externally_hosted": false,
+    "is_playable": true,
+    "languages": [
+      "en"
+    ],
+    "name": "Placeholder Episode",
+    "release_date": "2026-01-01",
+    "release_date_precision": "day",
+    "show": {
+      "external_urls": {
+        "spotify": "https://open.spotify.com/show/0000000000000000000f01"
+      },
+      "href": "https://api.spotify.com/v1/shows/0000000000000000000f01",
+      "id": "0000000000000000000f01",
+      "name": "Placeholder Show",
+      "type": "show",
+      "publisher": "Placeholder Publisher",
+      "uri": "spotify:show:0000000000000000000f01"
+    },
+    "type": "episode",
+    "uri": "spotify:episode:0000000000000000000e01"
+  },
+  "currently_playing_type": "episode",
+  "actions": {
+    "disallows": {
+      "resuming": true
+    }
+  },
+  "is_playing": true
+}

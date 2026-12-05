@@ -25,9 +25,12 @@ $CMAKE/cmake --build --preset host
 $CMAKE/ctest --preset host
 ```
 
-The `host` test preset runs offline. Tests that talk to the real Spotify
-hosts are labelled `network` and run only when you ask for them, from the
-same build and with internet access:
+The `host` test preset runs offline. Node.js 18 or later is optional: with
+`node` on the `PATH`, configuring also registers `web_console`, the tests of
+the browser console in `web/`; without it, that test is left out.
+
+Tests that talk to the real Spotify hosts are labelled `network` and run
+only when you ask for them, from the same build and with internet access:
 
 ```sh
 $CMAKE/ctest --preset host-network
@@ -90,6 +93,9 @@ Besides the status line, the firmware prints these lines on USB serial:
 | `picoloco: spotify authorization expired; reprovision the Pico` | Spotify rejected the refresh token; see [Spotify access](#spotify-access) |
 | `picoloco: refresh token saved` | Spotify replaced the refresh token, and the new one was saved to flash |
 | `picoloco: refresh token save failed` | The replacement refresh token could not be saved; it stays in use, and the next successful renewal saves it again |
+| `picoloco: spotify playback poll failed reason=<timeout\|connection\|http_<code>\|unusable_reply>` | A playback poll failed: no complete reply within 10 seconds, a DNS, connection or TLS failure, an HTTP error status (including a `401` on the retry after a renewal), or a `200` reply the Pico cannot use; the console keeps the last state, and the next poll waits at least 2.5 seconds (see [Console](#console)) |
+| `picoloco: spotify playback poll rate limited retry_after_s=<wait>` | Spotify answered a playback poll with `429` and a `Retry-After`; the next poll waits `<wait>` seconds, and at least 2.5 |
+| `picoloco: console listen failed` | At boot, the console's web server could not listen on port 80; the console stays unavailable until the next restart |
 
 Mongoose's own log messages never reach USB serial on the firmware, and
 neither do the hex dumps it makes of replies it cannot parse: Mongoose writes
@@ -98,7 +104,8 @@ Pico build does not have, and `src/app/main.cpp` fails to compile if that
 setting (`MG_ENABLE_POSIX_FS`) is ever switched on. Its log level is also set
 to INFO, which keeps out its debug output, such as the SSID while joining.
 PicoLoco itself never prints credentials, tokens, the client ID, the config
-generation, or any upstream request or response body.
+generation, the `Authorization` header, or any upstream request or response
+body. A successful playback poll prints nothing.
 
 ### TLS trust bundle
 
@@ -271,6 +278,63 @@ The new `config.local` changes `kConfigGeneration`, so its refresh token
 replaces the saved one. A plain restart without reprovisioning keeps the
 saved token: the Pico tries it once more, Spotify rejects it again, and the
 Pico is back at `auth_expired` with no further attempts.
+
+### Console
+
+Once the Pico is online, open `http://picoloco.local/` in a browser on the
+same network, or `http://<a.b.c.d>/` with the IP address from the USB serial
+console where mDNS does not work. There is no login: anyone on the LAN can
+open it. The console shows what the shared Spotify account is playing: the
+track's title, artist and cover, whether it is playing or paused, the output
+it plays on, and the elapsed time and duration. Progress advances every
+second while the track plays and stops at its end. When Spotify has no cover
+for the track, or the cover does not load, the console draws a generated
+cover, always the same one for the same track. With nothing playing it shows
+`Spotify Idle`, and when the Pico's Spotify access has expired or it was
+never provisioned, `Spotify needs re-authorizing` (see
+[Spotify access](#spotify-access)). Use a current Safari, Chrome or Firefox.
+
+Each open console asks the Pico for the current state about every 2.5
+seconds, each time after the previous answer arrived. Browsers never talk to
+Spotify themselves: the Pico polls Spotify's playback state, one request at
+a time and about 2.5 seconds after the previous poll finished, and only
+while a console has asked for the state in the last 60 seconds. With no
+console open it stops polling; the next console to open starts it again, and
+shows the last state the Pico had until the first new poll a moment later.
+A failed poll is retried after the same jittered backoff as renewals, but
+never sooner than 2.5 seconds, and a `429` waits for Spotify's
+`Retry-After`. While polls fail, the console keeps showing the last state.
+Once a poll has succeeded, the USB serial status line follows playback too,
+as `status=playing`, `status=paused` or `status=idle`, but only while a
+console has asked for the state in the last 60 seconds; with no console
+open it keeps showing the last state the Pico polled.
+
+The console's files come from `web/`. The build gzips every file there,
+except dot files, into `build/<preset>/generated_web/picoloco_web_fs.c` and
+links it into the firmware, so flashing a new build also updates the
+console. The Pico serves only these gzipped copies, with
+`Cache-Control: no-cache` and an ETag that changes with the content, so
+browsers check for a newer copy on every load and never keep a stale
+console; a browser that does not accept gzip gets `404`. The console loads
+nothing from the internet except the cover images Spotify links to: the
+page's Content-Security-Policy lets it load only the Pico's own files plus
+https images, and it sends no referrer with those cover requests. The Pico
+serves at most 6 connections at once and closes each one after its
+response.
+
+`GET /api/state` returns the Pico's cached snapshot as JSON, version 1 of the
+console API (`"v":1`): `status` (`starting` until the first successful poll,
+then `playing`, `paused` or `idle`, or `unprovisioned` or `auth_expired`),
+`seq` (goes up whenever the snapshot changes), `age_ms` (milliseconds since
+the last successful poll), `retry_after_s`, `track` (`title`, `artist`,
+`cover_url` and `duration_ms`, or `null`), `progress_ms`,
+`active_device_id`, `volume` (`supported` and `percent`), `devices` (the
+output Spotify reports) and `commands`. In this version `retry_after_s` is
+always `0` and every `commands` entry is `null`, and `age_ms` is `0` until
+the first successful poll. It answers only `GET`, any other method gets
+`404`, and a `GET` always answers `200` with `Cache-Control: no-store`, never
+makes the Pico contact Spotify, and never contains tokens or other
+credentials.
 
 ## License
 
