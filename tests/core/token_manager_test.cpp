@@ -1,6 +1,7 @@
 #include "core/token_manager.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -44,7 +45,8 @@ TokenManager::Reply of_kind(Kind kind) {
   return reply;
 }
 
-TokenManager::Reply rate_limited(std::uint32_t retry_after_s) {
+// A 429 with a usable Retry-After of `retry_after_s`, or none.
+TokenManager::Reply rate_limited(std::optional<std::uint32_t> retry_after_s) {
   TokenManager::Reply reply = of_kind(Kind::kRateLimited);
   reply.retry_after_s = retry_after_s;
   return reply;
@@ -276,6 +278,50 @@ TEST(TokenManagerTest, RateLimitKeepsAStillValidAccessToken) {
   ASSERT_EQ(renew(tokens, rate_limited(30), 3300 * 1000), Renewal::kRateLimited);
   EXPECT_TRUE(tokens.access_token().matches(kAccess));
   EXPECT_TRUE(tokens.authorized(3300 * 1000));
+}
+
+TEST(TokenManagerTest, RateLimitWithoutARetryAfterWaitsABackoffDelay) {
+  TokenManager tokens(complete_config());
+  ASSERT_EQ(renew(tokens, granted(kAccess, 3600), 0), Renewal::kRenewed);
+  const std::uint64_t due = 3300 * 1000;
+  // The first waits exactly 1 s.
+  ASSERT_EQ(renew(tokens, rate_limited(std::nullopt), due), Renewal::kRateLimited);
+  EXPECT_EQ(tokens.retry_after_s(), 1U);
+  EXPECT_FALSE(tokens.refresh_due(due + 999));
+  EXPECT_TRUE(tokens.refresh_due(due + 1000));
+  EXPECT_TRUE(tokens.authorized(due + 1000)) << "the access token stays in use";
+
+  // The second draws from [1 s, 2 s]; its wait is reported rounded up.
+  ASSERT_EQ(renew(tokens, rate_limited(std::nullopt), due + 1000, 500), Renewal::kRateLimited);
+  EXPECT_EQ(tokens.retry_after_s(), 2U);
+  EXPECT_FALSE(tokens.refresh_due(due + 2499));
+  EXPECT_TRUE(tokens.refresh_due(due + 2500));
+
+  // Both count as failures: the next one is the third, which waits [2 s, 4 s].
+  EXPECT_EQ(tokens.retry_state().failures, 2U);
+  ASSERT_EQ(renew(tokens, of_kind(Kind::kFailed), due + 2500), Renewal::kFailed);
+  EXPECT_FALSE(tokens.refresh_due(due + 4499));
+  EXPECT_TRUE(tokens.refresh_due(due + 4500));
+}
+
+TEST(TokenManagerTest, RetryStateIsTheBackoffFailuresAndWhenTheNextRenewalMayGo) {
+  TokenManager tokens(complete_config());
+  EXPECT_EQ(tokens.retry_state().failures, 0U);
+  EXPECT_EQ(tokens.retry_state().next_attempt_ms, 0U);
+  ASSERT_EQ(renew(tokens, of_kind(Kind::kFailed), 1000), Renewal::kFailed);
+  ASSERT_EQ(renew(tokens, of_kind(Kind::kFailed), 2000), Renewal::kFailed);
+  EXPECT_EQ(tokens.retry_state().failures, 2U);
+  EXPECT_EQ(tokens.retry_state().next_attempt_ms, 3000U);
+
+  // A Retry-After waits without counting.
+  ASSERT_EQ(renew(tokens, rate_limited(30), 3000), Renewal::kRateLimited);
+  EXPECT_EQ(tokens.retry_state().failures, 2U);
+  EXPECT_EQ(tokens.retry_state().next_attempt_ms, 33000U);
+
+  // A grant resets both.
+  ASSERT_EQ(renew(tokens, granted(kAccess, 3600), 33000), Renewal::kRenewed);
+  EXPECT_EQ(tokens.retry_state().failures, 0U);
+  EXPECT_EQ(tokens.retry_state().next_attempt_ms, 0U);
 }
 
 TEST(TokenManagerTest, RejectedAccessTokenIsDroppedAndARenewalIsDue) {

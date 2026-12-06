@@ -38,7 +38,8 @@ std::string_view build_refresh_body(
 //    refresh_token. Each token is the raw text between its quotes; the
 //    TokenManager decides whether it is usable.
 //  - kInvalidGrant: a 4xx other than 429 whose JSON error is "invalid_grant".
-//  - kRateLimited: a 429 with a Retry-After of 1 to 9 digits.
+//  - kRateLimited: any 429, with its Retry-After when that is 1 to 9 digits,
+//    else none.
 //  - kFailed: anything else.
 core::TokenManager::Reply parse_token_reply(const mg_http_message& response);
 

@@ -13,7 +13,7 @@ struct PlayerReply {
   enum class Kind : std::uint8_t {
     kPlayback,     // A usable 200: the fields below describe it.
     kNoPlayback,   // A 204, or a 200 with an empty body.
-    kRateLimited,  // A 429 with a usable Retry-After.
+    kRateLimited,  // Any 429.
     kFailed,       // Anything else.
   };
 
@@ -26,8 +26,9 @@ struct PlayerReply {
   std::optional<PlaybackModel::Device> device;
   // The device's volume_percent, when it is an integer from 0 to 100.
   std::optional<std::uint8_t> volume_percent;
-  // kRateLimited only: the Retry-After value, unclamped.
-  std::uint32_t retry_after_s = 0;
+  // kRateLimited only: the Retry-After value, unclamped, or none when the 429
+  // gave no usable one.
+  std::optional<std::uint32_t> retry_after_s;
 
   // Resets every field in place, without a temporary on the stack.
   void clear() {
@@ -37,7 +38,7 @@ struct PlayerReply {
     track.reset();
     device.reset();
     volume_percent.reset();
-    retry_after_s = 0;
+    retry_after_s.reset();
   }
 };
 

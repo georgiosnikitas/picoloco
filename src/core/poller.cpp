@@ -46,7 +46,7 @@ void clear_device(Device& device) {
 
 }  // namespace
 
-Poller::Poller(PlaybackModel& model, Status boot_status) : model_(model) {
+Poller::Poller(PlaybackModel& model, Status boot_status) : model_(model), base_(boot_status) {
   model_.status_ = boot_status;
 }
 
@@ -57,12 +57,12 @@ void Poller::state_read(std::uint64_t now_ms) {
 
 bool Poller::poll_due(std::uint64_t now_ms) const {
   return !blocked() && !in_flight_ && reading(now_ms) && now_ms >= next_poll_ms_ &&
-         now_ms >= retry_until_ms_;
+         !rate_limit_pending(now_ms);
 }
 
 bool Poller::devices_due(std::uint64_t now_ms) const {
   return !blocked() && !devices_in_flight_ && reading(now_ms) && now_ms >= next_devices_ms_ &&
-         now_ms >= retry_until_ms_;
+         !rate_limit_pending(now_ms);
 }
 
 Poller::Due Poller::next_due(std::uint64_t now_ms) const {
@@ -73,7 +73,7 @@ Poller::Due Poller::next_due(std::uint64_t now_ms) const {
 }
 
 void Poller::poll_now(std::uint64_t now_ms) {
-  const std::uint64_t due_ms = std::max(now_ms, retry_until_ms_);
+  const std::uint64_t due_ms = std::max(now_ms, model_.retry_until_ms_);
   if (!in_flight_) {
     next_poll_ms_ = std::min(next_poll_ms_, due_ms);
   }
@@ -92,11 +92,15 @@ void Poller::poll_finished(const PlayerReply& reply, std::uint64_t now_ms, std::
       settle(now_ms, kPollDelayMs);
       if (!blocked()) {
         model_.last_success_ms_ = now_ms;
-        apply(reply);
+        // Only this reply confirms the snapshot, so it ends the outage and
+        // the run of 429s.
+        outage_.reset();
+        rate_limit_backoff_.reset();
+        apply(reply, now_ms);
       }
       return;
     case Kind::kRateLimited:
-      settle(now_ms, std::max(kPollDelayMs, rate_limit(reply.retry_after_s, now_ms)));
+      settle(now_ms, std::max(kPollDelayMs, rate_limit(reply.retry_after_s, now_ms, random)));
       return;
     case Kind::kFailed:
       break;
@@ -121,7 +125,8 @@ void Poller::devices_finished(const DevicesReply& reply, std::uint64_t now_ms,
       }
       return;
     case DevicesReply::Kind::kRateLimited:
-      settle_devices(now_ms, std::max(kDevicesDelayMs, rate_limit(reply.retry_after_s, now_ms)));
+      settle_devices(now_ms,
+                     std::max(kDevicesDelayMs, rate_limit(reply.retry_after_s, now_ms, random)));
       return;
     case DevicesReply::Kind::kFailed:
       break;
@@ -134,16 +139,33 @@ void Poller::devices_failed(std::uint64_t now_ms, std::uint32_t random) {
                  std::max<std::uint64_t>(kDevicesDelayMs, devices_backoff_.next_delay_ms(random)));
 }
 
+void Poller::upstream_failed(Outage outage, std::uint64_t now_ms) {
+  outage_ = outage;
+  publish(now_ms);
+}
+
+void Poller::rate_limited(std::optional<std::uint32_t> retry_after_s, std::uint64_t now_ms,
+                          std::uint32_t random) {
+  static_cast<void>(rate_limit(retry_after_s, now_ms, random));
+}
+
+bool Poller::rate_limit_pending(std::uint64_t now_ms) const {
+  return now_ms < model_.retry_until_ms_;
+}
+
+void Poller::tick(std::uint64_t now_ms) { publish(now_ms); }
+
 void Poller::authorization_expired() {
   for (std::size_t i = 0; i < discovered_count_; ++i) {
     clear_device(discovered_[i]);
   }
   discovered_count_ = 0;
-  store(Status::kAuthExpired, nullptr, 0, nullptr, std::nullopt);
+  // The latch outranks every other status, whatever the time.
+  store(Status::kAuthExpired, nullptr, 0, nullptr, std::nullopt, 0);
 }
 
 bool Poller::blocked() const {
-  return model_.status_ == Status::kUnprovisioned || model_.status_ == Status::kAuthExpired;
+  return base_ == Status::kUnprovisioned || base_ == Status::kAuthExpired;
 }
 
 bool Poller::reading(std::uint64_t now_ms) const {
@@ -160,16 +182,50 @@ void Poller::settle_devices(std::uint64_t now_ms, std::uint64_t wait_ms) {
   next_devices_ms_ = now_ms + wait_ms;
 }
 
-std::uint64_t Poller::rate_limit(std::uint32_t retry_after_s, std::uint64_t now_ms) {
-  retry_after_s_ = std::clamp(retry_after_s, kMinRetryAfterS, kMaxRetryAfterS);
-  const std::uint64_t wait_ms = std::uint64_t{retry_after_s_} * kMsPerS;
-  retry_until_ms_ = now_ms + wait_ms;
+std::uint64_t Poller::rate_limit(std::optional<std::uint32_t> retry_after_s,
+                                 std::uint64_t now_ms, std::uint32_t random) {
+  // Drawn for every 429, so a run of them without a Retry-After waits longer
+  // each time.
+  const std::uint32_t backoff_ms = rate_limit_backoff_.next_delay_ms(random);
+  const std::uint64_t wait_ms =
+      retry_after_s
+          ? std::uint64_t{std::clamp(*retry_after_s, kMinRetryAfterS, kMaxRetryAfterS)} * kMsPerS
+          : backoff_ms;
+  retry_after_s_ = static_cast<std::uint32_t>((wait_ms + kMsPerS - 1) / kMsPerS);
+  model_.retry_until_ms_ = std::max(model_.retry_until_ms_, now_ms + wait_ms);
+  publish(now_ms);
   return wait_ms;
 }
 
-void Poller::apply(const PlayerReply& reply) {
+Status Poller::status_at(std::uint64_t now_ms) const {
+  if (blocked()) {
+    return base_;
+  }
+  if (rate_limit_pending(now_ms)) {
+    return Status::kRateLimited;
+  }
+  if (outage_) {
+    return *outage_ == Outage::kOffline ? Status::kOffline : Status::kSpotifyUnavailable;
+  }
+  return base_;  // starting, idle, no_active_device, paused or playing
+}
+
+void Poller::publish(std::uint64_t now_ms) {
+  if (update(model_.status_, status_at(now_ms))) {
+    ++model_.seq_;
+  }
+}
+
+void Poller::apply(const PlayerReply& reply, std::uint64_t now_ms) {
   if (reply.kind != Kind::kPlayback) {
-    store(Status::kIdle, nullptr, 0, nullptr, std::nullopt);
+    store(Status::kIdle, nullptr, 0, nullptr, std::nullopt, now_ms);
+    return;
+  }
+  const Device* device = reply.device ? &*reply.device : nullptr;
+  if (device == nullptr || !device->active) {
+    // Nothing plays without an active device: no track, no progress, and the
+    // device it reported, if any, listed as inactive.
+    store(Status::kNoActiveDevice, nullptr, 0, device, std::nullopt, now_ms);
     return;
   }
   const Track* track = reply.track ? &*reply.track : nullptr;
@@ -180,12 +236,14 @@ void Poller::apply(const PlayerReply& reply) {
     status = Status::kPaused;
   }
   store(status, track, track != nullptr ? std::min(reply.progress_ms, track->duration_ms) : 0,
-        reply.device ? &*reply.device : nullptr, reply.volume_percent);
+        device, reply.volume_percent, now_ms);
 }
 
 void Poller::store(Status status, const Track* track, std::uint32_t progress_ms,
-                   const Device* device, std::optional<std::uint8_t> volume_percent) {
-  bool changed = update(model_.status_, status);
+                   const Device* device, std::optional<std::uint8_t> volume_percent,
+                   std::uint64_t now_ms) {
+  base_ = status;
+  bool changed = update(model_.status_, status_at(now_ms));
   if (track == nullptr) {
     changed |= model_.track_.has_value();
     model_.track_.reset();
@@ -202,8 +260,8 @@ void Poller::store(Status status, const Track* track, std::uint32_t progress_ms,
   changed |= merge_devices();
   const bool active = device != nullptr && device->active;
   changed |= update_text(model_.active_device_id_, active ? device->id.view() : std::string_view());
-  const Volume volume =
-      device != nullptr ? Volume{device->supports_volume, volume_percent} : Volume{};
+  // Only an active device has a volume to show or set.
+  const Volume volume = active ? Volume{device->supports_volume, volume_percent} : Volume{};
   changed |= update(model_.volume_, volume);
   if (changed) {
     ++model_.seq_;

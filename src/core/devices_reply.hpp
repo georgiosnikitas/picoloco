@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 #include "core/playback_model.hpp"
 
@@ -13,7 +14,7 @@ namespace picoloco::core {
 struct DevicesReply {
   enum class Kind : std::uint8_t {
     kDevices,      // A usable 200: the devices below.
-    kRateLimited,  // A 429 with a usable Retry-After.
+    kRateLimited,  // Any 429.
     kFailed,       // Anything else.
   };
 
@@ -22,8 +23,9 @@ struct DevicesReply {
   // Spotify's order. None is active: only the playback poll says that.
   std::array<PlaybackModel::Device, PlaybackModel::kMaxDevices> devices{};
   std::size_t count = 0;
-  // kRateLimited only: the Retry-After value, unclamped.
-  std::uint32_t retry_after_s = 0;
+  // kRateLimited only: the Retry-After value, unclamped, or none when the 429
+  // gave no usable one.
+  std::optional<std::uint32_t> retry_after_s;
 
   // Resets every field in place, without a temporary on the stack.
   void clear() {
@@ -37,7 +39,7 @@ struct DevicesReply {
       device.supports_volume = false;
     }
     count = 0;
-    retry_after_s = 0;
+    retry_after_s.reset();
   }
 };
 

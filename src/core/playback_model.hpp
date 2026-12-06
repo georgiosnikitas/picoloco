@@ -17,7 +17,9 @@ class Poller;
 // only writer; everything else reads it as const. It lives in static storage
 // and is updated in place. Its device list merges both polls: the device
 // poll's list, with the device the playback poll reports, the only one that
-// can be active, in place of its entry or first.
+// can be active, in place of its entry or first. It keeps when the shared
+// rate-limit wait ends, so the countdown a reader sees is worked out at the
+// moment it reads.
 class PlaybackModel {
  public:
   static constexpr std::size_t kTitleCapacity = 256;
@@ -64,7 +66,9 @@ class PlaybackModel {
   std::uint32_t seq() const { return seq_; }
   // When the last successful playback poll was answered; none before one.
   std::optional<std::uint64_t> last_success_ms() const { return last_success_ms_; }
-  std::uint32_t retry_after_s() const { return retry_after_s_; }
+  // While the status is rate_limited, the whole seconds left at `now_ms` of
+  // the shared rate-limit wait, rounded up; 0 otherwise, and once it ended.
+  std::uint32_t retry_after_s(std::uint64_t now_ms) const;
   const std::optional<Track>& track() const { return track_; }
   std::uint32_t progress_ms() const { return progress_ms_; }
   // Empty when no device is active.
@@ -78,7 +82,8 @@ class PlaybackModel {
   Status status_ = Status::kStarting;
   std::uint32_t seq_ = 0;
   std::optional<std::uint64_t> last_success_ms_;
-  std::uint32_t retry_after_s_ = 0;
+  // When the shared rate-limit wait ends; nothing goes to Spotify before.
+  std::uint64_t retry_until_ms_ = 0;
   std::optional<Track> track_;
   std::uint32_t progress_ms_ = 0;
   FixedString<kDeviceIdCapacity> active_device_id_;

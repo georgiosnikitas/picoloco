@@ -10,6 +10,7 @@
 #include "core/log_ring.hpp"
 #include "core/playback_model.hpp"
 #include "core/poller.hpp"
+#include "core/token_manager.hpp"
 #include "core/upstream_outcomes.hpp"
 #include "mongoose.h"
 #include "ports/clock.hpp"
@@ -23,12 +24,17 @@ namespace picoloco::adapters::http {
 // checks a device command for the listed device with that ID, and POST
 // /api/volume?percent=<n> checks a volume command for that level, 0 to 100,
 // against the active device and its volume; each is queued with a 202, or
-// answered with the AD-5 error, and the dispatcher alone sends it later.
-// POST /api/sync only makes both polls due as the poller allows, and always
-// answers 202; it is not a read (AD-3). GET /api/diag answers the v1
-// diagnostics report (AD-12): the platform facts the DiagSource gathers, the
-// model's status, the open connections, the upstream outcomes and the RAM
-// log; it is not a read either. None ever sends anything upstream. Every
+// answered with the AD-5 error, and the dispatcher alone sends it later. A
+// RATE_LIMITED refusal carries the seconds left of the shared rate-limit
+// wait as the snapshot counts them down. Every answer first has the poller
+// republish its status, so a wait that ended since the last main-loop pass
+// no longer shows. POST /api/sync only makes both
+// polls due as the poller allows, and always answers 202; it is not a read
+// (AD-3). GET /api/diag answers the v1 diagnostics report (AD-12): the
+// platform facts the DiagSource gathers, the model's status, the retry
+// schedules of the poller, the token renewal and the time sync, the open
+// connections, the upstream outcomes and the RAM log; it is not a read
+// either. None ever sends anything upstream. Every
 // other request is served from the packed console files. Every response
 // says "Connection: close" and the connection closes once it is sent, so
 // idle keep-alive sockets cannot hold the at most 6 inbound connections
@@ -40,9 +46,9 @@ class ConsoleServer {
   static constexpr std::size_t kMaxConnections = 6;
 
   ConsoleServer(mg_mgr& mgr, const core::PlaybackModel& model, core::Poller& poller,
-                core::CommandQueue& commands, const ports::Clock& clock,
-                const core::LogRing& log, const core::UpstreamOutcomes& outcomes,
-                const DiagSource& diag);
+                const core::TokenManager& tokens, core::CommandQueue& commands,
+                const ports::Clock& clock, const core::LogRing& log,
+                const core::UpstreamOutcomes& outcomes, const DiagSource& diag);
   ConsoleServer(const ConsoleServer&) = delete;
   ConsoleServer& operator=(const ConsoleServer&) = delete;
 
@@ -77,6 +83,7 @@ class ConsoleServer {
   mg_mgr& mgr_;
   const core::PlaybackModel& model_;
   core::Poller& poller_;
+  const core::TokenManager& tokens_;
   core::CommandQueue& commands_;
   const ports::Clock& clock_;
   const core::LogRing& log_;

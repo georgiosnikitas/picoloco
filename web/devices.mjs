@@ -6,6 +6,9 @@
 import { activeDevice } from "./snapshot.mjs";
 import { TRANSPORT_COPY } from "./transport.mjs";
 
+// The stage says the same of a restricted active device.
+export { restrictedText } from "./snapshot.mjs";
+
 export const DEVICE_COPY = Object.freeze({
   looking: "Looking for devices…",
   none: "No devices found — open Spotify on your phone, computer, or speaker.",
@@ -34,6 +37,9 @@ export const LOCK_ICON =
 // The statuses in which a device can be picked; a transfer needs no active
 // device.
 const SELECTABLE = new Set(["idle", "no_active_device", "paused", "playing", "spotify_unavailable"]);
+// The statuses in which the Pico lists no devices because it may not ask
+// Spotify for any.
+const BLOCKED = new Set(["unprovisioned", "auth_expired"]);
 
 function textOf(value) {
   return typeof value === "string" ? value : "";
@@ -82,12 +88,16 @@ export function deviceIdOf(device) {
 }
 
 // What the card shows for `snapshot`, the last v1 snapshot or null: before
-// the first one and while starting, "loading" with an empty badge; with no
-// devices, "empty"; else "cards". `text` is the state box's line, which
-// cards hide.
+// the first one and while starting, "loading" with an empty badge; while
+// unprovisioned or auth_expired, "blocked", with no line and no badge, since
+// opening Spotify somewhere would not help; with no devices, "empty"; else
+// "cards". `text` is the state box's line, hidden when it is empty.
 export function gridState(snapshot) {
   if (snapshot === null || snapshot?.status === "starting") {
     return { kind: "loading", text: DEVICE_COPY.looking, badge: "" };
+  }
+  if (BLOCKED.has(snapshot.status)) {
+    return { kind: "blocked", text: "", badge: "" };
   }
   const count = devicesOf(snapshot).length;
   if (count === 0) {
@@ -168,10 +178,6 @@ export function switchingText(name) {
 
 export function playingOnText(name) {
   return `Playing on ${name}`;
-}
-
-export function restrictedText(name) {
-  return `${name} can't be controlled from here.`;
 }
 
 export function switchFailedText(name, message) {

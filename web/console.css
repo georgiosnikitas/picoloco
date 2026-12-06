@@ -535,6 +535,11 @@ body {
   text-overflow: ellipsis;
 }
 
+/* A blocking condition's message: the title says what, the artist line in red */
+.track-artist.is-error {
+  color: var(--red);
+}
+
 /* ==========================================================================
    Status LEDs: decorative; their meaning is always in text too
    ========================================================================== */

@@ -89,11 +89,8 @@ core::TokenManager::Reply parse_token_reply(const mg_http_message& response) {
     return parse_grant(response.body);
   }
   if (status == kTooManyRequests) {
-    const std::optional<std::uint32_t> wait = retry_after_s(response);
-    if (wait) {
-      reply.kind = Kind::kRateLimited;
-      reply.retry_after_s = *wait;
-    }
+    reply.kind = Kind::kRateLimited;
+    reply.retry_after_s = retry_after_s(response);
     return reply;
   }
   if (status >= 400 && status < 500 &&

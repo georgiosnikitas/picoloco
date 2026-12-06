@@ -114,7 +114,7 @@ std::size_t print_state_json(mg_pfn_t out, void* arg, va_list* ap) {
       out, arg,
       "{\"v\":1,\"status\":\"%.*s\",\"seq\":%u,\"age_ms\":%llu,\"retry_after_s\":%u,\"track\":",
       static_cast<int>(status.size()), status.data(), static_cast<unsigned>(seq), age_ms,
-      static_cast<unsigned>(model.retry_after_s()));
+      static_cast<unsigned>(model.retry_after_s(state.now_ms)));
   n += print_track(out, arg, model.track());
   n += mg_xprintf(out, arg, ",\"progress_ms\":%u,\"active_device_id\":",
                   static_cast<unsigned>(model.progress_ms()));

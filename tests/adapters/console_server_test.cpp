@@ -37,6 +37,7 @@
 #include "core/player_reply.hpp"
 #include "core/poller.hpp"
 #include "core/provisioned_config.hpp"
+#include "core/retry_state.hpp"
 #include "core/status.hpp"
 #include "core/token_manager.hpp"
 #include "core/upstream_outcomes.hpp"
@@ -112,6 +113,16 @@ class FakeDiagSource final : public DiagSource {
 
   PlatformFacts value{"power_on", "online", true, 1, core::MemoryMarks{41136, 2304, 98304, 61440}};
 };
+
+// A complete configuration whose secrets are marker values.
+core::ProvisionedConfig marker_config() {
+  core::ProvisionedConfig config;
+  EXPECT_TRUE(config.wifi_ssid.assign("ssid"));
+  EXPECT_TRUE(config.wifi_password.assign("password"));
+  EXPECT_TRUE(config.client_id.assign("client-id-marker-0"));
+  EXPECT_TRUE(config.refresh_token.assign("refresh-token-marker-0"));
+  return config;
+}
 
 // A complete response, as the client received it.
 class Response {
@@ -266,12 +277,15 @@ class ConsoleServerTest : public ::testing::Test {
   tests::FakeClock clock_;
   core::PlaybackModel model_;
   core::Poller poller_;
+  const core::ProvisionedConfig config_ = marker_config();
+  core::TokenManager tokens_{config_};
   core::CommandQueue commands_;
   core::LogRing ring_;
   platform::UsbLog log_{ring_, clock_, true};
   core::UpstreamOutcomes outcomes_;
   FakeDiagSource diag_;
-  ConsoleServer server_{mgr_, model_, poller_, commands_, clock_, ring_, outcomes_, diag_};
+  ConsoleServer server_{mgr_,   model_, poller_,   tokens_, commands_,
+                        clock_, ring_,  outcomes_, diag_};
   bool started_ = false;
   std::deque<RawClient> clients_;
   core::DevicesReply devices_reply_;
@@ -944,10 +958,14 @@ TEST_F(ConsoleServerTest, OnlyPostAsksForASync) {
 // --- Diagnostics -------------------------------------------------------------------
 
 // The report the Design Notes show, for the known platform facts, two
-// outcomes and two log entries, while playing at 61234.
+// outcomes and two log entries, while rate limited at 61234 after two failed
+// playback polls.
 constexpr std::string_view kReport =
     R"({"v":1,"uptime_ms":61234,"reset_reason":"power_on","wifi":"online","sntp":"synced",)"
-    R"("spotify":"playing","memory":{"static_bytes":41136,"stack_high_water_bytes":2304,)"
+    R"("spotify":"rate_limited","backoff":{"rate_limit":{"failures":1,"retry_in_ms":7000},)"
+    R"("time_sync":{"failures":0,"retry_in_ms":0},"token":{"failures":0,"retry_in_ms":0},)"
+    R"("playback":{"failures":2,"retry_in_ms":0},"devices":{"failures":0,"retry_in_ms":0}},)"
+    R"("memory":{"static_bytes":41136,"stack_high_water_bytes":2304,)"
     R"("heap_high_water_bytes":98304,"heap_in_use_bytes":61440},)"
     R"("connections":{"inbound":1,"outbound":1},)"
     R"("upstream":[{"at_ms":1200,"method":"GET","path":"/v1/me/player","status":200,)"
@@ -959,6 +977,11 @@ constexpr std::string_view kReport =
 
 TEST_F(ConsoleServerTest, DiagReportsThePlatformTheOutcomesAndTheLogAndIsNotARead) {
   poll_with(speaker(true, false));  // Playing, read and polled at 0.
+  poller_.poll_sent(2500);
+  poller_.poll_failed(2500, 0);
+  poller_.poll_sent(5000);
+  poller_.poll_failed(5000, 0);
+  poller_.rate_limited(8, 60234, 0);
   outcomes_.record(1200, "GET", "/v1/me/player?market=from_token&additional_types=track", 200,
                    core::UpstreamFailure::kNone, 100);
   outcomes_.record(11300, "GET", "/v1/me/player/devices", 0, core::UpstreamFailure::kTimeout,
@@ -986,10 +1009,92 @@ TEST_F(ConsoleServerTest, DiagBeforeAnythingHappenedHasEmptyListsAndWhatThePlatf
   expect_api_reply(
       response, 200,
       R"({"v":1,"uptime_ms":5,"reset_reason":"unknown","wifi":"off","sntp":"waiting",)"
-      R"("spotify":"starting","memory":{"static_bytes":0,"stack_high_water_bytes":0,)"
+      R"("spotify":"starting","backoff":{"rate_limit":{"failures":0,"retry_in_ms":0},)"
+      R"("time_sync":{"failures":0,"retry_in_ms":0},"token":{"failures":0,"retry_in_ms":0},)"
+      R"("playback":{"failures":0,"retry_in_ms":0},"devices":{"failures":0,"retry_in_ms":0}},)"
+      R"("memory":{"static_bytes":0,"stack_high_water_bytes":0,)"
       R"("heap_high_water_bytes":0,"heap_in_use_bytes":0},)"
       R"("connections":{"inbound":1,"outbound":0},"upstream":[],"log":[]})");
   EXPECT_EQ(poller_.next_due(5), core::Poller::Due::kNone) << "a report is not a read";
+}
+
+// The I/O matrix's diag row, first half: a 429 with Retry-After: 8 at 3500,
+// read at 4500. The poll's own schedule shows nothing, since a 429 is no
+// poll failure.
+TEST_F(ConsoleServerTest, DiagBackoffCountsTheRateLimitWaitDown) {
+  poll_with(speaker(true, false));
+  core::PlayerReply reply;
+  reply.kind = core::PlayerReply::Kind::kRateLimited;
+  reply.retry_after_s = 8;
+  poller_.poll_sent(3500);
+  poller_.poll_finished(reply, 3500, 0);
+  clock_.set(4500);
+  Response response(get("/api/diag"));
+  ASSERT_EQ(response.status(), 200);
+  EXPECT_EQ(spotify::json_token(response.body(), "$.spotify"), R"("rate_limited")");
+  EXPECT_EQ(spotify::json_token(response.body(), "$.backoff"),
+            R"({"rate_limit":{"failures":1,"retry_in_ms":7000},)"
+            R"("time_sync":{"failures":0,"retry_in_ms":0},"token":{"failures":0,"retry_in_ms":0},)"
+            R"("playback":{"failures":0,"retry_in_ms":0},)"
+            R"("devices":{"failures":0,"retry_in_ms":0}})");
+}
+
+// The second half: two failed playback polls, the second settling at 1000
+// with its next poll due at 3500, read at 2000.
+TEST_F(ConsoleServerTest, DiagBackoffCountsAFailingPollDown) {
+  poller_.state_read(0);
+  poller_.poll_sent(0);
+  poller_.poll_failed(0, 0);
+  poller_.poll_sent(1000);
+  poller_.poll_failed(1000, 0);
+  clock_.set(2000);
+  Response response(get("/api/diag"));
+  ASSERT_EQ(response.status(), 200);
+  EXPECT_EQ(spotify::json_token(response.body(), "$.backoff"),
+            R"({"rate_limit":{"failures":0,"retry_in_ms":0},)"
+            R"("time_sync":{"failures":0,"retry_in_ms":0},"token":{"failures":0,"retry_in_ms":0},)"
+            R"("playback":{"failures":2,"retry_in_ms":1500},)"
+            R"("devices":{"failures":0,"retry_in_ms":0}})");
+}
+
+// The time sync comes from the platform and the renewal from the token
+// manager; a schedule whose next attempt is due already shows 0, never less.
+TEST_F(ConsoleServerTest, DiagBackoffShowsTheTimeSyncAndTheRenewalAndNeverGoesBelowZero) {
+  diag_.value.time_sync = core::RetryState{3, 9000};
+  tokens_.refresh_started(500);
+  ASSERT_EQ(tokens_.refresh_finished(core::TokenManager::Reply{}, 500, 0),
+            core::TokenManager::Renewal::kFailed);  // Retried at 1500.
+  poller_.devices_sent(0);
+  poller_.devices_failed(0, 0);  // Next due at 10000.
+  clock_.set(2000);
+  Response response(get("/api/diag"));
+  ASSERT_EQ(response.status(), 200);
+  EXPECT_EQ(spotify::json_token(response.body(), "$.backoff.time_sync"),
+            R"({"failures":3,"retry_in_ms":7000})");
+  EXPECT_EQ(spotify::json_token(response.body(), "$.backoff.token"),
+            R"({"failures":1,"retry_in_ms":0})");
+  EXPECT_EQ(spotify::json_token(response.body(), "$.backoff.devices"),
+            R"({"failures":1,"retry_in_ms":8000})");
+}
+
+// A wait that ended since the last main-loop pass never shows: each answer
+// republishes the status first.
+TEST_F(ConsoleServerTest, AnAnswerAfterTheWaitEndedShowsThePlaybackStatusBeforeAnyLoopPass) {
+  poll_with(speaker(true, false));  // Playing, read and polled at 0.
+  poller_.rate_limited(8, 1000, 0);  // Ends at 9000.
+  clock_.set(8999);
+  Response refused(post("/api/next"));
+  ASSERT_EQ(refused.status(), 429);
+  EXPECT_EQ(refused.header("Retry-After"), "1");
+
+  clock_.set(9000);
+  ASSERT_EQ(model_.status(), core::Status::kRateLimited) << "no loop pass since the wait ended";
+  Response state(get("/api/state"));
+  ASSERT_EQ(state.status(), 200);
+  EXPECT_EQ(spotify::json_token(state.body(), "$.status"), R"("playing")");
+  EXPECT_EQ(spotify::json_token(state.body(), "$.retry_after_s"), "0");
+  Response accepted(post("/api/next"));
+  expect_api_reply(accepted, 202, R"({"v":1,"command_id":1})");
 }
 
 TEST_F(ConsoleServerTest, DiagEscapesLogTextAndPrintsAnEmptyMessage) {
@@ -1057,31 +1162,29 @@ std::string playing_at_volume(int percent) {
 // Every request goes through the recording sender, as on the Pico.
 class ConsoleEndToEndTest : public ConsoleServerTest {
  protected:
-  ConsoleEndToEndTest() {
-    core::ProvisionedConfig config;
-    EXPECT_TRUE(config.wifi_ssid.assign("ssid"));
-    EXPECT_TRUE(config.wifi_password.assign("password"));
-    EXPECT_TRUE(config.client_id.assign("client-id-marker-0"));
-    EXPECT_TRUE(config.refresh_token.assign("refresh-token-marker-0"));
-    store_.set_config(config);
-    tokens_.emplace(config);
-    scheduler_.emplace(*tokens_);
-    dispatcher_.emplace(recorder_, *scheduler_, *tokens_, poller_, commands_, store_, writer_,
-                        clock_, log_);
-  }
+  ConsoleEndToEndTest() { store_.set_config(config_); }
 
   // One main-loop pass at `now_ms`; returns what it printed.
   std::string loop(std::uint64_t now_ms) {
     clock_.set(now_ms);
     testing::internal::CaptureStdout();
-    dispatcher_->poll(true);
+    dispatcher_.poll(true);
     return testing::internal::GetCapturedStdout();
   }
 
-  std::string respond(std::uint64_t now_ms, int status, std::string_view body) {
+  std::string respond(std::uint64_t now_ms, int status, std::string_view body,
+                      std::string_view headers = {}) {
     clock_.set(now_ms);
     testing::internal::CaptureStdout();
-    sender_.respond(status, body);
+    sender_.respond(status, body, headers);
+    return testing::internal::GetCapturedStdout();
+  }
+
+  // Ends the request in flight at `now_ms` without a response.
+  std::string fail(std::uint64_t now_ms, spotify::UpstreamSender::Failure failure) {
+    clock_.set(now_ms);
+    testing::internal::CaptureStdout();
+    sender_.fail(failure);
     return testing::internal::GetCapturedStdout();
   }
 
@@ -1128,9 +1231,9 @@ class ConsoleEndToEndTest : public ConsoleServerTest {
   spotify::RecordingSender recorder_{sender_, outcomes_, clock_};
   tests::FakeConfigStore store_;
   tests::FakeConfigWriter writer_;
-  std::optional<core::TokenManager> tokens_;
-  std::optional<core::UpstreamScheduler> scheduler_;
-  std::optional<spotify::UpstreamDispatcher> dispatcher_;
+  core::UpstreamScheduler scheduler_{tokens_};
+  spotify::UpstreamDispatcher dispatcher_{recorder_, scheduler_, tokens_, poller_, commands_,
+                                          store_,    writer_,    clock_,  log_};
 };
 
 TEST_F(ConsoleEndToEndTest, AReadServesTheCacheAndTheNextLoopPassPolls) {
@@ -1502,6 +1605,111 @@ TEST_F(ConsoleEndToEndTest, TheReportShowsConnectionFailuresWithoutAStatus) {
             R"({"at_ms":11100,"method":"GET","path":"/v1/me/player/devices","status":null,)"
             R"("failure":"connection","duration_ms":0})");
   EXPECT_EQ(spotify::json_token(report.body(), "$.upstream[5]"), "") << "nothing else was sent";
+}
+
+// The I/O matrix's poll row over HTTP: the playback poll at 3700 gets a 429
+// with Retry-After: 8. The snapshot counts the wait down, commands are
+// refused with it, the report shows it, nothing goes to Spotify meanwhile,
+// and its end brings playing back.
+TEST_F(ConsoleEndToEndTest, APollRateLimitCountsDownRefusesCommandsAndEndsWithTheWait) {
+  start_playing();  // The playback poll settled at 1200, so the next goes at 3700.
+  ASSERT_EQ(loop(3700), "");
+  ASSERT_EQ(sender_.last_target, kPlayerTarget);
+  ASSERT_EQ(respond(3700, 429, "", "Retry-After: 8\r\n"),
+            "picoloco: spotify playback poll rate limited retry_after_s=8\n");
+  EXPECT_EQ(state_at(4200, "$.status"), R"("rate_limited")");
+  EXPECT_EQ(state_at(4200, "$.retry_after_s"), "8");
+  EXPECT_EQ(state_at(4800, "$.retry_after_s"), "7");
+  EXPECT_EQ(state_at(4800, "$.track.title"), R"("Placeholder Track")");
+
+  clock_.set(4200);
+  Response refused(post("/api/next"));
+  expect_api_reply(refused, 429,
+                   R"({"v":1,"error":{"code":"RATE_LIMITED",)"
+                   R"("message":"Spotify asked PicoLoco to slow down.","retry_after_s":8}})");
+  EXPECT_EQ(refused.header("Retry-After"), "8");
+  // A switch of output and a volume change get the same countdown.
+  for (const std::string target :
+       {"/api/device?id=" + std::string(kDeviceA), std::string("/api/volume?percent=30")}) {
+    Response also_refused(post(target));
+    expect_api_reply(also_refused, 429,
+                     R"({"v":1,"error":{"code":"RATE_LIMITED",)"
+                     R"("message":"Spotify asked PicoLoco to slow down.","retry_after_s":8}})");
+    EXPECT_EQ(also_refused.header("Retry-After"), "8") << target;
+  }
+  EXPECT_EQ(commands_.revision(), 0U);
+  Response report(get("/api/diag"));
+  ASSERT_EQ(report.status(), 200);
+  EXPECT_EQ(spotify::json_token(report.body(), "$.backoff.rate_limit"),
+            R"({"failures":1,"retry_in_ms":7500})");
+
+  const int sends = sender_.sends;
+  for (const std::uint64_t now_ms :
+       {std::uint64_t{4200}, std::uint64_t{11100}, std::uint64_t{11699}}) {
+    EXPECT_EQ(state_at(now_ms, "$.status"), R"("rate_limited")") << now_ms;
+    ASSERT_EQ(loop(now_ms), "") << now_ms;
+  }
+  EXPECT_EQ(sender_.sends, sends) << "something went to Spotify during the wait";
+
+  // The wait ends at 11700: playing again, and the device poll due since
+  // 11100 goes first.
+  ASSERT_EQ(loop(11700), "");
+  ASSERT_EQ(sender_.sends, sends + 1);
+  EXPECT_EQ(sender_.last_target, kDevicesTarget);
+  EXPECT_EQ(state_at(11700, "$.status"), R"("playing")");
+  EXPECT_EQ(state_at(11700, "$.retry_after_s"), "0");
+}
+
+// The I/O matrix's outage and deadline rows over HTTP: a command that is
+// never answered fails with UPSTREAM_TIMEOUT at its 10 s deadline, with
+// nothing else in flight meanwhile, and the status is spotify_unavailable,
+// which still accepts commands; then a lost connection is offline, which
+// refuses them; and a usable playback reply ends it.
+TEST_F(ConsoleEndToEndTest, ATimeoutIsSpotifyUnavailableAndALostConnectionRefusesCommandsAsOffline) {
+  start_playing();
+  clock_.set(1300);
+  Response accepted(post("/api/next"));
+  expect_api_reply(accepted, 202, R"({"v":1,"command_id":1})");
+  ASSERT_EQ(loop(1300), "");
+  ASSERT_EQ(sender_.last_target, "/v1/me/player/next");
+  const int sends = sender_.sends;
+  for (const std::uint64_t now_ms : {std::uint64_t{3700}, std::uint64_t{11100}}) {
+    ASSERT_EQ(state_at(now_ms, "$.status"), R"("playing")");
+    ASSERT_EQ(loop(now_ms), "");
+  }
+  EXPECT_EQ(sender_.sends, sends) << "something else went while the command was in flight";
+  ASSERT_EQ(fail(11300, spotify::UpstreamSender::Failure::kTimeout),
+            "picoloco: spotify next command failed reason=timeout\n");
+  EXPECT_EQ(state_at(11300, "$.status"), R"("spotify_unavailable")");
+  EXPECT_EQ(state_at(11300, "$.commands.transport"),
+            R"({"id":1,"kind":"next","state":"failed","error":{"code":"UPSTREAM_TIMEOUT",)"
+            R"("message":"Spotify couldn't be reached in time."}})");
+  EXPECT_EQ(state_at(11300, "$.track.title"), R"("Placeholder Track")");
+  clock_.set(11300);
+  Response report(get("/api/diag"));
+  EXPECT_EQ(spotify::json_token(report.body(), "$.upstream[3]"),
+            R"({"at_ms":11300,"method":"POST","path":"/v1/me/player/next","status":null,)"
+            R"("failure":"timeout","duration_ms":10000})");
+  Response still_accepted(post("/api/pause"));
+  expect_api_reply(still_accepted, 202, R"({"v":1,"command_id":2})");
+
+  // The pause goes next, and its connection drops.
+  ASSERT_EQ(loop(11300), "");
+  ASSERT_EQ(sender_.last_target, "/v1/me/player/pause");
+  ASSERT_EQ(fail(11350, spotify::UpstreamSender::Failure::kConnectionLost),
+            "picoloco: spotify pause command failed reason=connection\n");
+  EXPECT_EQ(state_at(11400, "$.status"), R"("offline")");
+  clock_.set(11400);
+  Response refused(post("/api/play"));
+  expect_api_reply(refused, 503, kOffline);
+
+  // The polls go, and only the playback poll's usable reply ends the outage.
+  answer_device_poll(11400);
+  EXPECT_EQ(state_at(11450, "$.status"), R"("offline")");
+  ASSERT_EQ(loop(11450), "");
+  ASSERT_EQ(sender_.last_target, kPlayerTarget);
+  ASSERT_EQ(respond(11500, 200, fixture("player_playing.json")), "");
+  EXPECT_EQ(state_at(11500, "$.status"), R"("playing")");
 }
 
 }  // namespace

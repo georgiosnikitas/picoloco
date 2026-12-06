@@ -73,8 +73,12 @@ std::string_view reset_reason = "unknown";
 class ChipDiagSource final : public adapters::http::DiagSource {
  public:
   adapters::http::PlatformFacts facts() const override {
-    return {reset_reason, wifi.status(), sntp.time_sync().trusted(),
-            transport.open_connections(), adapters::platform::memory_marks()};
+    return {reset_reason,
+            wifi.status(),
+            sntp.time_sync().trusted(),
+            transport.open_connections(),
+            adapters::platform::memory_marks(),
+            sntp.time_sync().retry_state()};
   }
 };
 const ChipDiagSource diag_source;
@@ -128,8 +132,9 @@ int main() {
   static picoloco::adapters::spotify::UpstreamDispatcher dispatcher(
       recorder, scheduler, tokens, poller, commands, config_store, config_store, mongoose_clock,
       usb_log);
-  static picoloco::adapters::http::ConsoleServer console(
-      mgr, model, poller, commands, mongoose_clock, log_ring, upstream_outcomes, diag_source);
+  static picoloco::adapters::http::ConsoleServer console(mgr, model, poller, tokens, commands,
+                                                         mongoose_clock, log_ring,
+                                                         upstream_outcomes, diag_source);
 
   mg_mgr_init(&mgr);
   if (!console.start(picoloco_web_files, kConsoleUrl)) {

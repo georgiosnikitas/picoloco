@@ -74,12 +74,13 @@ void reply_error(mg_connection* c, core::ApiError error, std::uint32_t retry_aft
 }  // namespace
 
 ConsoleServer::ConsoleServer(mg_mgr& mgr, const core::PlaybackModel& model, core::Poller& poller,
-                             core::CommandQueue& commands, const ports::Clock& clock,
-                             const core::LogRing& log, const core::UpstreamOutcomes& outcomes,
-                             const DiagSource& diag)
+                             const core::TokenManager& tokens, core::CommandQueue& commands,
+                             const ports::Clock& clock, const core::LogRing& log,
+                             const core::UpstreamOutcomes& outcomes, const DiagSource& diag)
     : mgr_(mgr),
       model_(model),
       poller_(poller),
+      tokens_(tokens),
       commands_(commands),
       clock_(clock),
       log_(log),
@@ -134,6 +135,9 @@ void ConsoleServer::accept(mg_connection* c) {
 }
 
 void ConsoleServer::answer(mg_connection* c, mg_http_message& request) {
+  // A rate-limit wait may have ended since the last main-loop pass; every
+  // answer reads the status as it stands now.
+  poller_.tick(clock_.now_ms());
   const std::optional<core::CommandKind> transport = transport_kind(request.uri);
   if (mg_strcmp(request.uri, mg_str("/api/state")) == 0 &&
       mg_strcmp(request.method, mg_str("GET")) == 0) {
@@ -173,7 +177,7 @@ void ConsoleServer::queue_transport(mg_connection* c, core::CommandKind kind) {
   const std::optional<core::ApiError> refused =
       core::check_transport(model_.status(), core::active_device(model_));
   if (refused) {
-    reply_error(c, *refused, model_.retry_after_s());
+    reply_error(c, *refused, model_.retry_after_s(clock_.now_ms()));
     return;
   }
   const core::CommandQueue::Accepted accepted = commands_.enqueue(kind, clock_.now_ms());
@@ -197,7 +201,7 @@ void ConsoleServer::queue_device(mg_connection* c, const mg_http_message& reques
   const std::optional<core::ApiError> refused =
       core::check_device(model_.status(), core::find_device(model_, target));
   if (refused) {
-    reply_error(c, *refused, model_.retry_after_s());
+    reply_error(c, *refused, model_.retry_after_s(clock_.now_ms()));
     return;
   }
   const core::CommandQueue::Accepted accepted = commands_.enqueue_device(target, clock_.now_ms());
@@ -222,7 +226,7 @@ void ConsoleServer::queue_volume(mg_connection* c, const mg_http_message& reques
   const std::optional<core::ApiError> refused =
       core::check_volume(model_.status(), core::active_device(model_), model_.volume());
   if (refused) {
-    reply_error(c, *refused, model_.retry_after_s());
+    reply_error(c, *refused, model_.retry_after_s(clock_.now_ms()));
     return;
   }
   const core::CommandQueue::Accepted accepted = commands_.enqueue_volume(*level, clock_.now_ms());
@@ -246,8 +250,10 @@ void ConsoleServer::sync(mg_connection* c) {
 // the inbound ones.
 void ConsoleServer::diagnose(mg_connection* c) {
   const PlatformFacts facts = diag_.facts();
+  const DiagBackoff backoff{poller_.rate_limit_retry(), facts.time_sync, tokens_.retry_state(),
+                            poller_.playback_retry(), poller_.devices_retry()};
   const DiagJson report{
-      clock_.now_ms(), facts, model_.status(), open_connections(), outcomes_, log_};
+      clock_.now_ms(), facts, model_.status(), backoff, open_connections(), outcomes_, log_};
   mg_http_reply(c, kOk, kJsonHeaders, "%M", print_diag_json, &report);
 }
 

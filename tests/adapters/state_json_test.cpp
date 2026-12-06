@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <gtest/gtest.h>
 
@@ -162,14 +163,42 @@ TEST_F(StateJsonTest, AgeCountsFromTheLastSuccess) {
 
 TEST_F(StateJsonTest, InactiveDeviceAndUnknownVolumePrintNull) {
   playing();
-  reply_.device->active = false;
   reply_.volume_percent.reset();
   finish(1000);
-  const std::string text = print(1000);
-  EXPECT_EQ(spotify::json_token(std::string_view(text), "$.active_device_id"), "null");
-  EXPECT_EQ(spotify::json_token(std::string_view(text), "$.volume"),
-            R"({"supported":true,"percent":null})");
-  EXPECT_EQ(spotify::json_token(std::string_view(text), "$.devices[0].active"), "false");
+  EXPECT_EQ(token_at(print(1000), "$.volume"), R"({"supported":true,"percent":null})");
+
+  // Without an active device there is no track, no progress and no volume.
+  reply_.device->active = false;
+  finish(3500);
+  const std::string text = print(3500);
+  EXPECT_EQ(token_at(text, "$.status"), R"("no_active_device")");
+  EXPECT_EQ(token_at(text, "$.track"), "null");
+  EXPECT_EQ(token_at(text, "$.progress_ms"), "0");
+  EXPECT_EQ(token_at(text, "$.active_device_id"), "null");
+  EXPECT_EQ(token_at(text, "$.volume"), R"({"supported":false,"percent":null})");
+  EXPECT_EQ(token_at(text, "$.devices[0].active"), "false");
+}
+
+TEST_F(StateJsonTest, RetryAfterCountsTheSharedWaitDownOnlyWhileRateLimited) {
+  playing();
+  finish(1000);
+  poller_.rate_limited(8, 3500, 0);
+  EXPECT_EQ(token_at(print(4000), "$.status"), R"("rate_limited")");
+  for (const auto& [now_ms, left] : {std::pair<std::uint64_t, std::string_view>{4000, "8"},
+                                     {4600, "7"},
+                                     {11499, "1"},
+                                     {11500, "0"}}) {
+    EXPECT_EQ(token_at(print(now_ms), "$.retry_after_s"), left) << now_ms;
+  }
+  poller_.tick(11500);
+  EXPECT_EQ(token_at(print(11500), "$.status"), R"("playing")");
+  EXPECT_EQ(token_at(print(11500), "$.retry_after_s"), "0");
+
+  // A blocked status shows 0, even with a wait pending.
+  poller_.rate_limited(30, 12000, 0);
+  poller_.authorization_expired();
+  EXPECT_EQ(token_at(print(12000), "$.status"), R"("auth_expired")");
+  EXPECT_EQ(token_at(print(12000), "$.retry_after_s"), "0");
 }
 
 TEST_F(StateJsonTest, EmptyStringsPrintAsEmptyStrings) {

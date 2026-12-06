@@ -2,10 +2,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 #include "core/backoff.hpp"
 #include "core/provisioned_config.hpp"
+#include "core/retry_state.hpp"
 #include "core/secret.hpp"
 
 namespace picoloco::core {
@@ -43,8 +45,9 @@ class TokenManager {
     std::uint32_t expires_in_s = 0;
     // kGranted only; empty when the reply omits it.
     std::string_view refresh_token;
-    // kRateLimited only.
-    std::uint32_t retry_after_s = 0;
+    // kRateLimited only: the Retry-After value, unclamped, or none when the
+    // 429 gave no usable one.
+    std::optional<std::uint32_t> retry_after_s;
   };
 
   enum class Renewal : std::uint8_t { kRenewed, kFailed, kRateLimited, kAuthExpired };
@@ -66,7 +69,8 @@ class TokenManager {
   // access token, adopts a differing refresh token and resets the Backoff.
   // Anything else leaves both tokens as they were, except kInvalidGrant, which
   // wipes both and latches auth_expired(). A failure waits a Backoff delay
-  // drawn with `random`; a rate limit waits the clamped Retry-After instead.
+  // drawn with `random`; a rate limit waits the clamped Retry-After instead,
+  // leaving the Backoff alone, or a Backoff delay when it gave none.
   Renewal refresh_finished(const Reply& reply, std::uint64_t now_ms, std::uint32_t random);
 
   // An API request got a 401: the access token is dropped, so a renewal is due.
@@ -78,8 +82,12 @@ class TokenManager {
   // Spotify revoked the authorization; nothing is sent for the rest of the boot.
   bool auth_expired() const { return auth_expired_; }
 
-  // The wait, in seconds, that the last kRateLimited applied.
+  // The wait that the last kRateLimited applied, in whole seconds rounded up.
   std::uint32_t retry_after_s() const { return retry_after_s_; }
+
+  // The renewal's retry schedule: its consecutive Backoff failures, and when
+  // the next renewal may go.
+  RetryState retry_state() const { return {backoff_.failures(), retry_at_ms_}; }
 
   const AccessToken& access_token() const { return access_token_; }
   const RefreshToken& refresh_token() const { return refresh_token_; }

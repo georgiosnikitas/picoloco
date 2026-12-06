@@ -1,4 +1,4 @@
-// The console's browser rows (stories 1.6 to 1.11), run by ctest as
+// The console's browser rows (stories 1.6 to 1.12), run by ctest as
 // `web_console` with `node --test`. The console runs against a small fake
 // DOM, fake timers and a fake fetch, so no browser is needed.
 
@@ -38,8 +38,17 @@ import {
 } from "../../web/devices.mjs";
 import { elapsedMs, formatClock, progressView, spokenClock } from "../../web/progress.mjs";
 import { SYNC_URL, postSync } from "../../web/modes.mjs";
+import {
+  RECOVERY_COPY,
+  RETRY_MAX_MS,
+  UNREACHABLE,
+  readDelay,
+  recoveryToast,
+  slowDownText,
+  unreachableSnapshot,
+} from "../../web/recovery.mjs";
 import { createSimulator } from "../../web/simulator.mjs";
-import { COPY, activeDevice, viewOf } from "../../web/snapshot.mjs";
+import { COPY, activeDevice, restrictedText as stageRestrictedText, viewOf } from "../../web/snapshot.mjs";
 import {
   COMMAND_TIMEOUT_MS,
   RESTART_MARGIN_MS,
@@ -460,6 +469,22 @@ async function nextPoll(env) {
   await polls[0].callback();
 }
 
+// The reads scheduled and not yet started, whatever their delay: the
+// console schedules each read as its own poll().
+function pendingReads(env) {
+  return env.timeouts.filter((timer) => !timer.cleared && timer.callback.name === "poll");
+}
+
+// Fires the one scheduled read, whatever its delay, waits for it to settle,
+// and returns how long it was scheduled to wait.
+async function nextRead(env) {
+  const reads = pendingReads(env);
+  assert.equal(reads.length, 1, "exactly one read is scheduled");
+  reads[0].cleared = true;
+  await reads[0].callback();
+  return reads[0].ms;
+}
+
 // A started console whose first read answers with `first`. The toast that
 // first snapshot brings is dismissed, so a test sees only the ones after it.
 async function started(first = snapshot(), { at = 0 } = {}) {
@@ -563,6 +588,75 @@ test("status copy follows the state patterns", () => {
   assert.deepEqual(lines({ status: "playing", track: null }), ["—", ""]);
   assert.deepEqual(lines({ status: "paused", track: null }), ["—", ""]);
   assert.deepEqual(COPY.noTrack, { title: "—", artist: "" });
+  for (const status of ["offline", "spotify_unavailable"]) {
+    assert.deepEqual(lines({ status }), ["Spotify isn't responding", "Retrying…"], status);
+  }
+  assert.deepEqual(lines({ status: "no_active_device", track: null }), [
+    "Spotify Idle",
+    "No speaker is active — pick one below.",
+  ]);
+  // The track's lines while rate limited, as for any other status.
+  assert.deepEqual(lines({ status: "rate_limited" }), ["Placeholder Track", "Placeholder Artist One, Placeholder Artist Two"]);
+  assert.deepEqual(lines({ status: "unknown" }), ["Placeholder Track", "Placeholder Artist One, Placeholder Artist Two"]);
+});
+
+test("the stage's lines name a failure in red, and a restricted active device", () => {
+  const view = (overrides, unreachable) => {
+    const { title, artist, error, playing, label } = viewOf(overrides === null ? null : snapshot(overrides), unreachable);
+    return { title, artist, error, playing, label };
+  };
+  const paused = { playing: false, label: "Paused" };
+  // Unreachable, whatever the snapshot said, and before any.
+  for (const overrides of [null, {}, { status: "auth_expired" }]) {
+    assert.deepEqual(view(overrides, true), {
+      title: "Can't reach picoloco",
+      artist: "Check the Wi-Fi. Retrying…",
+      error: true,
+      ...paused,
+    });
+  }
+  for (const status of ["offline", "spotify_unavailable"]) {
+    assert.deepEqual(view({ status }), { title: "Spotify isn't responding", artist: "Retrying…", error: true, ...paused }, status);
+  }
+  for (const status of ["unprovisioned", "auth_expired"]) {
+    assert.deepEqual(
+      view({ status, track: null }),
+      { title: "Spotify needs re-authorizing", artist: "George has to update the Pico.", error: true, ...paused },
+      status,
+    );
+  }
+  for (const status of ["starting", "idle", "no_active_device", "paused", "rate_limited"]) {
+    assert.equal(view({ status }).error, false, status);
+  }
+  assert.deepEqual(view({}), {
+    title: "Placeholder Track",
+    artist: "Placeholder Artist One, Placeholder Artist Two",
+    error: false,
+    playing: true,
+    label: "Now Playing",
+  });
+
+  // A restricted active device takes the artist line, keeping the title, in
+  // the four statuses that can show one.
+  const kitchen = { id: "k", name: "Kitchen", type: "Speaker", active: true, restricted: true, supports_volume: false };
+  const restricted = (status, track = snapshot().track) => {
+    const { title, artist, error } = viewOf(snapshot({ status, track, devices: [kitchen] }));
+    return [title, artist, error];
+  };
+  for (const status of ["playing", "paused", "rate_limited"]) {
+    assert.deepEqual(restricted(status), ["Placeholder Track", "Kitchen can't be controlled from here.", false], status);
+  }
+  assert.deepEqual(restricted("idle", null), ["Spotify Idle", "Kitchen can't be controlled from here.", false]);
+  assert.deepEqual(restricted("playing", null), ["—", "Kitchen can't be controlled from here.", false]);
+  assert.deepEqual(restricted("offline"), ["Spotify isn't responding", "Retrying…", true]);
+  assert.deepEqual(restricted("no_active_device", null), ["Spotify Idle", "No speaker is active — pick one below.", false]);
+  // An inactive restricted device changes nothing.
+  const speaker = snapshot().devices[0];
+  assert.equal(
+    viewOf(snapshot({ devices: [speaker, { ...kitchen, active: false }] })).artist,
+    "Placeholder Artist One, Placeholder Artist Two",
+  );
+  assert.equal(stageRestrictedText, restrictedText, "the Devices card says the same");
 });
 
 test("idle clears the track, the pill and the progress", async () => {
@@ -602,34 +696,46 @@ test("each poll goes 2.5 s after the previous one settles, never two at once", a
   assert.ok(env.timeouts.filter((timer) => timer.ms === FETCH_TIMEOUT_MS).every((timer) => timer.cleared));
 });
 
-test("a failed read keeps the last render and the next poll still comes 2.5 s later", async () => {
-  const { el, env } = await started();
-  const before = shows(el);
-  for (const reply of [rejects(), failsWith(503), failsWith(404), notJson(), answers({ v: 2, status: "idle" }), answers(null)]) {
-    env.replies.push(reply);
-    await nextPoll(env);
-    assert.deepEqual(shows(el), before);
-    assert.equal(pendingPolls(env).length, 1);
-  }
-  env.replies.push(answers(IDLE));
-  await nextPoll(env);
-  assert.equal(el.trackTitle.textContent, "Spotify Idle");
+// The stage while the Pico can't be reached: the track's pill as last shown.
+const UNREACHABLE_STAGE = Object.freeze({
+  label: "Paused",
+  playing: false,
+  vinylOut: false,
+  spinning: false,
+  moving: false,
+  title: "Can't reach picoloco",
+  artist: "Check the Wi-Fi. Retrying…",
+  device: "Placeholder Speaker",
 });
 
-test("a read with no answer within 5 s is abandoned and the last render kept", async () => {
+test("any read that gives no snapshot makes the Pico unreachable, and the next read still comes 2.5 s later", async () => {
+  for (const reply of [rejects(), failsWith(503), failsWith(404), notJson(), answers({ v: 2, status: "idle" }), answers(null)]) {
+    const { el, env } = await started();
+    env.replies.push(reply);
+    assert.equal(await nextRead(env), POLL_DELAY_MS);
+    assert.deepEqual(shows(el), UNREACHABLE_STAGE);
+    assert.ok(el.trackArtist.classes.has("is-error"), "the artist line is red");
+    assert.equal(pendingPolls(env).length, 1, "the first failure waits 2.5 s");
+    env.replies.push(answers(IDLE));
+    await nextPoll(env);
+    assert.equal(el.trackTitle.textContent, "Spotify Idle");
+    assert.equal(el.trackArtist.classes.has("is-error"), false);
+  }
+});
+
+test("a read with no answer within 5 s is abandoned, and the Pico is unreachable", async () => {
   const { el, env } = await started();
-  const before = shows(el);
   env.replies.push(hangs());
   const [poll] = pendingPolls(env);
   poll.cleared = true;
   const settled = poll.callback();
   const timeout = env.timeouts.find((timer) => timer.ms === FETCH_TIMEOUT_MS && !timer.cleared);
   assert.ok(timeout, "the read has a 5 s timeout");
-  assert.equal(pendingPolls(env).length, 0, "no poll while one is in flight");
+  assert.equal(pendingReads(env).length, 0, "no read while one is in flight");
   timeout.callback();
   await settled;
   assert.ok(env.requests.at(-1).options.signal.aborted);
-  assert.deepEqual(shows(el), before);
+  assert.deepEqual(shows(el), UNREACHABLE_STAGE);
   assert.equal(pendingPolls(env).length, 1);
 });
 
@@ -1620,11 +1726,17 @@ test("each type gets its icon, in any case, and anything else is a speaker", () 
 
 test("cards are disabled unless the status lets a device be picked, and without an ID unless active", async () => {
   const selectable = ["idle", "no_active_device", "paused", "playing", "spotify_unavailable"];
-  for (const status of [...selectable, "offline", "rate_limited", "auth_expired", "unprovisioned"]) {
+  for (const status of [...selectable, "offline", "rate_limited", UNREACHABLE]) {
     const { el } = await started(snapshot({ status, devices: [SPEAKER, PHONE, KITCHEN] }));
     const enabled = selectable.includes(status);
     assert.deepEqual(cards(el).map((card) => card.disabled), [!enabled, !enabled, !enabled], status);
     assert.equal(canSelect(snapshot({ status })), enabled, status);
+  }
+  // Unprovisioned or not authorized, the Pico lists none.
+  for (const status of ["auth_expired", "unprovisioned"]) {
+    const { el } = await started(snapshot({ status, devices: [SPEAKER, PHONE, KITCHEN] }));
+    assert.equal(cards(el).length, 0, status);
+    assert.equal(canSelect(snapshot({ status })), false, status);
   }
   assert.equal(canSelect(null), false);
 
@@ -1909,6 +2021,10 @@ test("the card's state rules", () => {
   assert.deepEqual(gridState(IDLE), { kind: "empty", text: DEVICE_COPY.none, badge: "0 available" });
   assert.deepEqual(gridState(snapshot({ devices: undefined })), { kind: "empty", text: DEVICE_COPY.none, badge: "0 available" });
   assert.deepEqual(gridState(LISTED), { kind: "cards", text: "", badge: "3 available" });
+  for (const status of ["auth_expired", "unprovisioned"]) {
+    assert.deepEqual(gridState(snapshot({ status, devices: [] })), { kind: "blocked", text: "", badge: "" }, status);
+    assert.deepEqual(gridState(snapshot({ status, devices: [SPEAKER] })), { kind: "blocked", text: "", badge: "" }, status);
+  }
   assert.equal(countText(1), "1 available");
 
   // The meta line is the first that applies: Restricted, Connecting…, Active, the type.
@@ -2993,6 +3109,7 @@ function modeView(el) {
 const LIVE_VIEW = Object.freeze({ pill: "Live", mauvePill: true, live: "true", simulator: "false", tag: false });
 const SIMULATOR_VIEW = Object.freeze({ pill: "Simulator", mauvePill: false, live: "false", simulator: "true", tag: true });
 const CONNECTED = Object.freeze({ text: "Connected to Live Pico API", led: "led led-mauve", visible: true });
+const BACK_ONLINE = Object.freeze({ text: "Back online", led: "led led-green", visible: true });
 const SIMULATOR_ACTIVE = Object.freeze({ text: "Simulator mode active", led: "led led-green", visible: true });
 const SIM_NAMES = ["MacBook Pro M4", "Living Room Sonos", "iPhone 15", "Desk Audio", "Lounge TV", "Kitchen Speaker"];
 
@@ -3027,15 +3144,40 @@ test("every load starts in Live and says Connected to Live Pico API once, after 
   assert.equal(el.btnSyncState.disabled, false);
 });
 
-test("a failed read toasts nothing, and the first snapshot after it says Connected", async () => {
+test("a failed first read toasts nothing and shows the first load unreachable, and the snapshot after it says Back online instead of Connected", async () => {
   const doc = fakeDocument();
   const env = fakeEnv();
   env.replies.push(rejects());
   await createConsole(doc, env).start();
-  assert.equal(toast(doc.el).text, "");
+  const { el } = doc;
+  assert.equal(toast(el).text, "");
+  assert.deepEqual(shows(el), {
+    label: "Paused",
+    playing: false,
+    vinylOut: false,
+    spinning: false,
+    moving: false,
+    title: "Can't reach picoloco",
+    artist: "Check the Wi-Fi. Retrying…",
+    device: "No Active Device",
+  });
+  assert.ok(el.trackArtist.classes.has("is-error"));
+  // Otherwise as on first load.
+  assert.equal(el.deviceState.textContent, "Looking for devices…");
+  assert.equal(el.deviceState.hidden, false);
+  assert.equal(cards(el).length, 0);
+  assert.deepEqual(KEY_IDS.map((id) => el[id].disabled), [true, true, true]);
+  assert.deepEqual(volumeCard(el), UNAVAILABLE);
+  assert.deepEqual([el.timeElapsed.textContent, el.timeTotal.textContent], ["00:00", "00:00"]);
+
   env.replies.push(answers(snapshot()));
   await nextPoll(env);
-  assert.deepEqual(toast(doc.el), CONNECTED);
+  assert.deepEqual(toast(el), BACK_ONLINE);
+  assert.equal(el.trackTitle.textContent, "Placeholder Track");
+  dismissToast(el);
+  env.replies.push(answers(snapshot()));
+  await nextPoll(env);
+  assert.equal(toast(el).text, "", "it was connected all the same");
 });
 
 test("switching to Simulator aborts the Live read, ignores the late Live replies and shows the Simulator at once", async () => {
@@ -3496,7 +3638,7 @@ test("a pointer click blurs the dock, mode and Sync buttons; a keyboard click ke
 // --- Diagnostics drawer ---------------------------------------------------------
 
 const SIMULATOR_BANNER = "Simulator: demo tracks and outputs run in this page. Nothing is sent to picoloco.local.";
-const READ_FAILED_TAIL = "The console keeps showing the last state and keeps reading.";
+const READ_FAILED_TAIL = "The console keeps trying, waiting longer after each failure, up to 30 s.";
 // The banner's copy for each red or peach status, as the Design Notes give it.
 const STATUS_BANNERS = Object.freeze({
   starting: "The Pico is starting: it waits for Wi-Fi, the time sync and its first Spotify poll.",
@@ -3504,7 +3646,7 @@ const STATUS_BANNERS = Object.freeze({
     "The Pico has no Spotify settings (unprovisioned). On the PC, run tools/auth_helper.py, then rebuild the pico2_w preset and flash the new UF2.",
   auth_expired:
     "Spotify rejected the Pico's authorization (auth_expired). On the PC, run tools/auth_helper.py again, then rebuild the pico2_w preset and flash the new UF2.",
-  offline: "The Pico has no internet path (offline): DNS, the time sync or the connection fails. It keeps retrying.",
+  offline: "The Pico has no internet path (offline): DNS or the connection to Spotify fails. It keeps retrying.",
   spotify_unavailable: "Spotify isn't answering the Pico (spotify_unavailable). It keeps retrying.",
 });
 
@@ -3674,7 +3816,7 @@ test("a failed read turns the pill and banner red; once a read succeeds the bann
     assert.deepEqual([shown.pill, shown.pillTone], [pill, pillTone], detail);
     assert.deepEqual([shown.banner, shown.bannerTone], [`GET /api/state failed: ${detail}. ${READ_FAILED_TAIL}`, "err"], detail);
     assert.equal(shown.lastError, `Last error: GET /api/state failed: ${detail}.`, detail);
-    assert.equal(el.trackTitle.textContent, "Placeholder Track", "the main surface keeps the last state");
+    assert.equal(el.trackTitle.textContent, "Can't reach picoloco", "the main surface says so");
     assert.equal(shown.route, "GET /api/state · 200", detail);
     assert.equal(shown.payload, read === null ? before.payload : JSON.stringify(read, null, 2), detail);
 
@@ -3688,17 +3830,17 @@ test("a failed read turns the pill and banner red; once a read succeeds the bann
 test("only the first failed read of a run is the last error, while the banner follows the latest", async () => {
   const { el, env } = await started();
   env.replies.push(rejects());
-  await nextPoll(env);
+  await nextRead(env);
   env.replies.push(failsWith(503));
-  await nextPoll(env);
+  await nextRead(env);
   assert.equal(drawer(el).banner, `GET /api/state failed: HTTP 503. ${READ_FAILED_TAIL}`);
   assert.equal(drawer(el).lastError, "Last error: GET /api/state failed: no answer.");
 
   // After a success, the next failure is the first of a new run.
   env.replies.push(answers(snapshot()));
-  await nextPoll(env);
+  await nextRead(env);
   env.replies.push(notJson());
-  await nextPoll(env);
+  await nextRead(env);
   assert.equal(drawer(el).lastError, "Last error: GET /api/state failed: not a v1 snapshot.");
 });
 
@@ -3953,6 +4095,373 @@ test("JSON tokens join to the printed JSON, each with its kind, punctuation merg
   assert.deepEqual(jsonTokens({}), [{ text: "{}", kind: "" }]);
 });
 
+// --- Recovery -----------------------------------------------------------------
+
+// The delays of the reads scheduled now.
+function readDelays(env) {
+  return pendingReads(env).map((timer) => timer.ms);
+}
+
+const SLOW_DOWN_8 = Object.freeze({
+  text: "Spotify asked us to slow down — retrying in 8s.",
+  led: "led led-peach",
+  visible: true,
+});
+
+test("a read that fails while playing makes the Pico unreachable: red lines, every control disabled, progress frozen, the vinyl tucked", async () => {
+  const { doc, el, env } = await startedVolume(snapshot({ progress_ms: 57500, devices: [SPEAKER, PHONE, KITCHEN] }));
+  const tick = env.intervals[0].callback;
+  env.nowMs = 2500;
+  tick();
+  assert.equal(el.timeElapsed.textContent, "01:00");
+  const cover = el.albumCoverImage.src;
+  env.replies.push(rejects());
+  assert.equal(await nextRead(env), POLL_DELAY_MS);
+
+  assert.deepEqual(shows(el), UNREACHABLE_STAGE);
+  assert.ok(el.trackArtist.classes.has("is-error"));
+  assert.deepEqual(KEY_IDS.map((id) => el[id].disabled), [true, true, true]);
+  assert.deepEqual(volumeCard(el), UNAVAILABLE);
+  assert.deepEqual(cards(el).map((card) => card.disabled), [true, true, true]);
+  assert.deepEqual(cards(el).map((card) => face(card).name), [SPEAKER.name, PHONE.name, KITCHEN.name], "the list as last shown");
+  assert.equal(el.deviceCountBadge.textContent, "3 available");
+  assert.equal(el.albumCoverImage.src, cover, "the cover as last shown");
+  for (const now of [3500, 10000, 60000]) {
+    env.nowMs = now;
+    tick();
+    assert.equal(el.timeElapsed.textContent, "01:00", `at ${now}`);
+  }
+  assert.equal(el.progressRail.getAttribute("aria-valuetext"), "1:00 of 11:53");
+
+  // No key, shortcut, mute or card sends anything.
+  const count = env.requests.length;
+  el.btnNext.click(1);
+  doc.keydown({ key: " ", code: "Space" });
+  doc.keydown({ key: "m", code: "KeyM" });
+  cards(el)[1].click(1);
+  pointer(el, "pointerdown", 30);
+  pointer(el, "pointerup", 30);
+  await flush();
+  assert.equal(env.requests.length, count);
+  assert.deepEqual(readDelays(env), [POLL_DELAY_MS], "the next read comes 2.5 s later");
+});
+
+test("failed reads back off from 2.5 s to 30 s, a Sync or showing the tab reads at once, and a snapshot brings 2.5 s back", async () => {
+  const { doc, el, env } = await started();
+  const waits = [];
+  for (let i = 0; i < 6; i += 1) {
+    env.replies.push(rejects());
+    await nextRead(env);
+    waits.push(...readDelays(env));
+  }
+  assert.deepEqual(waits, [2500, 5000, 10000, 20000, 30000, 30000]);
+  assert.deepEqual(urlsSince(env, 0).filter((url) => url === STATE_URL).length, 7);
+
+  // A Sync goes at once, and its failed read keeps the longest wait.
+  env.repliesTo(SYNC_URL).push(syncs());
+  env.replies.push(rejects());
+  el.btnSyncState.click(1);
+  assert.deepEqual(readDelays(env), [0]);
+  await nextRead(env);
+  assert.deepEqual(readDelays(env), [RETRY_MAX_MS]);
+
+  // So does showing the tab again.
+  doc.setHidden(true);
+  doc.setHidden(false);
+  assert.deepEqual(readDelays(env), [0]);
+  env.replies.push(answers(snapshot()));
+  await nextRead(env);
+  assert.deepEqual(readDelays(env), [POLL_DELAY_MS]);
+});
+
+test("the first snapshot after failed reads says Back online, keeps the last error, and reads go every 2.5 s again", async () => {
+  const { el, env } = await started();
+  env.replies.push(rejects());
+  await nextRead(env);
+  env.replies.push(failsWith(503));
+  await nextRead(env);
+  dismissToast(el);
+  env.replies.push(answers(snapshot()));
+  assert.equal(await nextRead(env), 5000);
+  assert.deepEqual(shows(el), {
+    label: "Now Playing",
+    playing: true,
+    vinylOut: true,
+    spinning: true,
+    moving: true,
+    title: "Placeholder Track",
+    artist: "Placeholder Artist One, Placeholder Artist Two",
+    device: "Placeholder Speaker",
+  });
+  assert.equal(el.trackArtist.classes.has("is-error"), false);
+  assert.deepEqual(KEY_IDS.map((id) => el[id].disabled), [false, false, false]);
+  assert.deepEqual(toast(el), BACK_ONLINE);
+  assert.equal(drawer(el).lastError, "Last error: GET /api/state failed: no answer.");
+  assert.deepEqual(readDelays(env), [POLL_DELAY_MS]);
+
+  dismissToast(el);
+  env.replies.push(answers(snapshot()));
+  await nextPoll(env);
+  assert.equal(toast(el).text, "", "only once");
+});
+
+test("Back online comes after the settle toasts of its snapshot", async () => {
+  const { el, env } = await accepted("btnNext", 1);
+  env.replies.push(rejects());
+  await nextRead(env);
+  assert.deepEqual(busy(el), ["btnNext"], "still pending");
+  env.replies.push(answers(withCommand({ track: OTHER_TRACK, progress_ms: 0 }, 1, "next", "done")));
+  await nextRead(env);
+  assert.deepEqual(busy(el), [], "Next was confirmed");
+  assert.deepEqual(toast(el), BACK_ONLINE);
+});
+
+test("Spotify failing shows Spotify isn't responding in red, with keys, mute and fader disabled, then Back online", async () => {
+  for (const status of ["spotify_unavailable", "offline"]) {
+    const { el, env } = await startedVolume(snapshot());
+    env.replies.push(answers(snapshot({ status })));
+    await nextPoll(env);
+    assert.deepEqual([el.trackTitle.textContent, el.trackArtist.textContent], ["Spotify isn't responding", "Retrying…"], status);
+    assert.ok(el.trackArtist.classes.has("is-error"), status);
+    assert.equal(el.playbackStatusLabel.textContent, "Paused", status);
+    assert.deepEqual(KEY_IDS.map((id) => el[id].disabled), [true, true, true], status);
+    assert.deepEqual(volumeCard(el), UNAVAILABLE, status);
+    assert.equal(toast(el).text, "", `${status}: no toast as it begins`);
+    assert.deepEqual(readDelays(env), [POLL_DELAY_MS], `${status}: the Pico answered, so no backoff`);
+
+    env.replies.push(answers(snapshot()));
+    await nextPoll(env);
+    assert.deepEqual(toast(el), BACK_ONLINE, status);
+    assert.equal(el.trackArtist.classes.has("is-error"), false, status);
+  }
+});
+
+test("auth_expired asks for re-authorizing in red, disables every control, shows no Devices line, and reads on every 2.5 s", async () => {
+  const { el, env } = await startedVolume(snapshot());
+  const expired = snapshot({
+    status: "auth_expired",
+    track: null,
+    progress_ms: 0,
+    active_device_id: null,
+    volume: { supported: false, percent: null },
+    devices: [],
+  });
+  env.replies.push(answers(expired));
+  await nextPoll(env);
+  assert.deepEqual([el.trackTitle.textContent, el.trackArtist.textContent], ["Spotify needs re-authorizing", "George has to update the Pico."]);
+  assert.ok(el.trackArtist.classes.has("is-error"));
+  assert.deepEqual(KEY_IDS.map((id) => el[id].disabled), [true, true, true]);
+  assert.deepEqual(volumeCard(el), UNAVAILABLE);
+  assert.equal(cards(el).length, 0);
+  assert.deepEqual([el.deviceState.hidden, el.deviceState.textContent, el.deviceCountBadge.textContent], [true, "", ""]);
+  assert.equal(toast(el).text, "");
+  for (let i = 0; i < 3; i += 1) {
+    assert.deepEqual(readDelays(env), [POLL_DELAY_MS]);
+    env.replies.push(answers(expired));
+    await nextPoll(env);
+  }
+});
+
+test("a rate limit that begins brings the peach slow-down toast once, and disables keys, mute, fader and cards", async () => {
+  const { el, env } = await startedVolume(LISTED);
+  env.replies.push(answers({ ...LISTED, status: "rate_limited", retry_after_s: 8 }));
+  await nextPoll(env);
+  assert.deepEqual(toast(el), SLOW_DOWN_8);
+  assert.deepEqual([el.trackTitle.textContent, el.trackArtist.textContent], [
+    "Placeholder Track",
+    "Placeholder Artist One, Placeholder Artist Two",
+  ]);
+  assert.equal(el.trackArtist.classes.has("is-error"), false);
+  assert.deepEqual(KEY_IDS.map((id) => el[id].disabled), [true, true, true]);
+  assert.deepEqual(volumeCard(el), UNAVAILABLE);
+  assert.deepEqual(cards(el).map((card) => card.disabled), [true, true, true]);
+  assert.equal(drawer(el).lastError, null, "a rate limit is no error");
+
+  dismissToast(el);
+  env.replies.push(answers({ ...LISTED, status: "rate_limited", retry_after_s: 5 }));
+  await nextPoll(env);
+  assert.equal(toast(el).text, "", "a second rate_limited snapshot brings none");
+  env.replies.push(answers(LISTED));
+  await nextPoll(env);
+  assert.equal(toast(el).text, "", "nor does its end: it was no error");
+  assert.deepEqual(KEY_IDS.map((id) => el[id].disabled), [false, false, false]);
+});
+
+test("a first snapshot that is rate limited brings the slow-down toast instead of Connected", async () => {
+  const doc = fakeDocument();
+  const env = fakeEnv();
+  env.replies.push(answers(snapshot({ status: "rate_limited", retry_after_s: 8 })));
+  await createConsole(doc, env).start();
+  assert.deepEqual(toast(doc.el), SLOW_DOWN_8);
+  dismissToast(doc.el);
+  env.replies.push(answers(snapshot()));
+  await nextPoll(env);
+  assert.equal(toast(doc.el).text, "", "it was connected all the same");
+});
+
+test("no active device says pick one below, with transport and volume disabled and the cards usable", async () => {
+  const { el } = await startedVolume(
+    snapshot({
+      status: "no_active_device",
+      track: null,
+      progress_ms: 0,
+      active_device_id: null,
+      volume: { supported: false, percent: null },
+      devices: [{ ...SPEAKER, active: false }, PHONE, KITCHEN],
+    }),
+  );
+  assert.deepEqual([el.trackTitle.textContent, el.trackArtist.textContent], ["Spotify Idle", "No speaker is active — pick one below."]);
+  assert.equal(el.trackArtist.classes.has("is-error"), false);
+  assert.equal(el.activeDeviceLabel.textContent, "No Active Device");
+  assert.deepEqual(KEY_IDS.map((id) => el[id].disabled), [true, true, true]);
+  assert.deepEqual(volumeCard(el), UNAVAILABLE);
+  assert.deepEqual(cards(el).map((card) => card.disabled), [false, false, false]);
+});
+
+test("playing on an active, restricted device says so on the artist line, with keys, mute and fader disabled and the other cards usable", async () => {
+  const kitchen = { ...KITCHEN, name: "Kitchen", active: true };
+  const { el } = await startedVolume(
+    snapshot({ devices: [{ ...SPEAKER, active: false }, PHONE, kitchen], active_device_id: kitchen.id }),
+  );
+  assert.deepEqual([el.trackTitle.textContent, el.trackArtist.textContent], ["Placeholder Track", "Kitchen can't be controlled from here."]);
+  assert.equal(el.trackArtist.classes.has("is-error"), false);
+  assert.equal(el.activeDeviceLabel.textContent, "Kitchen");
+  assert.deepEqual(KEY_IDS.map((id) => el[id].disabled), [true, true, true]);
+  assert.deepEqual(volumeCard(el), UNAVAILABLE);
+  assert.deepEqual(
+    cards(el).map((card) => [card.disabled, card.getAttribute("aria-disabled")]),
+    [
+      [false, null],
+      [false, null],
+      [false, "true"],
+    ],
+  );
+});
+
+test("while unreachable the Devices card keeps its line and badge as last shown", async () => {
+  const cases = [
+    [snapshot({ status: "starting", devices: [SPEAKER] }), "Looking for devices…", ""],
+    [snapshot({ status: "auth_expired", track: null, devices: [] }), "", ""],
+    [IDLE, DEVICE_COPY.none, "0 available"],
+  ];
+  for (const [first, text, badge] of cases) {
+    const { el, env } = await started(first);
+    env.replies.push(rejects());
+    await nextRead(env);
+    assert.equal(el.trackTitle.textContent, "Can't reach picoloco", first.status);
+    assert.deepEqual(
+      [el.deviceState.textContent, el.deviceState.hidden, el.deviceCountBadge.textContent, cards(el).length],
+      [text, text === "", badge, 0],
+      first.status,
+    );
+  }
+});
+
+test("a Sync's own toast gives way to Back online and to the slow-down toast on the same read", async () => {
+  const { el, env } = await started();
+  env.replies.push(rejects());
+  await nextRead(env);
+  env.repliesTo(SYNC_URL).push(syncs());
+  env.replies.push(answers(snapshot()));
+  el.btnSyncState.click(1);
+  await fire(env, 0);
+  assert.deepEqual(toast(el), BACK_ONLINE);
+
+  env.repliesTo(SYNC_URL).push(syncs());
+  env.replies.push(answers(snapshot({ status: "rate_limited", retry_after_s: 8 })));
+  el.btnSyncState.click(1);
+  await fire(env, 0);
+  assert.deepEqual(toast(el), SLOW_DOWN_8);
+
+  env.repliesTo(SYNC_URL).push(syncs());
+  env.replies.push(answers(snapshot({ status: "rate_limited", retry_after_s: 5 })));
+  el.btnSyncState.click(1);
+  await fire(env, 0);
+  assert.deepEqual(toast(el), SYNCED, "otherwise the Sync's own");
+});
+
+test("a switch from an unreachable Live shows the first-load state, then Simulator mode active, with the failed reads forgotten", async () => {
+  const { el, env } = await started();
+  for (let i = 0; i < 3; i += 1) {
+    env.replies.push(rejects());
+    await nextRead(env);
+  }
+  assert.deepEqual(readDelays(env), [10000]);
+  el.btnSimMode.click(1);
+  assert.deepEqual(shows(el), {
+    label: "Paused",
+    playing: false,
+    vinylOut: false,
+    spinning: false,
+    moving: false,
+    title: "Connecting…",
+    artist: "picoloco.local",
+    device: "No Active Device",
+  });
+  assert.equal(el.trackArtist.classes.has("is-error"), false);
+  assert.deepEqual(readDelays(env), [0]);
+  await fire(env, 0);
+  assert.deepEqual(toast(el), SIMULATOR_ACTIVE);
+  assert.deepEqual(readDelays(env), [POLL_DELAY_MS], "the count was reset");
+
+  // Back in Live, a first failure waits 2.5 s again.
+  el.btnLiveMode.click(1);
+  env.replies.push(rejects());
+  await fire(env, 0);
+  assert.equal(el.trackTitle.textContent, "Can't reach picoloco");
+  assert.deepEqual(readDelays(env), [POLL_DELAY_MS]);
+});
+
+test("readDelay doubles from the first delay with each failure after the first, up to 30 s", () => {
+  assert.deepEqual(
+    [0, 1, 2, 3, 4, 5, 6, 7, 100].map((failures) => readDelay(failures, POLL_DELAY_MS)),
+    [2500, 2500, 5000, 10000, 20000, 30000, 30000, 30000, 30000],
+  );
+  assert.equal(RETRY_MAX_MS, 30000);
+  assert.equal(readDelay(3, 1000), 4000);
+  assert.equal(readDelay(Number.MAX_SAFE_INTEGER, POLL_DELAY_MS), RETRY_MAX_MS);
+});
+
+test("unreachableSnapshot keeps the snapshot with its progress frozen where it showed, under a status no rule accepts", () => {
+  const playing = snapshot({ progress_ms: 57500, age_ms: 500 });
+  const frozen = unreachableSnapshot(playing, 2000);
+  assert.deepEqual(frozen, { ...playing, status: UNREACHABLE, progress_ms: 60000, age_ms: 0 });
+  assert.equal(playing.status, "playing", "the snapshot itself is left alone");
+  assert.equal(elapsedMs(frozen, 60000), 60000, "it never moves");
+  assert.equal(unreachableSnapshot(snapshot({ status: "paused", progress_ms: 1000, age_ms: 500 }), 9000).progress_ms, 1000);
+  assert.equal(unreachableSnapshot(snapshot({ progress_ms: 712000 }), 9000).progress_ms, 713000, "capped at the duration");
+  assert.equal(unreachableSnapshot(IDLE, 9000).progress_ms, 0);
+  assert.equal(unreachableSnapshot(null, 0), null);
+  assert.deepEqual(eligibility(frozen), { prev: false, playPause: false, next: false });
+  assert.equal(availableLevel(frozen), null);
+  assert.equal(canSelect(frozen), false);
+});
+
+test("recoveryToast: Back online, then the slow-down toast, else none", () => {
+  const playing = snapshot();
+  const limited = snapshot({ status: "rate_limited", retry_after_s: 8 });
+  const back = { text: "Back online", tone: "green" };
+  const slow = { text: "Spotify asked us to slow down — retrying in 8s.", tone: "peach" };
+  assert.deepEqual(recoveryToast(true, null, playing), back);
+  assert.deepEqual(recoveryToast(true, unreachableSnapshot(playing, 0), playing), back);
+  for (const status of ERROR_STATUSES) {
+    assert.deepEqual(recoveryToast(false, snapshot({ status }), playing), back, status);
+    assert.equal(recoveryToast(true, playing, snapshot({ status })), null, `${status} is no recovery`);
+    assert.equal(recoveryToast(false, snapshot({ status: "offline" }), snapshot({ status })), null, status);
+  }
+  assert.deepEqual(recoveryToast(true, null, limited), back, "Back online goes first");
+  assert.deepEqual(recoveryToast(false, playing, limited), slow);
+  assert.deepEqual(recoveryToast(false, null, limited), slow);
+  assert.equal(recoveryToast(false, limited, limited), null);
+  assert.equal(recoveryToast(false, playing, playing), null);
+  assert.equal(recoveryToast(false, null, playing), null);
+  assert.deepEqual(recoveryToast(false, playing, snapshot({ status: "rate_limited", retry_after_s: undefined })), {
+    text: slowDownText(0),
+    tone: "peach",
+  });
+  assert.equal(RECOVERY_COPY.backOnline, "Back online");
+});
+
 // --- Local only and page structure -------------------------------------------
 
 test("the console loads nothing from outside the Pico", () => {
@@ -3967,6 +4476,7 @@ test("the console loads nothing from outside the Pico", () => {
     "index.html",
     "modes.mjs",
     "progress.mjs",
+    "recovery.mjs",
     "simulator.mjs",
     "snapshot.mjs",
     "transport.mjs",

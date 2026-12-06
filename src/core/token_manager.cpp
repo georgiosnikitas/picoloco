@@ -60,10 +60,16 @@ TokenManager::Renewal TokenManager::refresh_finished(const Reply& reply, std::ui
     case Reply::Kind::kInvalidGrant:
       latch();
       return Renewal::kAuthExpired;
-    case Reply::Kind::kRateLimited:
-      retry_after_s_ = std::clamp(reply.retry_after_s, kMinRetryAfterS, kMaxRetryAfterS);
-      retry_at_ms_ = now_ms + retry_after_s_ * kMsPerS;
+    case Reply::Kind::kRateLimited: {
+      const std::uint64_t wait_ms =
+          reply.retry_after_s
+              ? std::uint64_t{std::clamp(*reply.retry_after_s, kMinRetryAfterS, kMaxRetryAfterS)} *
+                    kMsPerS
+              : backoff_.next_delay_ms(random);
+      retry_after_s_ = static_cast<std::uint32_t>((wait_ms + kMsPerS - 1) / kMsPerS);
+      retry_at_ms_ = now_ms + wait_ms;
       return Renewal::kRateLimited;
+    }
     case Reply::Kind::kFailed:
       break;
   }

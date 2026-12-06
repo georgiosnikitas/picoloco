@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -212,9 +213,10 @@ TEST(TokenEndpointTest, InvalidGrantIsAClientErrorOtherThanTooManyRequests) {
   for (const int status : {400, 401, 403, 499}) {
     EXPECT_EQ(kind_of(status, invalid_grant), Kind::kInvalidGrant) << status;
   }
-  for (const int status : {200, 302, 429, 500, 503}) {
+  for (const int status : {200, 302, 500, 503}) {
     EXPECT_EQ(kind_of(status, invalid_grant), Kind::kFailed) << status;
   }
+  EXPECT_EQ(kind_of(429, invalid_grant), Kind::kRateLimited);
 }
 
 TEST(TokenEndpointTest, OtherClientErrorsFail) {
@@ -225,7 +227,7 @@ TEST(TokenEndpointTest, OtherClientErrorsFail) {
   EXPECT_EQ(kind_of(400, ""), Kind::kFailed);
 }
 
-TEST(TokenEndpointTest, RateLimitNeedsARetryAfterOfOneToNineDigits) {
+TEST(TokenEndpointTest, AnyRateLimitIsRateLimitedWithARetryAfterOfOneToNineDigitsOrNone) {
   struct Usable {
     std::string_view header;
     std::uint32_t seconds;
@@ -237,10 +239,14 @@ TEST(TokenEndpointTest, RateLimitNeedsARetryAfterOfOneToNineDigits) {
   }
   for (const std::string_view header :
        {"1234567890", "", "12s", "-1", "1.5", "Wed, 21 Oct 2026 07:28:00 GMT"}) {
-    EXPECT_EQ(kind_of(429, "", "Retry-After: " + std::string(header) + "\r\n"), Kind::kFailed)
-        << header;
+    const Parsed parsed(429, "", "Retry-After: " + std::string(header) + "\r\n");
+    EXPECT_EQ(parsed.reply.kind, Kind::kRateLimited) << header;
+    EXPECT_EQ(parsed.reply.retry_after_s, std::nullopt) << header;
   }
-  EXPECT_EQ(kind_of(429, fixture("token_invalid_grant.json")), Kind::kFailed);
+  const Parsed without(429, fixture("token_granted.json"));
+  EXPECT_EQ(without.reply.kind, Kind::kRateLimited);
+  EXPECT_EQ(without.reply.retry_after_s, std::nullopt);
+  EXPECT_TRUE(without.reply.access_token.empty()) << "its body is never read";
 }
 
 TEST(TokenEndpointTest, ServerErrorsFail) {

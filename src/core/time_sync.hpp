@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "core/backoff.hpp"
+#include "core/retry_state.hpp"
 
 namespace picoloco::core {
 
@@ -23,6 +24,9 @@ class TimeSync {
 
   bool in_flight() const { return in_flight_; }
   bool trusted() const { return trusted_; }
+
+  // The failures since the last success, and when the next attempt is due.
+  RetryState retry_state() const { return {backoff_.failures(), next_attempt_ms_}; }
 
  private:
   Backoff backoff_;

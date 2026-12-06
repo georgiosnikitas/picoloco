@@ -32,7 +32,7 @@ export const DIAG_COPY = Object.freeze({
     "The Pico has no Spotify settings (unprovisioned). On the PC, run tools/auth_helper.py, then rebuild the pico2_w preset and flash the new UF2.",
   auth_expired:
     "Spotify rejected the Pico's authorization (auth_expired). On the PC, run tools/auth_helper.py again, then rebuild the pico2_w preset and flash the new UF2.",
-  offline: "The Pico has no internet path (offline): DNS, the time sync or the connection fails. It keeps retrying.",
+  offline: "The Pico has no internet path (offline): DNS or the connection to Spotify fails. It keeps retrying.",
   spotify_unavailable: "Spotify isn't answering the Pico (spotify_unavailable). It keeps retrying.",
   noReply: "No reply yet",
   noAnswer: "no answer",
@@ -102,7 +102,7 @@ export function bannerOf({ mode, snapshot, readFailure, retryLeftS }) {
   }
   if (readFailure !== null) {
     return {
-      text: `GET /api/state failed: ${readFailure}. The console keeps showing the last state and keeps reading.`,
+      text: `GET /api/state failed: ${readFailure}. The console keeps trying, waiting longer after each failure, up to 30 s.`,
       tone: RED,
     };
   }

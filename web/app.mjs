@@ -7,14 +7,19 @@
 // until a later snapshot shows that device active, reports a failure, or
 // 10 s pass. The fader and the mute key show a new level at once, send it,
 // and keep it pending until a later snapshot confirms it, reports a failure,
-// or 10 s pass. The Debug dock opens a drawer with ↻ Sync, which asks the
-// Pico to poll Spotify now, and the Live / Simulator switch: Simulator swaps
-// the Pico for a fake in the page, so nothing reaches the network. Every load
-// starts in Live. Each mode's requests go through one inspecting fetch, so
-// the dock's status pill shows the last exchange, the drawer's banner the
-// connection and the last error, which outlasts its toast, and Last Payload
-// the last body, syntax-colored; none of them is a live region. Everything it
-// loads comes from the Pico, except track artwork.
+// or 10 s pass. A read that gives no snapshot makes the Pico unreachable
+// until one does: the stage says so in red, every control is disabled,
+// progress freezes, and the reads back off from 2.5 s to 30 s; the first
+// snapshot after it, or after an error status, says Back online, and one
+// that begins a rate limit says how long Spotify asked to wait. The Debug
+// dock opens a drawer with ↻ Sync, which asks the Pico to poll Spotify now,
+// and the Live / Simulator switch: Simulator swaps the Pico for a fake in
+// the page, so nothing reaches the network. Every load starts in Live. Each
+// mode's requests go through one inspecting fetch, so the dock's status pill
+// shows the last exchange, the drawer's banner the connection and the last
+// error, which outlasts its toast, and Last Payload the last body,
+// syntax-colored; none of them is a live region. Everything it loads comes
+// from the Pico, except track artwork.
 
 import { DEFAULT_AMBIENT_RGB, coverDataUri, designFor } from "./cover.mjs";
 import {
@@ -43,6 +48,7 @@ import {
 } from "./devices.mjs";
 import { MODE_COPY, postSync, syncFailedText } from "./modes.mjs";
 import { progressView } from "./progress.mjs";
+import { readDelay, recoveryToast, unreachableSnapshot } from "./recovery.mjs";
 import { createSimulator } from "./simulator.mjs";
 import { viewOf } from "./snapshot.mjs";
 import {
@@ -76,7 +82,8 @@ import {
 
 export const STATE_URL = "/api/state";
 // The next poll goes this long after the previous one settles, so polls
-// never overlap (EXPERIENCE.md, polling).
+// never overlap (EXPERIENCE.md, polling); after failed reads it waits
+// longer, up to 30 s (recovery.mjs).
 export const POLL_DELAY_MS = 2500;
 export const FETCH_TIMEOUT_MS = 5000;
 export const TICK_MS = 1000;
@@ -177,11 +184,17 @@ export function createConsole(doc, env) {
   let payload = null;
   let readFailure = null;
   let lastError = null;
-  // Whether this mode has had a snapshot yet.
+  // Whether this mode has had a snapshot yet, and how many reads in a row
+  // have failed since its last one.
   let connected = false;
-  // The last snapshot that arrived, and when; until then, null.
+  let readFailures = 0;
+  // The last snapshot that arrived, and when; until then, null. While the
+  // last read failed, it is that snapshot as unreachableSnapshot() keeps it,
+  // with its own time.
   let snapshot = null;
   let receivedAt = 0;
+  // The Devices card's state as last shown; it stays while unreachable.
+  let grid = gridState(null);
   let artworkKey = null;
   // Reads never overlap: each one schedules the next once it settles. The
   // read in flight's AbortController, or null.
@@ -364,7 +377,7 @@ export function createConsole(doc, env) {
   }
 
   function render() {
-    const view = viewOf(snapshot);
+    const view = viewOf(snapshot, readFailure !== null);
     el.status.textContent = view.label;
     el.status.classList.toggle("is-playing", view.playing);
     el.carriage.classList.toggle("is-playing", view.playing);
@@ -373,6 +386,7 @@ export function createConsole(doc, env) {
     el.device.textContent = view.device;
     el.title.textContent = view.title;
     el.artist.textContent = view.artist;
+    el.artist.classList.toggle("is-error", view.error);
     renderArtwork(view.track);
     renderProgress();
     renderControls();
@@ -445,13 +459,16 @@ export function createConsole(doc, env) {
 
   // The same IDs in the same order keep their cards; any other list rebuilds
   // the grid, and the card that had focus gets it back if its ID is still
-  // listed.
+  // listed. While unreachable, the line, the badge and the list stay as last
+  // shown, every card disabled.
   function renderDevices() {
-    const state = gridState(snapshot);
-    el.deviceBadge.textContent = state.badge;
-    el.deviceState.textContent = state.text;
-    el.deviceState.hidden = state.kind === "cards";
-    const devices = state.kind === "cards" ? devicesOf(snapshot) : [];
+    if (readFailure === null) {
+      grid = gridState(snapshot);
+    }
+    el.deviceBadge.textContent = grid.badge;
+    el.deviceState.textContent = grid.text;
+    el.deviceState.hidden = grid.text === "";
+    const devices = grid.kind === "cards" ? devicesOf(snapshot) : [];
     const ids = devices.map(deviceIdOf);
     let refocus;
     if (ids.length !== cards.length || ids.some((id, i) => id !== cards[i].id)) {
@@ -913,13 +930,17 @@ export function createConsole(doc, env) {
   }
 
   // One read in this mode, which first posts /api/sync when a Sync still has
-  // to; a refused or unanswered Sync reads nothing. A failed read keeps the
-  // last render, and is the read failure until a read succeeds; the first of
+  // to; a refused or unanswered Sync reads nothing. A failed read makes the
+  // Pico unreachable, with the last snapshot kept as unreachableSnapshot()
+  // freezes it, and is the read failure until a read succeeds; the first of
   // a run is also the last error, as is a snapshot that turns to an error
-  // status. Either way the next read goes 2.5 s after this one settles, or at
-  // once when one was requested, except that no read starts while the tab is
-  // hidden, and one that settles then schedules none. After every await, a
-  // switch since the read began leaves everything alone.
+  // status. A snapshot's own toast comes after its settle toasts: Back
+  // online, the slow-down toast, or the mode's started toast, of which a
+  // Sync's own toast gives way to the first two. The next read goes 2.5 s
+  // after this one settles, or longer after failed reads (readDelay()), or
+  // at once when one was requested, except that no read starts while the tab
+  // is hidden, and one that settles then schedules none. After every await,
+  // a switch since the read began leaves everything alone.
   async function poll() {
     readTimer = null;
     if (doc.hidden) {
@@ -942,7 +963,10 @@ export function createConsole(doc, env) {
       return;
     }
     reading = null;
+    let recovery = null;
     if (next !== null) {
+      recovery = recoveryToast(readFailure !== null, snapshot, next);
+      readFailures = 0;
       readFailure = null;
       if (ERROR_STATUSES.includes(next.status) && snapshot?.status !== next.status) {
         lastError = `The Pico reported ${next.status}.`;
@@ -954,29 +978,39 @@ export function createConsole(doc, env) {
       settle();
       settleTransfer();
       settleVolume();
-      if (!connected) {
-        connected = true;
+      const first = !connected;
+      connected = true;
+      if (recovery !== null) {
+        showToast(recovery.text, recovery.tone);
+      } else if (first) {
         showToast(MODE_COPY[mode].started.text, MODE_COPY[mode].started.tone);
       }
     } else if (refusal === null) {
-      // The read failed; a refused Sync read nothing.
+      // The read failed; a refused Sync read nothing. The first failure of a
+      // run freezes the snapshot as it showed.
+      if (readFailure === null && snapshot !== null) {
+        snapshot = unreachableSnapshot(snapshot, env.now() - receivedAt);
+        receivedAt = env.now();
+      }
+      readFailures += 1;
       const detail = readFailureOf(readExchange);
       if (readFailure === null) {
         lastError = `GET /api/state failed: ${detail}.`;
       }
       readFailure = detail;
+      render();
       renderStatus();
     }
     if (sync !== null) {
       sync = null;
-      if (next !== null) {
-        showToast(MODE_COPY[mode].synced, "green");
-      } else {
+      if (next === null) {
         showToast(syncFailedText(refusal ?? TRANSPORT_COPY.noAnswer), "red");
+      } else if (recovery === null) {
+        showToast(MODE_COPY[mode].synced, "green");
       }
     }
     if (!doc.hidden) {
-      readTimer = env.setTimeout(poll, readSoon ? 0 : POLL_DELAY_MS);
+      readTimer = env.setTimeout(poll, readSoon ? 0 : readDelay(readFailures, POLL_DELAY_MS));
     }
     readSoon = false;
   }
@@ -1016,12 +1050,13 @@ export function createConsole(doc, env) {
   }
 
   // Switches to `next` unless it is the mode already shown. Everything of the
-  // old mode ends silently: its read or Sync post, the read timer and a
-  // waiting Sync; the pending command, transfer and volume change with their
-  // timers, a drag without a send; the failure note, the level unmute goes
-  // back to, and the toast on screen, which no new one replaces; and the
-  // drawer's exchange, payload, read failure and last error. The first-load
-  // state shows until the new mode, read at once, answers.
+  // old mode ends silently: its read or Sync post, the read timer, the count
+  // of failed reads and a waiting Sync; the pending command, transfer and
+  // volume change with their timers, a drag without a send; the failure
+  // note, the level unmute goes back to, and the toast on screen, which no
+  // new one replaces; and the drawer's exchange, payload, read failure and
+  // last error. The first-load state shows until the new mode, read at once,
+  // answers.
   function setMode(next) {
     if (next === mode) {
       return;
@@ -1030,6 +1065,7 @@ export function createConsole(doc, env) {
     epoch += 1;
     modeEnv = envFor(next);
     connected = false;
+    readFailures = 0;
     reading?.abort();
     reading = null;
     env.clearTimeout(readTimer);

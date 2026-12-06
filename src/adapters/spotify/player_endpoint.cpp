@@ -170,11 +170,8 @@ void parse_player_reply(const mg_http_message& response, core::PlayerReply& repl
     return;
   }
   if (status == kTooManyRequests) {
-    const std::optional<std::uint32_t> wait = retry_after_s(response);
-    if (wait) {
-      reply.kind = Kind::kRateLimited;
-      reply.retry_after_s = *wait;
-    }
+    reply.kind = Kind::kRateLimited;
+    reply.retry_after_s = retry_after_s(response);
     return;
   }
   const std::string_view body = view_of(response.body);
@@ -203,11 +200,8 @@ void parse_devices_reply(const mg_http_message& response, core::DevicesReply& re
   reply.clear();
   const int status = mg_http_status(&response);
   if (status == kTooManyRequests) {
-    const std::optional<std::uint32_t> wait = retry_after_s(response);
-    if (wait) {
-      reply.kind = DevicesKind::kRateLimited;
-      reply.retry_after_s = *wait;
-    }
+    reply.kind = DevicesKind::kRateLimited;
+    reply.retry_after_s = retry_after_s(response);
     return;
   }
   const std::string_view body = view_of(response.body);

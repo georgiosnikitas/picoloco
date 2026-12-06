@@ -29,7 +29,8 @@ inline constexpr std::string_view kPlayerTarget =
 //    gives none. A device object gives the device, with an ID kept only when
 //    it fits, and its volume_percent when that is an integer from 0 to 100.
 //    Strings are decoded and cut to their capacity.
-//  - kRateLimited: a 429 with a Retry-After of 1 to 9 digits.
+//  - kRateLimited: any 429, with its Retry-After when that is 1 to 9 digits,
+//    else none.
 //  - kFailed: anything else.
 void parse_player_reply(const mg_http_message& response, core::PlayerReply& reply);
 
@@ -44,7 +45,8 @@ inline constexpr std::string_view kDevicesTarget = "/v1/me/player/devices";
 //    element is skipped. name and type are decoded and cut to their
 //    capacity, is_restricted and supports_volume count only as booleans, and
 //    is_active is never read: none of the devices is active.
-//  - kRateLimited: a 429 with a Retry-After of 1 to 9 digits.
+//  - kRateLimited: any 429, with its Retry-After when that is 1 to 9 digits,
+//    else none.
 //  - kFailed: anything else.
 void parse_devices_reply(const mg_http_message& response, core::DevicesReply& reply);
 

@@ -24,8 +24,10 @@ struct StateJson {
 //   mg_http_reply(c, 200, headers, "%M", print_state_json, &state);
 // It takes one argument, a `const StateJson*`. seq is the model's seq plus
 // the queue's revision, so it goes up whenever anything printed changes.
-// age_ms counts from the last successful poll, or is 0 before one. Each
-// commands entry is null before the first command of its class, else
+// age_ms counts from the last successful poll, or is 0 before one.
+// retry_after_s is the whole seconds left of the shared rate-limit wait,
+// rounded up, while the status is rate_limited, and 0 in every other status.
+// Each commands entry is null before the first command of its class, else
 // {"id","kind","state","error"}, where error is null unless it failed.
 // Strings are escaped with mg_print_esc(); the model holds no NUL or control
 // characters for it to pass through.

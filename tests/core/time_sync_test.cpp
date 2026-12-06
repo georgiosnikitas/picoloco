@@ -66,6 +66,24 @@ TEST(TimeSyncTest, FailedResyncKeepsTrustAndSuccessResetsBackoff) {
   EXPECT_TRUE(sync.attempt_due(2 * kSixHoursMs + 4000));
 }
 
+TEST(TimeSyncTest, RetryStateCountsTheFailuresSinceTheLastSuccess) {
+  TimeSync sync;
+  EXPECT_EQ(sync.retry_state().failures, 0U);
+  EXPECT_EQ(sync.retry_state().next_attempt_ms, 0U);
+  ASSERT_TRUE(sync.attempt_due(0));
+  sync.failed(3000, 0);
+  EXPECT_EQ(sync.retry_state().failures, 1U);
+  EXPECT_EQ(sync.retry_state().next_attempt_ms, 4000U);
+  ASSERT_TRUE(sync.attempt_due(4000));
+  sync.failed(7000, 1000);
+  EXPECT_EQ(sync.retry_state().failures, 2U);
+  EXPECT_EQ(sync.retry_state().next_attempt_ms, 9000U);
+  ASSERT_TRUE(sync.attempt_due(9000));
+  sync.succeeded(9500);
+  EXPECT_EQ(sync.retry_state().failures, 0U);
+  EXPECT_EQ(sync.retry_state().next_attempt_ms, 9500 + kSixHoursMs);
+}
+
 TEST(TimeSyncTest, OutcomesWithoutAnAttemptAreIgnored) {
   TimeSync sync;
   sync.succeeded(0);

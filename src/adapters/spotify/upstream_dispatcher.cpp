@@ -7,6 +7,7 @@
 #include <string_view>
 #include <utility>
 
+#include "adapters/spotify/json_text.hpp"
 #include "adapters/spotify/player_endpoint.hpp"
 
 namespace picoloco::adapters::spotify {
@@ -22,11 +23,15 @@ using Host = UpstreamSender::Host;
 using Kind = core::PlayerReply::Kind;
 using LogLevel = core::LogLevel;
 using Next = core::UpstreamScheduler::Next;
+using Outage = core::Poller::Outage;
 using Renewal = core::TokenManager::Renewal;
 using Reply = core::TokenManager::Reply;
 using SendResult = UpstreamSender::SendResult;
 
 constexpr int kOk = 200;
+constexpr int kTooManyRequests = 429;
+constexpr int kFirstServerError = 500;
+constexpr int kLastServerError = 599;
 // Fits "http_" and any int.
 constexpr std::size_t kReasonCapacity = 24;
 
@@ -38,6 +43,13 @@ std::uint32_t random_u32() {
 
 const char* reason_for(Failure failure) {
   return failure == Failure::kTimeout ? "timeout" : "connection";
+}
+
+// What a request that got no answer says (AD-5): no complete answer within
+// the deadline is Spotify not responding, and a DNS, connect, TLS or
+// connection failure is no internet path.
+Outage outage_for(Failure failure) {
+  return failure == Failure::kTimeout ? Outage::kSpotifyUnavailable : Outage::kOffline;
 }
 
 // Why `command` can no longer be sent against `model`, or none: a transfer
@@ -88,8 +100,10 @@ UpstreamDispatcher::UpstreamDispatcher(UpstreamSender& sender, core::UpstreamSch
 void UpstreamDispatcher::poll(bool upstream_ready) {
   save_if_due();
   const std::uint64_t now = clock_.now_ms();
+  poller_.tick(now);
   expire_commands(now);
-  if (!upstream_ready) {
+  // Nothing goes to Spotify while it has asked the Pico to slow down.
+  if (!upstream_ready || poller_.rate_limit_pending(now)) {
     return;
   }
   const Due due = poller_.next_due(now);
@@ -147,7 +161,11 @@ void UpstreamDispatcher::on_response(const mg_http_message& response) {
 }
 
 void UpstreamDispatcher::on_failure(UpstreamSender::Failure failure) {
-  switch (std::exchange(in_flight_, InFlight::kNone)) {
+  const InFlight failed = std::exchange(in_flight_, InFlight::kNone);
+  if (failed != InFlight::kNone) {
+    poller_.upstream_failed(outage_for(failure), clock_.now_ms());
+  }
+  switch (failed) {
     case InFlight::kRefresh:
       fail_refresh(reason_for(failure));
       break;
@@ -185,17 +203,21 @@ void UpstreamDispatcher::save_if_due() {
 
 // Sent any later, a command could change playback after the console has
 // said it didn't go through. That holds for one held for its replay too.
+// While the rate-limit wait is pending, that wait is why it never went.
 void UpstreamDispatcher::expire_commands(std::uint64_t now_ms) {
+  const bool waiting = poller_.rate_limit_pending(now_ms);
+  const ApiError error = waiting ? ApiError::kRateLimited : ApiError::kUpstreamTimeout;
+  const char* reason = waiting ? "rate_limited" : "expired";
   for (const Command* queued = commands_.next();
        queued != nullptr && core::CommandQueue::overdue(*queued, now_ms);
        queued = commands_.next()) {
-    fail_unsent(ApiError::kUpstreamTimeout, "expired");
+    fail_unsent(error, reason);
   }
   const Command* held = held_ == InFlight::kCommand ? commands_.in_flight() : nullptr;
   if (held != nullptr && core::CommandQueue::overdue(*held, now_ms)) {
     held_ = InFlight::kNone;
     scheduler_.drop_held();  // Its renewal may still finish, but no replay follows.
-    fail_command(ApiError::kUpstreamTimeout, "expired");
+    fail_command(error, reason);
   }
 }
 
@@ -213,6 +235,7 @@ void UpstreamDispatcher::send_refresh(std::uint64_t now_ms) {
       break;
     case SendResult::kNoConnection:
       scheduler_.refresh_sent(now_ms);
+      poller_.upstream_failed(Outage::kOffline, now_ms);
       fail_refresh("connection");
       break;
     case SendResult::kNotTrusted:
@@ -240,6 +263,7 @@ void UpstreamDispatcher::send_poll(std::uint64_t now_ms, bool replay) {
       scheduler_.request_sent();
       scheduler_.request_failed();
       held_ = InFlight::kNone;
+      poller_.upstream_failed(Outage::kOffline, now_ms);
       fail_poll("connection");
       break;
     case SendResult::kNotTrusted:
@@ -267,6 +291,7 @@ void UpstreamDispatcher::send_devices(std::uint64_t now_ms, bool replay) {
       scheduler_.request_sent();
       scheduler_.request_failed();
       held_ = InFlight::kNone;
+      poller_.upstream_failed(Outage::kOffline, now_ms);
       fail_devices("connection");
       break;
     case SendResult::kNotTrusted:
@@ -329,6 +354,7 @@ void UpstreamDispatcher::send_command(bool replay) {
       scheduler_.request_sent();
       scheduler_.request_failed();
       held_ = InFlight::kNone;
+      poller_.upstream_failed(Outage::kOffline, clock_.now_ms());
       fail(ApiError::kOffline, "connection");
       break;
     case SendResult::kNotTrusted:
@@ -345,6 +371,7 @@ void UpstreamDispatcher::finish_refresh(const Reply& reply, int http_status) {
       log_.write(LogLevel::kInfo, "spotify token renewed");
       break;
     case Renewal::kFailed:
+      poller_.upstream_failed(Outage::kSpotifyUnavailable, now);
       if (http_status == kOk) {
         log_.write(LogLevel::kWarn, "spotify token renewal failed reason=unusable_reply");
       } else {
@@ -352,6 +379,7 @@ void UpstreamDispatcher::finish_refresh(const Reply& reply, int http_status) {
       }
       break;
     case Renewal::kRateLimited:
+      poller_.rate_limited(reply.retry_after_s, now, random_u32());
       log_.writef(LogLevel::kWarn, "spotify token renewal rate limited retry_after_s=%lu",
                   static_cast<unsigned long>(tokens_.retry_after_s()));
       break;
@@ -369,7 +397,8 @@ void UpstreamDispatcher::finish_poll(const mg_http_message& response) {
     return;  // Held for one renewal and one replay.
   }
   parse_player_reply(response, reply_);
-  poller_.poll_finished(reply_, clock_.now_ms(), random_u32());
+  const std::uint64_t now = clock_.now_ms();
+  poller_.poll_finished(reply_, now, random_u32());
   switch (reply_.kind) {
     case Kind::kPlayback:
     case Kind::kNoPlayback:
@@ -379,6 +408,7 @@ void UpstreamDispatcher::finish_poll(const mg_http_message& response) {
                   static_cast<unsigned long>(poller_.retry_after_s()));
       break;
     case Kind::kFailed:
+      poller_.upstream_failed(Outage::kSpotifyUnavailable, now);
       if (status == kOk) {
         log_.write(LogLevel::kWarn, "spotify playback poll failed reason=unusable_reply");
       } else {
@@ -395,7 +425,8 @@ void UpstreamDispatcher::finish_devices(const mg_http_message& response) {
     return;  // Held for one renewal and one replay.
   }
   parse_devices_reply(response, devices_reply_);
-  poller_.devices_finished(devices_reply_, clock_.now_ms(), random_u32());
+  const std::uint64_t now = clock_.now_ms();
+  poller_.devices_finished(devices_reply_, now, random_u32());
   switch (devices_reply_.kind) {
     case DevicesKind::kDevices:
       break;
@@ -404,6 +435,7 @@ void UpstreamDispatcher::finish_devices(const mg_http_message& response) {
                   static_cast<unsigned long>(poller_.retry_after_s()));
       break;
     case DevicesKind::kFailed:
+      poller_.upstream_failed(Outage::kSpotifyUnavailable, now);
       if (status == kOk) {
         log_.write(LogLevel::kWarn, "spotify device poll failed reason=unusable_reply");
       } else {
@@ -420,11 +452,19 @@ void UpstreamDispatcher::finish_command(const mg_http_message& response) {
     return;  // Held for one renewal and one replay.
   }
   const std::optional<ApiError> error = command_reply_error(status);
+  const std::uint64_t now = clock_.now_ms();
   if (!error) {
     commands_.finished(std::nullopt);
     // Spotify accepted it; only the polls can show whether playback changed.
-    poller_.poll_now(clock_.now_ms());
+    poller_.poll_now(now);
     return;
+  }
+  // A 429 holds everything for the shared wait, and a 5xx is Spotify
+  // failing; any other refusal is about the command alone.
+  if (status == kTooManyRequests) {
+    poller_.rate_limited(retry_after_s(response), now, random_u32());
+  } else if (status >= kFirstServerError && status <= kLastServerError) {
+    poller_.upstream_failed(Outage::kSpotifyUnavailable, now);
   }
   std::array<char, kReasonCapacity> reason{};
   std::snprintf(reason.data(), reason.size(), "http_%d", status);
@@ -433,8 +473,9 @@ void UpstreamDispatcher::finish_command(const mg_http_message& response) {
 
 // Runs after the renewal's own line. Unless it renewed, the scheduler dropped
 // whatever it held: a held poll of either kind fails silently, since that
-// line says why, and a held command logs its own line. Once authorization
-// has expired, no queued command can ever be sent.
+// line says why and the renewal reported its outage or its 429, and a held
+// command logs its own line. Once authorization has expired, no queued
+// command can ever be sent.
 void UpstreamDispatcher::settle_renewal(Renewal renewal, std::uint64_t now_ms) {
   if (renewal != Renewal::kRenewed) {
     switch (std::exchange(held_, InFlight::kNone)) {

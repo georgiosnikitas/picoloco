@@ -260,14 +260,20 @@ TEST_F(PlayerEndpointTest, NoContentAndEmptyBodiesAreNoPlayback) {
   EXPECT_EQ(parse(200, "").kind, Kind::kNoPlayback);
 }
 
-TEST_F(PlayerEndpointTest, RateLimitNeedsANumericRetryAfter) {
+TEST_F(PlayerEndpointTest, AnyRateLimitIsRateLimitedWithItsRetryAfterWhenNumeric) {
   const core::PlayerReply& reply = parse(429, "", "Retry-After: 30\r\n");
   EXPECT_EQ(reply.kind, Kind::kRateLimited);
   EXPECT_EQ(reply.retry_after_s, 30U);
   EXPECT_EQ(parse(429, "", "Retry-After: 999999999\r\n").retry_after_s, 999999999U);
-  EXPECT_EQ(parse(429, "").kind, Kind::kFailed);
-  EXPECT_EQ(parse(429, "", "Retry-After: 1234567890\r\n").kind, Kind::kFailed);
-  EXPECT_EQ(parse(429, "", "Retry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\n").kind, Kind::kFailed);
+  for (const std::string_view headers :
+       {"", "Retry-After: 1234567890\r\n", "Retry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\n"}) {
+    const core::PlayerReply& without = parse(429, "", headers);
+    EXPECT_EQ(without.kind, Kind::kRateLimited) << headers;
+    EXPECT_EQ(without.retry_after_s, std::nullopt) << headers;
+  }
+  EXPECT_EQ(parse(429, fixture("player_playing.json")).kind, Kind::kRateLimited)
+      << "its body is never read";
+  EXPECT_FALSE(reply_.track);
 }
 
 TEST_F(PlayerEndpointTest, UnusableBodiesFail) {
@@ -295,7 +301,7 @@ TEST_F(PlayerEndpointTest, EachParseResetsTheReplyInPlace) {
   EXPECT_FALSE(reply.volume_percent);
 
   ASSERT_EQ(parse(429, "", "Retry-After: 5\r\n").retry_after_s, 5U);
-  EXPECT_EQ(parse(503, "").retry_after_s, 0U);
+  EXPECT_EQ(parse(503, "").retry_after_s, std::nullopt);
 }
 
 // --- Player commands ------------------------------------------------------
@@ -454,13 +460,17 @@ TEST_F(DevicesEndpointTest, AnyOther200IsUnusable) {
   }
 }
 
-TEST_F(DevicesEndpointTest, RateLimitNeedsANumericRetryAfter) {
+TEST_F(DevicesEndpointTest, AnyRateLimitIsRateLimitedWithItsRetryAfterWhenNumeric) {
   const core::DevicesReply& reply = parse(429, "", "Retry-After: 30\r\n");
   EXPECT_EQ(reply.kind, DevicesKind::kRateLimited);
   EXPECT_EQ(reply.retry_after_s, 30U);
-  EXPECT_EQ(parse(429, "").kind, DevicesKind::kFailed);
-  EXPECT_EQ(parse(429, "", "Retry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\n").kind,
-            DevicesKind::kFailed);
+  for (const std::string_view headers :
+       {"", "Retry-After: 1234567890\r\n", "Retry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\n"}) {
+    const core::DevicesReply& without = parse(429, fixture("devices_list.json"), headers);
+    EXPECT_EQ(without.kind, DevicesKind::kRateLimited) << headers;
+    EXPECT_EQ(without.retry_after_s, std::nullopt) << headers;
+    EXPECT_EQ(without.count, 0U) << "its body is never read";
+  }
 }
 
 TEST_F(DevicesEndpointTest, OtherStatusesFail) {
@@ -478,7 +488,7 @@ TEST_F(DevicesEndpointTest, EachParseResetsTheReplyInPlace) {
     EXPECT_EQ(device, core::PlaybackModel::Device{});
   }
   ASSERT_EQ(parse(429, "", "Retry-After: 5\r\n").retry_after_s, 5U);
-  EXPECT_EQ(parse(503, "").retry_after_s, 0U);
+  EXPECT_EQ(parse(503, "").retry_after_s, std::nullopt);
 }
 
 // --- Transfer ---------------------------------------------------------------

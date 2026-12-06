@@ -121,8 +121,8 @@ bool is_fixed_line(const std::string& line) {
       "|spotify device poll failed reason=(timeout|connection|http_[0-9]+|unusable_reply)"
       "|spotify device poll rate limited retry_after_s=[0-9]+"
       "|spotify (play|pause|next|prev|volume|device) command failed reason="
-      "(http_[0-9]+|timeout|connection|expired|no_active_device|restricted_device|device_gone"
-      "|volume_unsupported|auth_expired|renewal_failed))");
+      "(http_[0-9]+|timeout|connection|expired|rate_limited|no_active_device|restricted_device"
+      "|device_gone|volume_unsupported|auth_expired|renewal_failed))");
   return std::regex_match(line, kFixedLines);
 }
 
@@ -315,6 +315,10 @@ TEST_F(UpstreamDispatcherTest, SendsNothingUntilUpstreamIsReady) {
   EXPECT_EQ(poll(0, false), "");
   EXPECT_EQ(poll(kDayMs, false), "");
   EXPECT_EQ(sender_.sends, 0);
+  // Before the first time sync nothing has failed, so the status stays
+  // starting however long that takes (AD-7).
+  EXPECT_EQ(model_.status(), core::Status::kStarting);
+  EXPECT_EQ(model_.seq(), 0U);
   EXPECT_EQ(poll(kDayMs + 10), "");
   EXPECT_EQ(sender_.sends, 1);
 }
@@ -455,10 +459,18 @@ TEST_F(UpstreamDispatcherTest, RateLimitWaitsRetryAfterAndLeavesTheBackoff) {
   ASSERT_EQ(poll(kRenewAfterMs), "");
   EXPECT_EQ(respond(kRenewAfterMs, 429, "", "Retry-After: 120\r\n"), rate_limited(120));
   EXPECT_TRUE(tokens_.access_token().matches(kGrantedAccessToken));
+  EXPECT_EQ(model_.status(), core::Status::kRateLimited);
+  EXPECT_EQ(model_.retry_after_s(kRenewAfterMs), 120U);
+  // The wait holds every request: the access token is still valid, but no
+  // poll goes either.
+  poller_.state_read(kRenewAfterMs + 50000);
+  EXPECT_EQ(poll(kRenewAfterMs + 50000), "");
   EXPECT_EQ(poll(kRenewAfterMs + 119999), "");
   EXPECT_EQ(sender_.sends, 2);
   EXPECT_EQ(poll(kRenewAfterMs + 120000), "");
   EXPECT_EQ(sender_.sends, 3);
+  EXPECT_EQ(sender_.last_host, Host::kAccounts) << "the renewal goes first";
+  EXPECT_EQ(model_.status(), core::Status::kStarting);
 
   // The Backoff was left alone: the next failure is its first, which waits
   // exactly 1 s.
@@ -503,7 +515,10 @@ TEST_F(UpstreamDispatcherTest, TransportFailuresBackOff) {
 
 TEST_F(UpstreamDispatcherTest, ConnectionThatCannotOpenIsAFailedAttempt) {
   sender_.result = SendResult::kNoConnection;
+  const std::uint32_t seq = model_.seq();
   EXPECT_EQ(poll(0), failed("connection"));
+  EXPECT_EQ(model_.status(), core::Status::kOffline) << "no internet path";
+  EXPECT_EQ(model_.seq(), seq + 1);
   EXPECT_EQ(sender_.sends, 1);
   EXPECT_FALSE(sender_.awaiting_callback());
   EXPECT_TRUE(all_zero(sender_.last_body_view)) << "the body outlived send()";
@@ -646,7 +661,10 @@ TEST_F(UpstreamDispatcherTest, PollThatCannotConnectFailsAtOnce) {
   poller_.state_read(1000);
   answer_device_poll(1000);
   sender_.result = SendResult::kNoConnection;
+  const std::uint32_t seq = model_.seq();
   EXPECT_EQ(poll(1000), poll_failed("connection"));
+  EXPECT_EQ(model_.status(), core::Status::kOffline) << "no internet path";
+  EXPECT_EQ(model_.seq(), seq + 1);
   EXPECT_EQ(sender_.sends, 3);
   EXPECT_FALSE(sender_.awaiting_callback());
   EXPECT_TRUE(all_zero(sender_.last_headers_view)) << "the header outlived send()";
@@ -686,6 +704,7 @@ TEST_F(UpstreamDispatcherTest, RateLimitedPollWaitsItsRetryAfter) {
   send_first_poll(1000);
   EXPECT_EQ(respond(1000, 429, "", "Retry-After: 30\r\n"), poll_rate_limited(30));
   EXPECT_FALSE(poller_.in_flight());
+  EXPECT_EQ(model_.status(), core::Status::kRateLimited);
   poller_.state_read(30999);
   EXPECT_EQ(poll(30999), "");
   EXPECT_EQ(sender_.sends, 3);
@@ -790,7 +809,8 @@ TEST_F(UpstreamDispatcherTest, HeldPollIsDroppedWhenTheRenewalFails) {
   EXPECT_EQ(respond(1020, 503, ""), failed("http_503"));
   EXPECT_FALSE(poller_.in_flight());
   EXPECT_FALSE(scheduler_.holding());
-  EXPECT_EQ(model_.status(), core::Status::kStarting);
+  EXPECT_EQ(model_.status(), core::Status::kSpotifyUnavailable) << "the renewal's outage";
+  EXPECT_EQ(model_.seq(), 1U) << "reported once";
 
   // Nothing is replayed; the renewal is retried 1 s later.
   EXPECT_EQ(poll(2019), "");
@@ -999,7 +1019,8 @@ TEST_F(UpstreamDispatcherTest, A401DuringARenewalWaitHoldsThePollUntilTheWaitEnd
   EXPECT_EQ(sender_.sends, 6);
 }
 
-// A poll reply or failure that settles the poll as failed.
+// A poll reply or failure that settles the poll as failed, and the outage
+// it shows.
 struct PollFailure {
   const char* label;
   int status;  // 0: no response, `failure` instead.
@@ -1007,6 +1028,7 @@ struct PollFailure {
   const char* headers;
   const char* body;
   const char* reason;
+  core::Status outage;
 };
 
 void PrintTo(const PollFailure& failure, std::ostream* out) { *out << failure.label; }
@@ -1014,7 +1036,7 @@ void PrintTo(const PollFailure& failure, std::ostream* out) { *out << failure.la
 class UpstreamDispatcherPollFailureTest : public UpstreamDispatcherTest,
                                           public ::testing::WithParamInterface<PollFailure> {};
 
-TEST_P(UpstreamDispatcherPollFailureTest, LeavesTheModelAndWaits) {
+TEST_P(UpstreamDispatcherPollFailureTest, ShowsItsOutageKeepsThePlaybackAndWaits) {
   const PollFailure& failure = GetParam();
   send_first_poll(1000);
   ASSERT_EQ(respond(1000, 200, fixture("player_playing.json")), "");
@@ -1028,8 +1050,10 @@ TEST_P(UpstreamDispatcherPollFailureTest, LeavesTheModelAndWaits) {
   EXPECT_EQ(printed, poll_failed(failure.reason));
   EXPECT_FALSE(poller_.in_flight());
   EXPECT_FALSE(scheduler_.holding());
-  EXPECT_EQ(model_.status(), core::Status::kPlaying);
-  EXPECT_EQ(model_.seq(), seq);
+  EXPECT_EQ(model_.status(), failure.outage);
+  EXPECT_EQ(model_.seq(), seq + 1) << "only the status changed";
+  ASSERT_TRUE(model_.track());
+  EXPECT_EQ(model_.track()->title.view(), "Placeholder Track");
   EXPECT_EQ(model_.last_success_ms(), 1000U);
   EXPECT_TRUE(tokens_.access_token().matches(kGrantedAccessToken));
 
@@ -1041,24 +1065,27 @@ TEST_P(UpstreamDispatcherPollFailureTest, LeavesTheModelAndWaits) {
   EXPECT_EQ(sender_.sends, 5);
 }
 
+constexpr core::Status kOffline = core::Status::kOffline;
+constexpr core::Status kUnavailable = core::Status::kSpotifyUnavailable;
+
 INSTANTIATE_TEST_SUITE_P(
     Failures, UpstreamDispatcherPollFailureTest,
     ::testing::Values(
-        PollFailure{"Timeout", 0, Failure::kTimeout, "", "", "timeout"},
-        PollFailure{"ConnectionLost", 0, Failure::kConnectionLost, "", "", "connection"},
-        PollFailure{"ServerError", 503, Failure::kTimeout, "", "", "http_503"},
+        PollFailure{"Timeout", 0, Failure::kTimeout, "", "", "timeout", kUnavailable},
+        PollFailure{"ConnectionLost", 0, Failure::kConnectionLost, "", "", "connection", kOffline},
+        PollFailure{"ServerError", 503, Failure::kTimeout, "", "", "http_503", kUnavailable},
         PollFailure{"BadGateway", 502, Failure::kTimeout, "", "<html>bad gateway</html>",
-                    "http_502"},
+                    "http_502", kUnavailable},
         PollFailure{"Forbidden", 403, Failure::kTimeout, "",
-                    R"({"error":{"status":403,"message":"Player command failed"}})", "http_403"},
-        PollFailure{"NotFound", 404, Failure::kTimeout, "", "", "http_404"},
-        PollFailure{"RateLimitWithoutRetryAfter", 429, Failure::kTimeout, "", "", "http_429"},
-        PollFailure{"RateLimitWithDateRetryAfter", 429, Failure::kTimeout,
-                    "Retry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\n", "", "http_429"},
-        PollFailure{"NotJson", 200, Failure::kTimeout, "", "<html>busy</html>", "unusable_reply"},
-        PollFailure{"NotAnObject", 200, Failure::kTimeout, "", "[]", "unusable_reply"},
+                    R"({"error":{"status":403,"message":"Player command failed"}})", "http_403",
+                    kUnavailable},
+        PollFailure{"NotFound", 404, Failure::kTimeout, "", "", "http_404", kUnavailable},
+        PollFailure{"NotJson", 200, Failure::kTimeout, "", "<html>busy</html>", "unusable_reply",
+                    kUnavailable},
+        PollFailure{"NotAnObject", 200, Failure::kTimeout, "", "[]", "unusable_reply",
+                    kUnavailable},
         PollFailure{"PlayingNotABoolean", 200, Failure::kTimeout, "",
-                    R"({"is_playing":"yes","item":null})", "unusable_reply"}),
+                    R"({"is_playing":"yes","item":null})", "unusable_reply", kUnavailable}),
     [](const ::testing::TestParamInfo<PollFailure>& info) { return std::string(info.param.label); });
 
 // A reply that ends the renewal as a failure.
@@ -1086,6 +1113,7 @@ TEST_P(UpstreamDispatcherFailedReplyTest, BacksOffAndKeepsBothTokens) {
   EXPECT_TRUE(tokens_.refresh_token().matches(kRefreshToken));
   EXPECT_TRUE(tokens_.authorized(kRenewAfterMs + 1000));
   EXPECT_FALSE(tokens_.auth_expired());
+  EXPECT_EQ(model_.status(), core::Status::kSpotifyUnavailable);
 
   // A first failure waits exactly 1 s.
   EXPECT_EQ(poll(kRenewAfterMs + 999), "");
@@ -1100,9 +1128,6 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(
         FailedReply{"ServerError", 503, "", nullptr, "", "http_503"},
         FailedReply{"InvalidClient", 400, "", "token_invalid_client.json", nullptr, "http_400"},
-        FailedReply{"RateLimitWithoutRetryAfter", 429, "", nullptr, "", "http_429"},
-        FailedReply{"RateLimitWithDateRetryAfter", 429,
-                    "Retry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\n", nullptr, "", "http_429"},
         FailedReply{"GrantWithoutFields", 200, "", "token_invalid_grant.json", nullptr,
                     "unusable_reply"},
         FailedReply{"GrantNotBearer", 200, "", nullptr,
@@ -1439,7 +1464,8 @@ TEST_F(UpstreamDispatcherCommandTest, QueuedCommandExpiresBehindABusyUpstream) {
   EXPECT_EQ(sender_.sends, 4);
 }
 
-// An outcome of a command's only attempt.
+// An outcome of a command's only attempt, and the status it leaves: an
+// outage, or still playing for a refusal that is about the command alone.
 struct CommandFailure {
   const char* label;
   int status;  // 0: no response, `failure` instead.
@@ -1448,26 +1474,38 @@ struct CommandFailure {
   const char* body;
   ApiError error;
   const char* reason;
+  core::Status after;
 };
 
 void PrintTo(const CommandFailure& failure, std::ostream* out) { *out << failure.label; }
 
 // Story 1.7's command table, which transfers and volume commands follow too.
+// A 429 starts the shared wait instead (see the rate-limit tests).
 const CommandFailure kCommandFailures[] = {
     {"NotFound", 404, Failure::kTimeout, "",
      R"({"error":{"status":404,"message":"No active device found"}})", ApiError::kNoActiveDevice,
-     "http_404"},
-    {"RateLimited", 429, Failure::kTimeout, "Retry-After: 30\r\n", "", ApiError::kRateLimited,
-     "http_429"},
+     "http_404", core::Status::kPlaying},
     {"Forbidden", 403, Failure::kTimeout, "",
      R"({"error":{"status":403,"message":"Restriction violated"}})", ApiError::kUpstreamRejected,
-     "http_403"},
+     "http_403", core::Status::kPlaying},
+    {"BadRequest", 400, Failure::kTimeout, "", "", ApiError::kUpstreamRejected, "http_400",
+     core::Status::kPlaying},
     {"ServerError", 503, Failure::kTimeout, "", "<html>busy</html>", ApiError::kUpstreamRejected,
-     "http_503"},
-    {"Redirect", 302, Failure::kTimeout, "", "", ApiError::kUpstreamRejected, "http_302"},
-    {"Timeout", 0, Failure::kTimeout, "", "", ApiError::kUpstreamTimeout, "timeout"},
-    {"ConnectionLost", 0, Failure::kConnectionLost, "", "", ApiError::kOffline, "connection"},
+     "http_503", core::Status::kSpotifyUnavailable},
+    {"InternalError", 500, Failure::kTimeout, "", "", ApiError::kUpstreamRejected, "http_500",
+     core::Status::kSpotifyUnavailable},
+    {"Redirect", 302, Failure::kTimeout, "", "", ApiError::kUpstreamRejected, "http_302",
+     core::Status::kPlaying},
+    {"Timeout", 0, Failure::kTimeout, "", "", ApiError::kUpstreamTimeout, "timeout",
+     core::Status::kSpotifyUnavailable},
+    {"ConnectionLost", 0, Failure::kConnectionLost, "", "", ApiError::kOffline, "connection",
+     core::Status::kOffline},
 };
+
+// seq goes up when the command's failure changed the status.
+std::uint32_t seq_after(const CommandFailure& failure, std::uint32_t seq) {
+  return failure.after == core::Status::kPlaying ? seq : seq + 1;
+}
 
 std::string failure_name(const ::testing::TestParamInfo<CommandFailure>& info) {
   return info.param.label;
@@ -1492,7 +1530,9 @@ TEST_P(UpstreamDispatcherCommandFailureTest, FailsTheCommandAndLeavesTheRest) {
   EXPECT_EQ(latest().error, failure.error);
   EXPECT_EQ(commands_.in_flight(), nullptr);
   EXPECT_FALSE(scheduler_.holding());
-  EXPECT_EQ(model_.seq(), seq);
+  EXPECT_EQ(model_.status(), failure.after);
+  EXPECT_EQ(model_.seq(), seq_after(failure, seq));
+  ASSERT_TRUE(model_.track());
   EXPECT_TRUE(tokens_.access_token().matches(kGrantedAccessToken));
 
   // Polling carries on as before: the next poll is still due at 3500.
@@ -1595,29 +1635,50 @@ TEST_F(UpstreamDispatcherCommandTest, ReplayedCommandOutlivesItsSendDeadline) {
   EXPECT_EQ(latest().error, std::nullopt);
 }
 
-// The case for the deadline: a renewal rate limited for 30 s would otherwise
-// hold the command, and send it 30 s late.
-TEST_F(UpstreamDispatcherCommandTest, HeldCommandExpiresWhileItsRenewalWaitsOutARateLimit) {
+// The case for the deadline: a renewal rate limited for 30 s holds every
+// request, so a command queued meanwhile would go 30 s late.
+TEST_F(UpstreamDispatcherCommandTest, CommandQueuedWhileARenewalWaitsOutARateLimitFailsRateLimited) {
   start_playing(1000);
   const std::uint64_t t = kRenewAfterMs;
   ASSERT_EQ(poll(t), "");
   ASSERT_EQ(sender_.last_host, Host::kAccounts);
   ASSERT_EQ(respond(t, 429, "", "Retry-After: 30\r\n"), rate_limited(30));
+  EXPECT_EQ(model_.status(), core::Status::kRateLimited);
   enqueue(CommandKind::kNext, t + 10);
-  ASSERT_EQ(poll(t + 10), "");  // The access token is still valid.
-  ASSERT_EQ(sender_.sends, 5);
-  ASSERT_EQ(respond(t + 20, 401, ""), "");
+  EXPECT_EQ(poll(t + 10), "") << "the access token is still valid, but nothing goes";
+  EXPECT_EQ(sender_.sends, 4);
   EXPECT_EQ(poll(t + 5009), "");
-  EXPECT_EQ(poll(t + 5010), command_failed(CommandKind::kNext, "expired"));
-  EXPECT_EQ(sender_.sends, 5);
+  EXPECT_EQ(latest().state, CommandState::kQueued);
+  EXPECT_EQ(poll(t + 5010), command_failed(CommandKind::kNext, "rate_limited"));
+  EXPECT_EQ(latest().state, CommandState::kFailed);
+  EXPECT_EQ(latest().error, ApiError::kRateLimited);
+  EXPECT_EQ(sender_.sends, 4);
 
+  EXPECT_EQ(poll(t + 29999), "");
+  EXPECT_EQ(sender_.sends, 4);
   EXPECT_EQ(poll(t + 30000), "");
-  ASSERT_EQ(sender_.sends, 6);
+  ASSERT_EQ(sender_.sends, 5);
   EXPECT_EQ(sender_.last_host, Host::kAccounts);
+  EXPECT_EQ(model_.status(), core::Status::kPlaying);
   ASSERT_EQ(respond(t + 30010, 200, fixture("token_granted.json")), kRenewed);
-  EXPECT_FALSE(scheduler_.holding());
   EXPECT_EQ(poll(t + 30020), "");
-  EXPECT_EQ(sender_.sends, 6) << "no replay, and no poll without a reader";
+  EXPECT_EQ(sender_.sends, 5) << "no poll without a reader";
+}
+
+// A held command whose deadline passes while a rate-limit wait is pending
+// fails RATE_LIMITED too.
+TEST_F(UpstreamDispatcherCommandTest, HeldCommandWhoseDeadlinePassesDuringAWaitFailsRateLimited) {
+  hold_command(CommandKind::kNext);  // Accepted at 1100; the renewal is in flight.
+  ASSERT_EQ(respond(1130, 200, fixture("token_granted.json")), kRenewed);
+  // Something else asked Spotify too often meanwhile, before the replay went.
+  poller_.rate_limited(30, 1135, 0);
+  EXPECT_EQ(poll(1140), "");
+  EXPECT_EQ(sender_.sends, 5) << "no replay during the wait";
+  EXPECT_EQ(latest().state, CommandState::kSent);
+  EXPECT_EQ(poll(6100), command_failed(CommandKind::kNext, "rate_limited"));
+  EXPECT_EQ(latest().error, ApiError::kRateLimited);
+  EXPECT_FALSE(scheduler_.holding());
+  EXPECT_EQ(commands_.in_flight(), nullptr);
 }
 
 TEST_F(UpstreamDispatcherCommandTest, HeldCommandFailsWhenItsRenewalFails) {
@@ -1657,6 +1718,17 @@ TEST_F(UpstreamDispatcherCommandTest, HeldCommandFailsWhenItsRenewalIsRateLimite
             rate_limited(30) + command_failed(CommandKind::kNext, "renewal_failed"));
   EXPECT_EQ(latest().error, ApiError::kRateLimited);
   EXPECT_FALSE(scheduler_.holding());
+  EXPECT_EQ(model_.status(), core::Status::kRateLimited);
+  EXPECT_EQ(model_.retry_after_s(1130), 30U);
+}
+
+// A renewal's 429 without a usable Retry-After is a rate limit all the same.
+TEST_F(UpstreamDispatcherCommandTest, HeldCommandFailsRateLimitedWhenItsRenewalGetsAnyRateLimit) {
+  hold_command(CommandKind::kNext);
+  EXPECT_EQ(respond(1130, 429, "", "Retry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\n"),
+            rate_limited(1) + command_failed(CommandKind::kNext, "renewal_failed"));
+  EXPECT_EQ(latest().error, ApiError::kRateLimited);
+  EXPECT_EQ(model_.status(), core::Status::kRateLimited);
 }
 
 TEST_F(UpstreamDispatcherCommandTest, HeldCommandFailsWhenAuthorizationExpires) {
@@ -1692,6 +1764,250 @@ TEST_F(UpstreamDispatcherCommandTest, InvalidGrantFailsEveryQueuedCommand) {
             ApiError::kAuthExpired);
   EXPECT_EQ(poll(t + 50), "");
   EXPECT_EQ(sender_.sends, 4);
+}
+
+// --- The shared rate-limit wait and outages -----------------------------------
+
+// The I/O matrix's poll row: playing, the poll at 3500 gets a 429 with
+// Retry-After: 8.
+TEST_F(UpstreamDispatcherCommandTest, PollRateLimitHoldsEveryRequestAndShowsUntilTheWaitEnds) {
+  start_playing(1000);  // The device poll is next due at 11000.
+  const std::uint32_t seq = model_.seq();
+  poller_.state_read(3500);
+  ASSERT_EQ(poll(3500), "");
+  ASSERT_EQ(sender_.last_target, kPlayerTarget);
+  EXPECT_EQ(respond(3500, 429, "", "Retry-After: 8\r\n"), poll_rate_limited(8));
+  EXPECT_EQ(model_.status(), core::Status::kRateLimited);
+  EXPECT_EQ(model_.seq(), seq + 1);
+  EXPECT_EQ(model_.retry_after_s(4000), 8U);
+  EXPECT_EQ(model_.retry_after_s(4600), 7U);
+  ASSERT_TRUE(model_.track()) << "only the status changed";
+  EXPECT_EQ(model_.last_success_ms(), 1000U);
+
+  for (const std::uint64_t now_ms :
+       {std::uint64_t{4000}, std::uint64_t{11000}, std::uint64_t{11499}}) {
+    poller_.state_read(now_ms);
+    EXPECT_EQ(poll(now_ms), "") << now_ms;
+  }
+  EXPECT_EQ(sender_.sends, 4) << "nothing went during the wait";
+  EXPECT_EQ(model_.status(), core::Status::kRateLimited);
+
+  // Its end brings the playback status back, and the polls go, the device
+  // poll due since 11000 first.
+  answer_device_poll(11500);
+  EXPECT_EQ(model_.status(), core::Status::kPlaying);
+  EXPECT_EQ(model_.seq(), seq + 2);
+  EXPECT_EQ(poll(11500), "");
+  ASSERT_EQ(sender_.sends, 6);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+}
+
+// The I/O matrix's command row: a command answered 429 with Retry-After: 30.
+TEST_F(UpstreamDispatcherCommandTest, CommandRateLimitHoldsEveryRequestForItsRetryAfter) {
+  start_playing(1000);
+  enqueue(CommandKind::kNext, 1100);
+  ASSERT_EQ(poll(1100), "");
+  EXPECT_EQ(respond(1200, 429, "", "Retry-After: 30\r\n"),
+            command_failed(CommandKind::kNext, "http_429"));
+  EXPECT_EQ(latest().error, ApiError::kRateLimited);
+  EXPECT_EQ(model_.status(), core::Status::kRateLimited);
+  EXPECT_EQ(model_.retry_after_s(1200), 30U);
+  EXPECT_EQ(poller_.rate_limit_retry().failures, 1U);
+
+  // A command queued meanwhile is never sent, and no poll goes either.
+  enqueue(CommandKind::kPause, 2000);
+  poller_.state_read(6999);
+  EXPECT_EQ(poll(6999), "");
+  EXPECT_EQ(poll(7000), command_failed(CommandKind::kPause, "rate_limited"));
+  EXPECT_EQ(latest().state, CommandState::kFailed);
+  EXPECT_EQ(latest().error, ApiError::kRateLimited);
+  poller_.state_read(31199);
+  EXPECT_EQ(poll(31199), "");
+  EXPECT_EQ(sender_.sends, 4);
+
+  answer_device_poll(31200);
+  EXPECT_EQ(model_.status(), core::Status::kPlaying);
+  EXPECT_EQ(poll(31200), "");
+  ASSERT_EQ(sender_.sends, 6);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+}
+
+// A 429 without a usable Retry-After: none at all, or an HTTP date.
+struct UnusableRetryAfter {
+  const char* label;
+  const char* headers;
+};
+
+void PrintTo(const UnusableRetryAfter& retry_after, std::ostream* out) {
+  *out << retry_after.label;
+}
+
+// Each kind of request: its 429 waits the rate-limit Backoff's first delay,
+// exactly 1 s, and nothing goes meanwhile.
+class UpstreamDispatcherUnusableRetryAfterTest
+    : public UpstreamDispatcherCommandTest,
+      public ::testing::WithParamInterface<UnusableRetryAfter> {};
+
+TEST_P(UpstreamDispatcherUnusableRetryAfterTest, RenewalWaitsTheFirstBackoffDelay) {
+  grant(0);
+  poller_.state_read(kRenewAfterMs);
+  ASSERT_EQ(poll(kRenewAfterMs), "");
+  ASSERT_EQ(sender_.last_host, Host::kAccounts);
+  EXPECT_EQ(respond(kRenewAfterMs, 429, "", GetParam().headers), rate_limited(1));
+  EXPECT_EQ(model_.status(), core::Status::kRateLimited);
+  EXPECT_EQ(model_.retry_after_s(kRenewAfterMs), 1U);
+  EXPECT_EQ(poller_.rate_limit_retry().failures, 1U);
+  EXPECT_TRUE(tokens_.authorized(kRenewAfterMs + 999));
+  EXPECT_EQ(poll(kRenewAfterMs + 999), "") << "not even the polls due meanwhile";
+  EXPECT_EQ(sender_.sends, 2);
+  EXPECT_EQ(poll(kRenewAfterMs + 1000), "");
+  ASSERT_EQ(sender_.sends, 3);
+  EXPECT_EQ(sender_.last_host, Host::kAccounts);
+}
+
+TEST_P(UpstreamDispatcherUnusableRetryAfterTest, PlaybackPollWaitsTheFirstBackoffDelay) {
+  start_playing(1000);
+  poller_.state_read(3500);
+  ASSERT_EQ(poll(3500), "");
+  EXPECT_EQ(respond(3500, 429, "", GetParam().headers), poll_rate_limited(1));
+  EXPECT_EQ(model_.status(), core::Status::kRateLimited);
+  EXPECT_EQ(model_.retry_after_s(3500), 1U);
+  enqueue(CommandKind::kNext, 4000);
+  EXPECT_EQ(poll(4499), "");
+  EXPECT_EQ(sender_.sends, 4);
+  EXPECT_EQ(poll(4500), "");
+  ASSERT_EQ(sender_.sends, 5);
+  expect_sent("POST", kNextTarget);
+  EXPECT_EQ(model_.status(), core::Status::kPlaying);
+}
+
+TEST_P(UpstreamDispatcherUnusableRetryAfterTest, DevicePollWaitsTheFirstBackoffDelay) {
+  start_playing(1000, fixture("devices_list.json"));
+  poller_.state_read(11000);
+  ASSERT_EQ(poll(11000), "");
+  ASSERT_EQ(sender_.last_target, kDevicesTarget);
+  EXPECT_EQ(respond(11000, 429, "", GetParam().headers), devices_rate_limited(1));
+  EXPECT_EQ(model_.status(), core::Status::kRateLimited);
+  EXPECT_EQ(model_.devices().size(), 4U);
+  // The playback poll, due since 3500, goes once the wait ends; the device
+  // poll still waits its 10 s.
+  EXPECT_EQ(poll(11999), "");
+  EXPECT_EQ(sender_.sends, 4);
+  EXPECT_EQ(poll(12000), "");
+  ASSERT_EQ(sender_.sends, 5);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+  EXPECT_FALSE(poller_.devices_due(20999));
+  EXPECT_TRUE(poller_.devices_due(21000));
+}
+
+TEST_P(UpstreamDispatcherUnusableRetryAfterTest, CommandWaitsTheFirstBackoffDelay) {
+  start_playing(1000);
+  enqueue(CommandKind::kNext, 1100);
+  ASSERT_EQ(poll(1100), "");
+  EXPECT_EQ(respond(1200, 429, "", GetParam().headers),
+            command_failed(CommandKind::kNext, "http_429"));
+  EXPECT_EQ(latest().error, ApiError::kRateLimited);
+  EXPECT_EQ(model_.status(), core::Status::kRateLimited);
+  EXPECT_EQ(model_.retry_after_s(1200), 1U);
+  enqueue(CommandKind::kPause, 1300);
+  EXPECT_EQ(poll(2199), "");
+  EXPECT_EQ(sender_.sends, 4);
+  EXPECT_EQ(poll(2200), "");
+  ASSERT_EQ(sender_.sends, 5);
+  expect_sent("PUT", kPauseTarget);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    RetryAfters, UpstreamDispatcherUnusableRetryAfterTest,
+    ::testing::Values(UnusableRetryAfter{"None", ""},
+                      UnusableRetryAfter{"HttpDate",
+                                         "Retry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\n"}),
+    [](const ::testing::TestParamInfo<UnusableRetryAfter>& info) {
+      return std::string(info.param.label);
+    });
+
+// The I/O matrix's "before success" row.
+TEST_F(UpstreamDispatcherTest, AFailedRenewalBeforeTheFirstPollShowsOfflineUntilAUsablePlaybackReply) {
+  poller_.state_read(0);
+  ASSERT_EQ(poll(0), "");
+  EXPECT_EQ(fail(0, Failure::kConnectionLost), failed("connection"));
+  EXPECT_EQ(model_.status(), core::Status::kOffline);
+  EXPECT_EQ(model_.seq(), 1U);
+
+  // A renewal or a device poll that succeeds confirms nothing about playback.
+  poller_.state_read(1000);
+  ASSERT_EQ(poll(1000), "");
+  ASSERT_EQ(respond(1000, 200, fixture("token_granted.json")), kRenewed);
+  EXPECT_EQ(model_.status(), core::Status::kOffline);
+  answer_device_poll(1010);
+  EXPECT_EQ(model_.status(), core::Status::kOffline);
+  ASSERT_EQ(poll(1020), "");
+  ASSERT_EQ(sender_.last_target, kPlayerTarget);
+  ASSERT_EQ(respond(1030, 200, fixture("player_playing.json")), "");
+  EXPECT_EQ(model_.status(), core::Status::kPlaying);
+}
+
+// The recovery row: the outage lasts while Wi-Fi is down, and the first
+// usable playback reply once it is back ends it and resets the poll's
+// Backoff.
+TEST_F(UpstreamDispatcherCommandTest, AnOutageEndsWithTheFirstUsablePlaybackReplyOnceUpstreamIsBack) {
+  start_playing(1000);
+  poller_.state_read(3500);
+  ASSERT_EQ(poll(3500), "");
+  ASSERT_EQ(fail(3600, Failure::kConnectionLost), poll_failed("connection"));
+  EXPECT_EQ(model_.status(), core::Status::kOffline);
+  EXPECT_EQ(poller_.playback_retry().failures, 1U);
+  for (const std::uint64_t now_ms : {std::uint64_t{6100}, std::uint64_t{20000}}) {
+    poller_.state_read(now_ms);
+    EXPECT_EQ(poll(now_ms, false), "") << now_ms;
+  }
+  EXPECT_EQ(sender_.sends, 4);
+  EXPECT_EQ(model_.status(), core::Status::kOffline);
+
+  poller_.state_read(20010);
+  answer_device_poll(20010);
+  EXPECT_EQ(model_.status(), core::Status::kOffline);
+  ASSERT_EQ(poll(20020), "");
+  ASSERT_EQ(sender_.last_target, kPlayerTarget);
+  ASSERT_EQ(respond(20030, 200, fixture("player_paused.json")), "");
+  EXPECT_EQ(model_.status(), core::Status::kPaused);
+  EXPECT_EQ(poller_.playback_retry().failures, 0U);
+}
+
+// A command's outage counts as much as a poll's, and a command or device poll
+// that succeeds later ends nothing.
+TEST_F(UpstreamDispatcherCommandTest, ACommandsOutageStandsUntilAUsablePlaybackReply) {
+  start_playing(1000);
+  enqueue(CommandKind::kNext, 1100);
+  ASSERT_EQ(poll(1100), "");
+  ASSERT_EQ(fail(1200, Failure::kTimeout), command_failed(CommandKind::kNext, "timeout"));
+  EXPECT_EQ(model_.status(), core::Status::kSpotifyUnavailable);
+  // Commands are still accepted while Spotify isn't responding.
+  EXPECT_EQ(core::check_transport(model_.status(), core::active_device(model_)), std::nullopt);
+  enqueue(CommandKind::kPause, 1300);
+  ASSERT_EQ(poll(1300), "");
+  ASSERT_EQ(respond(1400, 204, ""), "");
+  EXPECT_EQ(latest().state, CommandState::kDone);
+  EXPECT_EQ(model_.status(), core::Status::kSpotifyUnavailable);
+  answer_device_poll(1500);
+  EXPECT_EQ(model_.status(), core::Status::kSpotifyUnavailable);
+  ASSERT_EQ(poll(1600), "");
+  ASSERT_EQ(sender_.last_target, kPlayerTarget);
+  ASSERT_EQ(respond(1700, 200, fixture("player_paused.json")), "");
+  EXPECT_EQ(model_.status(), core::Status::kPaused);
+}
+
+// A connection that cannot be made is offline, whatever the request; then
+// OFFLINE refuses commands.
+TEST_F(UpstreamDispatcherCommandTest, ARequestThatCannotBeSentIsOffline) {
+  start_playing(1000);
+  enqueue(CommandKind::kNext, 1100);
+  sender_.result = SendResult::kNoConnection;
+  ASSERT_EQ(poll(1100), command_failed(CommandKind::kNext, "connection"));
+  EXPECT_EQ(model_.status(), core::Status::kOffline);
+  EXPECT_EQ(core::check_transport(model_.status(), core::active_device(model_)),
+            ApiError::kOffline);
+  EXPECT_EQ(model_.seq(), 2U) << "reported once";
 }
 
 // --- Device poll -----------------------------------------------------------------
@@ -1792,7 +2108,10 @@ TEST_F(UpstreamDispatcherTest, DevicePollThatIsRefusedOrCannotConnect) {
   EXPECT_TRUE(poller_.devices_due(1000));
 
   sender_.result = SendResult::kNoConnection;
+  const std::uint32_t seq = model_.seq();
   EXPECT_EQ(poll(1010), devices_failed("connection"));
+  EXPECT_EQ(model_.status(), core::Status::kOffline) << "no internet path";
+  EXPECT_EQ(model_.seq(), seq + 1);
   EXPECT_EQ(sender_.sends, 3);
   EXPECT_FALSE(sender_.awaiting_callback());
   EXPECT_TRUE(all_zero(sender_.last_headers_view)) << "the header outlived send()";
@@ -1816,7 +2135,8 @@ TEST_F(UpstreamDispatcherTest, RateLimitedDevicePollHoldsBothPolls) {
   ASSERT_EQ(sender_.last_target, kDevicesTarget);
   EXPECT_EQ(respond(11000, 429, "", "Retry-After: 30\r\n"), devices_rate_limited(30));
   EXPECT_FALSE(poller_.devices_in_flight());
-  EXPECT_EQ(model_.seq(), seq);
+  EXPECT_EQ(model_.status(), core::Status::kRateLimited);
+  EXPECT_EQ(model_.seq(), seq + 1) << "only the status changed";
   EXPECT_EQ(model_.devices().size(), 4U);
 
   // Neither poll goes before the wait ends; the playback poll was due long
@@ -1863,8 +2183,8 @@ TEST_P(UpstreamDispatcherDevicePollFailureTest, KeepsTheListAndWaits10s) {
   EXPECT_FALSE(poller_.devices_in_flight());
   EXPECT_FALSE(scheduler_.holding());
   EXPECT_EQ(listed(model_), before);
-  EXPECT_EQ(model_.seq(), seq);
-  EXPECT_EQ(model_.status(), core::Status::kPlaying);
+  EXPECT_EQ(model_.status(), failure.outage);
+  EXPECT_EQ(model_.seq(), seq + 1) << "only the status changed";
   EXPECT_EQ(model_.last_success_ms(), 1000U);
 
   // A first failure waits 10 s; the playback poll due since 3.5 s goes now.
@@ -1878,17 +2198,18 @@ TEST_P(UpstreamDispatcherDevicePollFailureTest, KeepsTheListAndWaits10s) {
 INSTANTIATE_TEST_SUITE_P(
     Failures, UpstreamDispatcherDevicePollFailureTest,
     ::testing::Values(
-        PollFailure{"Timeout", 0, Failure::kTimeout, "", "", "timeout"},
-        PollFailure{"ConnectionLost", 0, Failure::kConnectionLost, "", "", "connection"},
-        PollFailure{"ServerError", 503, Failure::kTimeout, "", "<html>busy</html>", "http_503"},
-        PollFailure{"NoContent", 204, Failure::kTimeout, "", "", "http_204"},
-        PollFailure{"NotFound", 404, Failure::kTimeout, "", "", "http_404"},
-        PollFailure{"RateLimitWithoutRetryAfter", 429, Failure::kTimeout, "", "", "http_429"},
-        PollFailure{"NotJson", 200, Failure::kTimeout, "", "<html>busy</html>", "unusable_reply"},
+        PollFailure{"Timeout", 0, Failure::kTimeout, "", "", "timeout", kUnavailable},
+        PollFailure{"ConnectionLost", 0, Failure::kConnectionLost, "", "", "connection", kOffline},
+        PollFailure{"ServerError", 503, Failure::kTimeout, "", "<html>busy</html>", "http_503",
+                    kUnavailable},
+        PollFailure{"NoContent", 204, Failure::kTimeout, "", "", "http_204", kUnavailable},
+        PollFailure{"NotFound", 404, Failure::kTimeout, "", "", "http_404", kUnavailable},
+        PollFailure{"NotJson", 200, Failure::kTimeout, "", "<html>busy</html>", "unusable_reply",
+                    kUnavailable},
         PollFailure{"WithoutDevices", 200, Failure::kTimeout, "", R"({"device":[]})",
-                    "unusable_reply"},
+                    "unusable_reply", kUnavailable},
         PollFailure{"DevicesNotAnArray", 200, Failure::kTimeout, "", R"({"devices":{}})",
-                    "unusable_reply"}),
+                    "unusable_reply", kUnavailable}),
     [](const ::testing::TestParamInfo<PollFailure>& info) { return std::string(info.param.label); });
 
 TEST_F(UpstreamDispatcherTest, DevicePollGetsOneRenewalAndOneReplayAfterA401) {
@@ -2192,7 +2513,8 @@ TEST_P(UpstreamDispatcherTransferFailureTest, FailsTheTransferAndLeavesTheRest) 
   EXPECT_EQ(transfer().error, failure.error);
   EXPECT_EQ(commands_.in_flight(), nullptr);
   EXPECT_FALSE(scheduler_.holding());
-  EXPECT_EQ(model_.seq(), seq);
+  EXPECT_EQ(model_.status(), failure.after);
+  EXPECT_EQ(model_.seq(), seq_after(failure, seq));
 
   // Polling carries on as before: the next poll is still due at 3500.
   poller_.state_read(3499);
@@ -2383,7 +2705,8 @@ TEST_P(UpstreamDispatcherVolumeFailureTest, FailsTheVolumeCommandAndLeavesTheRes
   EXPECT_EQ(volume().error, failure.error);
   EXPECT_EQ(commands_.in_flight(), nullptr);
   EXPECT_FALSE(scheduler_.holding());
-  EXPECT_EQ(model_.seq(), seq);
+  EXPECT_EQ(model_.status(), failure.after);
+  EXPECT_EQ(model_.seq(), seq_after(failure, seq));
   EXPECT_EQ(level(), 59);
 
   // Polling carries on as before: the next poll is still due at 3500.

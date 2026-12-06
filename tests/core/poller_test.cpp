@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -159,7 +160,7 @@ TEST_F(PollerTest, StartsWithTheBootStatusAndNoPollBeforeTheFirstRead) {
   EXPECT_EQ(model_.status(), Status::kStarting);
   EXPECT_EQ(model_.seq(), 0U);
   EXPECT_FALSE(model_.last_success_ms());
-  EXPECT_EQ(model_.retry_after_s(), 0U);
+  EXPECT_EQ(model_.retry_after_s(0), 0U);
   expect_nothing_playing();
   for (const std::uint64_t now_ms :
        {std::uint64_t{0}, std::uint64_t{2500}, std::uint64_t{24 * 3600 * 1000ULL}}) {
@@ -264,18 +265,43 @@ TEST_F(PollerTest, UnsupportedItemIsPlayingWithoutATrack) {
 }
 
 TEST_F(PollerTest, OnlyAnActiveDeviceWithAnIdIsTheActiveDevice) {
+  // Without an active device nothing plays: no_active_device, with no track,
+  // no progress and no volume, and the device still listed as inactive.
   reply_.device->active = false;
   read_and_poll(1000);
+  EXPECT_EQ(model_.status(), Status::kNoActiveDevice);
+  EXPECT_FALSE(model_.track());
+  EXPECT_EQ(model_.progress_ms(), 0U);
+  EXPECT_EQ(model_.volume(), Volume{});
   EXPECT_TRUE(model_.active_device_id().empty());
   ASSERT_EQ(model_.devices().size(), 1U);
   EXPECT_FALSE(model_.devices()[0].active);
+  EXPECT_EQ(model_.devices()[0].name, std::string_view("Placeholder Speaker"));
+  EXPECT_EQ(model_.last_success_ms(), 1000U);
+  EXPECT_EQ(model_.seq(), 1U);
 
+  // An active device without an ID still plays, but cannot be named.
   reply_.device->active = true;
   reply_.device->id.clear();  // A null or over-long ID.
   poll(3500);
+  EXPECT_EQ(model_.status(), Status::kPlaying);
   EXPECT_TRUE(model_.active_device_id().empty());
   ASSERT_EQ(model_.devices().size(), 1U);
   EXPECT_TRUE(model_.devices()[0].active);
+  EXPECT_EQ(model_.volume(), (Volume{true, 40}));
+  EXPECT_EQ(model_.seq(), 2U);
+}
+
+TEST_F(PollerTest, PlaybackWithoutAnyDeviceIsNoActiveDeviceAndA204IsIdle) {
+  reply_.device.reset();
+  read_and_poll(1000);
+  EXPECT_EQ(model_.status(), Status::kNoActiveDevice);
+  expect_nothing_playing();
+
+  of_kind(Kind::kNoPlayback);
+  poll(3500);
+  EXPECT_EQ(model_.status(), Status::kIdle);
+  expect_nothing_playing();
 }
 
 TEST_F(PollerTest, VolumeIsTheDevicesSupportAndItsPercentOrNone) {
@@ -357,29 +383,43 @@ TEST_F(PollerTest, FailedReplyLeavesTheModelAndCountsAsAFailure) {
   EXPECT_EQ(model_.last_success_ms(), 1000U);
 }
 
-TEST_F(PollerTest, StatusStaysStartingUntilTheFirstSuccess) {
+TEST_F(PollerTest, StatusStaysStartingUntilTheFirstSuccessUnlessAWaitOrAnOutageApplies) {
   poller_.state_read(0);
   poller_.poll_sent(0);
   poller_.poll_failed(0, 0);
+  EXPECT_EQ(model_.status(), Status::kStarting) << "a failure alone reports no outage";
+
+  // A 429 shows rate_limited, and the wait's end starting again.
   of_kind(Kind::kRateLimited);
   reply_.retry_after_s = 3;
   poller_.state_read(2500);
   poll(2500);
+  EXPECT_EQ(model_.status(), Status::kRateLimited);
+  EXPECT_EQ(model_.seq(), 1U);
+  poller_.tick(5499);
+  EXPECT_EQ(model_.status(), Status::kRateLimited);
+  poller_.tick(5500);
+  EXPECT_EQ(model_.status(), Status::kStarting);
+  EXPECT_EQ(model_.seq(), 2U);
+
+  // An outage before the first success replaces starting.
   of_kind(Kind::kFailed);
   poller_.state_read(5500);
   poll(5500);
-  EXPECT_EQ(model_.status(), Status::kStarting);
-  EXPECT_EQ(model_.seq(), 0U);
+  poller_.upstream_failed(Poller::Outage::kOffline, 5500);
+  EXPECT_EQ(model_.status(), Status::kOffline);
+  EXPECT_EQ(model_.seq(), 3U);
   EXPECT_FALSE(model_.last_success_ms());
 
   playing();
   poller_.state_read(8000);
   poll(8000);
   EXPECT_EQ(model_.status(), Status::kPlaying);
+  EXPECT_EQ(model_.seq(), 4U);
   EXPECT_EQ(model_.last_success_ms(), 8000U);
 }
 
-TEST_F(PollerTest, RateLimitWaitsTheClampedRetryAfterAndLeavesTheModel) {
+TEST_F(PollerTest, RateLimitWaitsTheClampedRetryAfterAndShowsRateLimitedUntilItEnds) {
   read_and_poll(1000);
   const std::uint32_t seq = model_.seq();
   of_kind(Kind::kRateLimited);
@@ -387,22 +427,36 @@ TEST_F(PollerTest, RateLimitWaitsTheClampedRetryAfterAndLeavesTheModel) {
   poller_.state_read(3500);
   poll(3500);
   EXPECT_EQ(poller_.retry_after_s(), 10U);
+  EXPECT_EQ(model_.status(), Status::kRateLimited);
+  EXPECT_EQ(model_.seq(), seq + 1);
+  EXPECT_TRUE(poller_.rate_limit_pending(13499));
+  EXPECT_FALSE(poller_.rate_limit_pending(13500));
   EXPECT_EQ(next_due(3500, 20000), 13500U);
-  EXPECT_EQ(model_.seq(), seq);
-  EXPECT_EQ(model_.status(), Status::kPlaying);
+  // Only the status changed: the track and the success time stay.
+  ASSERT_TRUE(model_.track());
+  EXPECT_EQ(model_.track()->title, std::string_view("Placeholder Title"));
+  EXPECT_EQ(model_.progress_ms(), 168000U);
   EXPECT_EQ(model_.last_success_ms(), 1000U);
-  EXPECT_EQ(model_.retry_after_s(), 0U);
+
+  // The next pass once the wait has ended brings the playback status back.
+  poller_.tick(13499);
+  EXPECT_EQ(model_.status(), Status::kRateLimited);
+  poller_.tick(13500);
+  EXPECT_EQ(model_.status(), Status::kPlaying);
+  EXPECT_EQ(model_.seq(), seq + 2);
 
   // Short waits still wait 2.5 s; 0 counts as 1 s.
   reply_.retry_after_s = 0;
   poll(13500);
   EXPECT_EQ(poller_.retry_after_s(), 1U);
+  EXPECT_FALSE(poller_.rate_limit_pending(14500));
   EXPECT_EQ(next_due(13500, 20000), 13500 + kDelayMs);
 
   // Long waits stop at a day.
   reply_.retry_after_s = 999999999;
   poll(16000);
   EXPECT_EQ(poller_.retry_after_s(), 86400U);
+  EXPECT_EQ(model_.retry_after_s(16000), 86400U);
   poller_.state_read(16000 + 86400000 - 1);
   EXPECT_FALSE(poller_.poll_due(16000 + 86400000 - 1));
   EXPECT_TRUE(poller_.poll_due(16000 + 86400000));
@@ -418,11 +472,240 @@ TEST_F(PollerTest, RateLimitLeavesTheBackoffAlone) {
   reply_.retry_after_s = 1;
   poller_.state_read(7500);
   poll(7500);
+  EXPECT_EQ(poller_.playback_retry().failures, 3U);
+  EXPECT_EQ(poller_.rate_limit_retry().failures, 1U) << "it counts as a 429 instead";
   // The fourth failure waits the 4 s Backoff delay.
   of_kind(Kind::kFailed);
   poller_.state_read(10000);
   poll(10000);
   EXPECT_EQ(next_due(10000, 20000), 14000U);
+}
+
+// --- Status precedence, outages and the shared rate-limit wait ----------------
+
+TEST_F(PollerTest, AnOutageShowsUntilAUsablePlaybackReplyAndChangesNothingElse) {
+  listing({"device-a"});
+  read_and_poll_devices(1000);
+  poll(1000);
+  const std::uint32_t seq = model_.seq();
+  poller_.upstream_failed(Poller::Outage::kOffline, 2000);
+  EXPECT_EQ(model_.status(), Status::kOffline);
+  EXPECT_EQ(model_.seq(), seq + 1);
+  // The last failure decides which outage shows.
+  poller_.upstream_failed(Poller::Outage::kSpotifyUnavailable, 2100);
+  EXPECT_EQ(model_.status(), Status::kSpotifyUnavailable);
+  EXPECT_EQ(model_.seq(), seq + 2);
+  poller_.upstream_failed(Poller::Outage::kSpotifyUnavailable, 2200);
+  EXPECT_EQ(model_.seq(), seq + 2) << "the same outage again changes nothing";
+  ASSERT_TRUE(model_.track());
+  EXPECT_EQ(model_.track()->title, std::string_view("Placeholder Title"));
+  EXPECT_EQ(model_.progress_ms(), 168000U);
+  EXPECT_EQ(listed(), (std::vector<std::string>{"device-id-1*", "device-a"}));
+  EXPECT_EQ(model_.last_success_ms(), 1000U);
+
+  // A device poll that succeeds confirms nothing about playback, and a
+  // failed playback poll even less.
+  listing({"device-a", "device-b"});
+  read_and_poll_devices(1000 + kDevicesDelayMs);
+  EXPECT_EQ(listed(), (std::vector<std::string>{"device-id-1*", "device-a", "device-b"}));
+  EXPECT_EQ(model_.status(), Status::kSpotifyUnavailable);
+  of_kind(Kind::kFailed);
+  poll(1000 + kDevicesDelayMs);
+  EXPECT_EQ(model_.status(), Status::kSpotifyUnavailable);
+
+  // Only a usable playback reply ends it, a 204 too.
+  of_kind(Kind::kNoPlayback);
+  poller_.state_read(13500);
+  poll(13500);
+  EXPECT_EQ(model_.status(), Status::kIdle);
+  poller_.upstream_failed(Poller::Outage::kOffline, 14000);
+  playing();
+  poller_.state_read(16000);
+  poll(16000);
+  EXPECT_EQ(model_.status(), Status::kPlaying);
+}
+
+TEST_F(PollerTest, AWaitOutranksAnOutageWhichOutranksThePlaybackStatus) {
+  read_and_poll(1000);
+  ASSERT_EQ(model_.seq(), 1U);
+  poller_.upstream_failed(Poller::Outage::kOffline, 1500);
+  ASSERT_EQ(model_.status(), Status::kOffline);
+  poller_.rate_limited(8, 3500, 0);
+  EXPECT_EQ(model_.status(), Status::kRateLimited);
+  EXPECT_EQ(model_.seq(), 3U);
+  poller_.tick(11499);
+  EXPECT_EQ(model_.status(), Status::kRateLimited);
+  // Once the wait ends, the outage that came before it still stands.
+  poller_.tick(11500);
+  EXPECT_EQ(model_.status(), Status::kOffline);
+  EXPECT_EQ(model_.seq(), 4U);
+  poller_.tick(11600);
+  EXPECT_EQ(model_.seq(), 4U) << "a pass that changes nothing leaves seq alone";
+  poller_.state_read(11600);
+  poll(11600);
+  EXPECT_EQ(model_.status(), Status::kPlaying);
+  EXPECT_EQ(model_.seq(), 5U);
+}
+
+TEST_F(PollerTest, BlockedStatusesOutrankAWaitAndAnOutageAndCountNothingDown) {
+  read_and_poll(1000);
+  poller_.rate_limited(30, 2000, 0);
+  poller_.upstream_failed(Poller::Outage::kOffline, 2000);
+  poller_.authorization_expired();
+  const std::uint32_t seq = model_.seq();
+  for (const std::uint64_t now_ms : {std::uint64_t{2000}, std::uint64_t{40000}}) {
+    poller_.tick(now_ms);
+    EXPECT_EQ(model_.status(), Status::kAuthExpired) << now_ms;
+    EXPECT_EQ(model_.retry_after_s(now_ms), 0U) << now_ms;
+  }
+  poller_.rate_limited(10, 50000, 0);
+  poller_.upstream_failed(Poller::Outage::kSpotifyUnavailable, 50000);
+  EXPECT_EQ(model_.status(), Status::kAuthExpired);
+  EXPECT_EQ(model_.seq(), seq);
+
+  PlaybackModel model;
+  Poller unprovisioned(model, Status::kUnprovisioned);
+  unprovisioned.rate_limited(8, 0, 0);
+  unprovisioned.upstream_failed(Poller::Outage::kOffline, 0);
+  unprovisioned.tick(0);
+  EXPECT_EQ(model.status(), Status::kUnprovisioned);
+  EXPECT_EQ(model.retry_after_s(0), 0U);
+  EXPECT_EQ(model.seq(), 0U);
+}
+
+// Any 429, a command's or a renewal's included, holds both polls until the
+// shared wait ends.
+TEST_F(PollerTest, AnyRateLimitHoldsBothPollsAndALaterShorterOneNeverShortensTheWait) {
+  listing({"device-a"});
+  read_and_poll_devices(1000);
+  poll(1000);
+  poller_.rate_limited(30, 2000, 0);
+  EXPECT_EQ(poller_.retry_after_s(), 30U);
+  EXPECT_EQ(model_.status(), Status::kRateLimited);
+  EXPECT_TRUE(poller_.rate_limit_pending(31999));
+
+  poller_.rate_limited(2, 5000, 0);
+  EXPECT_EQ(poller_.retry_after_s(), 2U) << "that 429's own wait";
+  EXPECT_TRUE(poller_.rate_limit_pending(31999)) << "the wait still ends at the 30 s mark";
+  EXPECT_FALSE(poller_.rate_limit_pending(32000));
+  EXPECT_EQ(model_.retry_after_s(5000), 27U);
+
+  // A longer one moves the end later; neither poll goes before it, not even
+  // after a command or a Sync.
+  poller_.rate_limited(60, 10000, 0);
+  EXPECT_TRUE(poller_.rate_limit_pending(69999));
+  EXPECT_FALSE(poller_.rate_limit_pending(70000));
+  poller_.state_read(69999);
+  poller_.poll_now(69999);
+  EXPECT_EQ(poller_.next_due(69999), Due::kNone);
+  EXPECT_EQ(poller_.next_due(70000), Due::kDevices);
+  EXPECT_TRUE(poller_.poll_due(70000));
+
+  // Each Retry-After is clamped to 1 s to a day.
+  poller_.rate_limited(0, 80000, 0);
+  EXPECT_EQ(poller_.retry_after_s(), 1U);
+  EXPECT_FALSE(poller_.rate_limit_pending(81000));
+  poller_.rate_limited(999999999, 90000, 0);
+  EXPECT_EQ(poller_.retry_after_s(), 86400U);
+  EXPECT_TRUE(poller_.rate_limit_pending(90000 + 86400000 - 1));
+  EXPECT_FALSE(poller_.rate_limit_pending(90000 + 86400000));
+}
+
+TEST_F(PollerTest, A429WithoutARetryAfterWaitsTheRateLimitBackoffWhichAUsableReplyResets) {
+  read_and_poll(1000);
+  // With no jitter, four in a row wait 1, 1, 2 and 4 s.
+  std::uint64_t now_ms = 2000;
+  for (const std::uint64_t wait_ms : {std::uint64_t{1000}, std::uint64_t{1000},
+                                      std::uint64_t{2000}, std::uint64_t{4000}}) {
+    poller_.rate_limited(std::nullopt, now_ms, 0);
+    EXPECT_EQ(poller_.retry_after_s(), wait_ms / 1000) << now_ms;
+    EXPECT_TRUE(poller_.rate_limit_pending(now_ms + wait_ms - 1)) << now_ms;
+    EXPECT_FALSE(poller_.rate_limit_pending(now_ms + wait_ms)) << now_ms;
+    now_ms += wait_ms;
+  }
+  EXPECT_EQ(poller_.rate_limit_retry().failures, 4U);
+
+  // A 429 with a Retry-After counts too, and so does a poll's.
+  poller_.rate_limited(1, now_ms, 0);
+  now_ms += 1000;
+  of_kind(Kind::kRateLimited);
+  poller_.state_read(now_ms);
+  poll(now_ms);
+  EXPECT_EQ(poller_.rate_limit_retry().failures, 6U);
+  EXPECT_EQ(poller_.retry_after_s(), 16U) << "the sixth waits 16 to 32 s";
+
+  // A successful device poll does not end the run; a usable playback reply
+  // does, so the next 429 without a Retry-After waits 1 s again.
+  now_ms += 16000;
+  poller_.tick(now_ms);
+  listing({});
+  read_and_poll_devices(now_ms);
+  EXPECT_EQ(poller_.rate_limit_retry().failures, 6U);
+  playing();
+  poll(now_ms);
+  EXPECT_EQ(poller_.rate_limit_retry().failures, 0U);
+  poller_.rate_limited(std::nullopt, now_ms, 0);
+  EXPECT_EQ(poller_.retry_after_s(), 1U);
+  EXPECT_FALSE(poller_.rate_limit_pending(now_ms + 1000));
+}
+
+TEST_F(PollerTest, TheSnapshotCountsTheWaitDownInWholeSecondsRoundedUp) {
+  read_and_poll(1000);
+  poller_.rate_limited(8, 3500, 0);
+  for (const auto& [now_ms, left_s] :
+       {std::pair<std::uint64_t, std::uint32_t>{3500, 8}, {4000, 8}, {4499, 8}, {4500, 7},
+        {4600, 7}, {10500, 1}, {11499, 1}, {11500, 0}, {20000, 0}}) {
+    EXPECT_EQ(model_.retry_after_s(now_ms), left_s) << now_ms;
+  }
+
+  // A jittered Backoff delay of 1.5 s is a wait of 2 s, rounded up.
+  poller_.tick(11500);
+  poller_.rate_limited(std::nullopt, 20000, 500);
+  EXPECT_EQ(poller_.retry_after_s(), 2U);
+  EXPECT_EQ(model_.retry_after_s(20000), 2U);
+  EXPECT_EQ(model_.retry_after_s(20501), 1U);
+  EXPECT_FALSE(poller_.rate_limit_pending(21500));
+
+  // Only while the status is rate_limited: once the wait ends, 0 even
+  // before the next pass republishes the status.
+  EXPECT_EQ(model_.status(), Status::kRateLimited);
+  EXPECT_EQ(model_.retry_after_s(21500), 0U);
+}
+
+TEST_F(PollerTest, RetryStatesCountEachScheduleAndSayWhenItIsNext) {
+  EXPECT_EQ(poller_.playback_retry().failures, 0U);
+  EXPECT_EQ(poller_.devices_retry().failures, 0U);
+  EXPECT_EQ(poller_.rate_limit_retry().failures, 0U);
+
+  // Two failed playback polls, the second settling at 1000.
+  poller_.state_read(0);
+  poller_.poll_sent(0);
+  poller_.poll_failed(0, 0);
+  poller_.poll_sent(1000);
+  poller_.poll_failed(1000, 0);
+  EXPECT_EQ(poller_.playback_retry().failures, 2U);
+  EXPECT_EQ(poller_.playback_retry().next_attempt_ms, 3500U);
+
+  poller_.devices_sent(0);
+  poller_.devices_failed(0, 0);
+  EXPECT_EQ(poller_.devices_retry().failures, 1U);
+  EXPECT_EQ(poller_.devices_retry().next_attempt_ms, 10000U);
+
+  poller_.rate_limited(8, 3500, 0);
+  EXPECT_EQ(poller_.rate_limit_retry().failures, 1U);
+  EXPECT_EQ(poller_.rate_limit_retry().next_attempt_ms, 11500U);
+
+  // Each success resets its own count.
+  poller_.state_read(11500);
+  poll(11500);
+  EXPECT_EQ(poller_.playback_retry().failures, 0U);
+  EXPECT_EQ(poller_.playback_retry().next_attempt_ms, 11500 + kDelayMs);
+  EXPECT_EQ(poller_.rate_limit_retry().failures, 0U);
+  EXPECT_EQ(poller_.devices_retry().failures, 1U);
+  listing({});
+  poll_devices(11500);
+  EXPECT_EQ(poller_.devices_retry().failures, 0U);
+  EXPECT_EQ(poller_.devices_retry().next_attempt_ms, 11500 + kDevicesDelayMs);
 }
 
 TEST_F(PollerTest, PollingPausesAMinuteAfterTheLastRead) {
@@ -686,8 +969,10 @@ TEST_F(PollerTest, DevicePollRateLimitHoldsBothPolls) {
   devices_.retry_after_s = 30;
   poll_devices(1000);
   EXPECT_EQ(poller_.retry_after_s(), 30U);
-  EXPECT_EQ(model_.retry_after_s(), 0U) << "the snapshot's retry_after_s is left alone";
-  EXPECT_EQ(model_.seq(), seq);
+  EXPECT_EQ(model_.status(), Status::kRateLimited);
+  EXPECT_EQ(model_.retry_after_s(1000), 30U);
+  EXPECT_EQ(model_.seq(), seq + 1) << "only the status changed";
+  ASSERT_EQ(model_.devices().size(), 1U);
 
   // Neither poll goes before the wait ends, not even after a command.
   poller_.poll_now(2000);
@@ -786,7 +1071,7 @@ TEST_F(PollerTest, DevicePollChangesOnlyTheDeviceList) {
   EXPECT_EQ(model_.progress_ms(), 168000U);
   EXPECT_EQ(model_.active_device_id(), std::string_view("device-id-1"));
   EXPECT_EQ(model_.volume(), (Volume{true, 40}));
-  EXPECT_EQ(model_.retry_after_s(), 0U);
+  EXPECT_EQ(model_.retry_after_s(1000 + kDevicesDelayMs), 0U);
 
   // The same list again changes nothing.
   read_and_poll_devices(1000 + 2 * kDevicesDelayMs);
@@ -905,15 +1190,19 @@ TEST_F(PollerTest, RateLimitedOrFailedDevicePollKeepsTheList) {
   devices_.clear();
   read_and_poll_devices(1000 + kDevicesDelayMs);
   EXPECT_EQ(listed(), (std::vector<std::string>{"device-a", "device-b"}));
+  EXPECT_EQ(model_.seq(), seq);
   devices_.kind = DevicesReply::Kind::kRateLimited;
   devices_.retry_after_s = 1;
   read_and_poll_devices(1000 + 2 * kDevicesDelayMs);
   EXPECT_EQ(listed(), (std::vector<std::string>{"device-a", "device-b"}));
+  EXPECT_EQ(model_.seq(), seq + 1) << "the status went to rate_limited";
+  poller_.tick(1000 + 3 * kDevicesDelayMs);
+  EXPECT_EQ(model_.seq(), seq + 2) << "and back to starting";
   poller_.state_read(1000 + 3 * kDevicesDelayMs);
   poller_.devices_sent(1000 + 3 * kDevicesDelayMs);
   poller_.devices_failed(1000 + 3 * kDevicesDelayMs, 0);
   EXPECT_EQ(listed(), (std::vector<std::string>{"device-a", "device-b"}));
-  EXPECT_EQ(model_.seq(), seq);
+  EXPECT_EQ(model_.seq(), seq + 2);
 }
 
 TEST_F(PollerTest, AuthorizationExpiredClearsTheDeviceList) {

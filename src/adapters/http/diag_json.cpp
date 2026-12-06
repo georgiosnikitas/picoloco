@@ -25,6 +25,31 @@ std::size_t print_memory(mg_pfn_t out, void* arg, const core::MemoryMarks& memor
                     static_cast<unsigned long>(memory.heap_in_use_bytes));
 }
 
+std::size_t print_retry(mg_pfn_t out, void* arg, const core::RetryState& retry,
+                        std::uint64_t now_ms) {
+  const std::uint64_t retry_in_ms =
+      retry.failures > 0 && retry.next_attempt_ms > now_ms ? retry.next_attempt_ms - now_ms : 0;
+  return mg_xprintf(out, arg, "{\"failures\":%lu,\"retry_in_ms\":%llu}",
+                    static_cast<unsigned long>(retry.failures),
+                    static_cast<unsigned long long>(retry_in_ms));
+}
+
+std::size_t print_backoff(mg_pfn_t out, void* arg, const DiagBackoff& backoff,
+                          std::uint64_t now_ms) {
+  std::size_t n = mg_xprintf(out, arg, "{\"rate_limit\":");
+  n += print_retry(out, arg, backoff.rate_limit, now_ms);
+  n += mg_xprintf(out, arg, ",\"time_sync\":");
+  n += print_retry(out, arg, backoff.time_sync, now_ms);
+  n += mg_xprintf(out, arg, ",\"token\":");
+  n += print_retry(out, arg, backoff.token, now_ms);
+  n += mg_xprintf(out, arg, ",\"playback\":");
+  n += print_retry(out, arg, backoff.playback, now_ms);
+  n += mg_xprintf(out, arg, ",\"devices\":");
+  n += print_retry(out, arg, backoff.devices, now_ms);
+  n += mg_xprintf(out, arg, "}");
+  return n;
+}
+
 std::size_t print_outcome(mg_pfn_t out, void* arg, const core::UpstreamOutcome& outcome) {
   std::size_t n = mg_xprintf(out, arg, "{\"at_ms\":%llu,\"method\":",
                              static_cast<unsigned long long>(outcome.at_ms));
@@ -56,6 +81,8 @@ std::size_t print_diag_json(mg_pfn_t out, void* arg, va_list* ap) {
   n += print_string(out, arg, facts.time_synced ? "synced" : "waiting");
   n += mg_xprintf(out, arg, ",\"spotify\":");
   n += print_string(out, arg, core::to_string(report.spotify));
+  n += mg_xprintf(out, arg, ",\"backoff\":");
+  n += print_backoff(out, arg, report.backoff, report.uptime_ms);
   n += mg_xprintf(out, arg, ",\"memory\":");
   n += print_memory(out, arg, facts.memory);
   n += mg_xprintf(out, arg, ",\"connections\":{\"inbound\":%lu,\"outbound\":%lu},\"upstream\":[",

@@ -8,51 +8,89 @@ export const COPY = Object.freeze({
   noActiveDevice: "No Active Device",
   connecting: Object.freeze({ title: "Connecting…", artist: "picoloco.local" }),
   idle: Object.freeze({ title: "Spotify Idle", artist: "Pick a speaker below to start." }),
+  noSpeaker: Object.freeze({ title: "Spotify Idle", artist: "No speaker is active — pick one below." }),
   reauthorize: Object.freeze({
     title: "Spotify needs re-authorizing",
     artist: "George has to update the Pico.",
   }),
+  spotifyUnavailable: Object.freeze({ title: "Spotify isn't responding", artist: "Retrying…" }),
+  unreachable: Object.freeze({ title: "Can't reach picoloco", artist: "Check the Wi-Fi. Retrying…" }),
   noTrack: Object.freeze({ title: "—", artist: "" }),
 });
 
-// `snapshot` is the last v1 snapshot, or null before the first response.
-// Only `playing` puts the vinyl out; every other status shows as paused.
-export function viewOf(snapshot) {
-  const playing = snapshot?.status === "playing";
+// The statuses whose artist line names a restricted active device.
+const NAMES_RESTRICTED = new Set(["idle", "playing", "paused", "rate_limited"]);
+
+// `snapshot` is the last v1 snapshot, or null before the first response, and
+// `unreachable` is true while the last read gave none. Only `playing` puts
+// the vinyl out; every other status, and an unreachable Pico, shows as
+// paused. `error` is true when the artist line says something failed, which
+// shows it in red.
+export function viewOf(snapshot, unreachable = false) {
+  const playing = !unreachable && snapshot?.status === "playing";
   const track = snapshot?.track ?? null;
-  const lines = linesFor(snapshot, track);
+  const lines = unreachable ? failing(COPY.unreachable) : linesFor(snapshot, track);
   return {
     playing,
     label: playing ? COPY.nowPlaying : COPY.paused,
     title: lines.title,
     artist: lines.artist,
+    error: lines.error,
     device: activeDeviceName(snapshot) ?? COPY.noActiveDevice,
     track,
   };
 }
 
+function failing(lines) {
+  return { title: lines.title, artist: lines.artist, error: true };
+}
+
 function linesFor(snapshot, track) {
-  switch (snapshot?.status) {
+  const status = snapshot?.status;
+  switch (status) {
     case undefined:
     case "starting":
-      return COPY.connecting;
+      return { ...COPY.connecting, error: false };
     case "auth_expired":
     case "unprovisioned":
-      return COPY.reauthorize;
-    case "idle":
-      return COPY.idle;
+      return failing(COPY.reauthorize);
+    case "offline":
+    case "spotify_unavailable":
+      return failing(COPY.spotifyUnavailable);
+    case "no_active_device":
+      return { ...COPY.noSpeaker, error: false };
     default:
-      return track ? { title: track.title, artist: track.artist } : COPY.noTrack;
+      break;
   }
+  let lines = COPY.noTrack;
+  if (status === "idle") {
+    lines = COPY.idle;
+  } else if (track) {
+    lines = { title: track.title, artist: track.artist };
+  }
+  const active = activeDevice(snapshot);
+  if (NAMES_RESTRICTED.has(status) && active?.restricted === true) {
+    return { title: lines.title, artist: restrictedText(nameOf(active)), error: false };
+  }
+  return { title: lines.title, artist: lines.artist, error: false };
+}
+
+function nameOf(device) {
+  return typeof device?.name === "string" ? device.name : "";
 }
 
 function activeDeviceName(snapshot) {
-  const active = activeDevice(snapshot);
-  return typeof active?.name === "string" && active.name !== "" ? active.name : null;
+  const name = nameOf(activeDevice(snapshot));
+  return name !== "" ? name : null;
 }
 
 // The first device with active:true, or null.
 export function activeDevice(snapshot) {
   const devices = Array.isArray(snapshot?.devices) ? snapshot.devices : [];
   return devices.find((device) => device?.active === true) ?? null;
+}
+
+// What a restricted device's artist line and a tap on its card say.
+export function restrictedText(name) {
+  return `${name} can't be controlled from here.`;
 }

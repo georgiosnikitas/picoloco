@@ -34,10 +34,22 @@ namespace picoloco::adapters::spotify {
 // command Spotify accepts makes both polls due at once. It finishes each
 // request from the sender's callback, by what is in flight, saves a rotated
 // refresh token from the main loop, and logs one fixed line per outcome that
-// needs one: never a token, the client ID or a body. The sender keeps it
-// as the listener of each accepted request, so it must outlive the manager's
-// connections. It holds the request secrets, the transfer body, the volume
-// target and the parsed replies, so it belongs in static storage.
+// needs one: never a token, the client ID or a body.
+//
+// It classifies and the poller decides (AD-5, AD-11). It reports each failed
+// request's outage to the poller once, where its outcome is known: offline
+// for a request that got no answer through a lost connection or could not be
+// sent, and spotify_unavailable for one that timed out, any 5xx, and any
+// other answer a renewal or a poll cannot use; a command's other refusals,
+// and a 401 that leads to a replay, report nothing. Every 429, to any
+// request, starts the poller's shared rate-limit wait. While that wait is
+// pending it sends nothing at all, and a command whose deadline passes
+// meanwhile fails RATE_LIMITED.
+//
+// The sender keeps it as the listener of each accepted request, so it must
+// outlive the manager's connections. It holds the request secrets, the
+// transfer body, the volume target and the parsed replies, so it belongs in
+// static storage.
 class UpstreamDispatcher final : public UpstreamSender::Listener {
  public:
   // `store` supplies the client ID.
@@ -49,9 +61,10 @@ class UpstreamDispatcher final : public UpstreamSender::Listener {
   UpstreamDispatcher& operator=(const UpstreamDispatcher&) = delete;
 
   // Call from the main loop after each mg_mgr_poll(). Saves a rotated refresh
-  // token when one is due and fails overdue commands, then, while
-  // `upstream_ready` (Wi-Fi is up and time is trusted), sends whatever the
-  // scheduler says is next.
+  // token when one is due, has the poller republish its status and fails
+  // overdue commands, then, while `upstream_ready` (Wi-Fi is up and time is
+  // trusted) and no rate-limit wait is pending, sends whatever the scheduler
+  // says is next.
   void poll(bool upstream_ready);
 
   void on_response(const mg_http_message& response) override;
