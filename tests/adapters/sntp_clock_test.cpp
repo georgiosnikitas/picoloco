@@ -1,5 +1,6 @@
 // SntpClock against a loopback fake SNTP server: a reply that syncs the
-// clock, and one Mongoose rejects, which ends in a close without a time.
+// clock, and one Mongoose rejects, which ends in a close without a time. Its
+// log echoes to stdout, as a Debug build's does.
 
 #include "adapters/platform/sntp_clock.hpp"
 
@@ -9,9 +10,13 @@
 #include <cstring>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include <gtest/gtest.h>
 
+#include "adapters/platform/usb_log.hpp"
+#include "core/log_level.hpp"
+#include "core/log_ring.hpp"
 #include "fakes/fake_clock.hpp"
 #include "mongoose.h"
 
@@ -73,7 +78,7 @@ class SntpClockTest : public ::testing::Test {
     mg_mgr_init(&mgr_);
     server_.emplace(mgr_);
     url_ = server_->url();
-    sntp_.emplace(mgr_, clock_, url_.c_str());
+    sntp_.emplace(mgr_, clock_, log_, url_.c_str());
   }
 
   // Closing an attempt that is still in flight reports it as failed.
@@ -102,8 +107,19 @@ class SntpClockTest : public ::testing::Test {
     return testing::internal::GetCapturedStdout();
   }
 
+  // The RAM log's last entry as "<level> <message>".
+  std::string last_logged() const {
+    std::string last;
+    ring_.for_each([&last](std::uint64_t, core::LogLevel level, std::string_view message) {
+      last = std::string(core::to_string(level)) + " " + std::string(message);
+    });
+    return last;
+  }
+
   mg_mgr mgr_{};
   tests::FakeClock clock_;
+  core::LogRing ring_;
+  UsbLog log_{ring_, clock_, true};
   std::optional<FakeSntpServer> server_;
   std::string url_;
   std::optional<SntpClock> sntp_;
@@ -126,6 +142,7 @@ TEST_F(SntpClockTest, AReplySyncsTimeAndTheNextAttemptIsSixHoursLater) {
     ASSERT_TRUE(finish_attempt());
   });
   EXPECT_EQ(printed, "picoloco: time synced\n");
+  EXPECT_EQ(last_logged(), "info time synced");
   EXPECT_TRUE(sntp_->time_sync().trusted());
   EXPECT_EQ(server_->requests, 1);
   clock_.set(kSixHoursMs - 1);
@@ -144,6 +161,7 @@ TEST_F(SntpClockTest, ARejectedReplyIsAFailedAttemptThatBacksOff) {
     ASSERT_TRUE(finish_attempt());
   });
   EXPECT_EQ(printed, "picoloco: time sync failed\n");
+  EXPECT_EQ(last_logged(), "warn time sync failed");
   EXPECT_FALSE(sntp_->time_sync().trusted());
   EXPECT_EQ(server_->requests, 1);
   clock_.set(999);  // The first failure waits exactly 1 s.
@@ -169,7 +187,7 @@ TEST_F(SntpClockTest, AnImplausibleReplyIsAFailedAttemptAndKeepsTheClock) {
 }
 
 TEST_F(SntpClockTest, AConnectionThatCannotBeCreatedIsAFailedAttempt) {
-  SntpClock unreachable(mgr_, clock_, "");  // Mongoose refuses an empty URL.
+  SntpClock unreachable(mgr_, clock_, log_, "");  // Mongoose refuses an empty URL.
   EXPECT_EQ(output_of([&unreachable] { unreachable.poll(true); }),
             "picoloco: time sync failed\n");
   EXPECT_FALSE(unreachable.time_sync().in_flight());

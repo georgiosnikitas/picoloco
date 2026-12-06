@@ -17,6 +17,7 @@
 #include "ports/clock.hpp"
 #include "ports/config_store.hpp"
 #include "ports/config_writer.hpp"
+#include "ports/log.hpp"
 
 namespace picoloco::adapters::spotify {
 
@@ -32,8 +33,8 @@ namespace picoloco::adapters::spotify {
 // command as a volume PUT with its level, so every kind has a request. A
 // command Spotify accepts makes both polls due at once. It finishes each
 // request from the sender's callback, by what is in flight, saves a rotated
-// refresh token from the main loop, and prints one fixed line per outcome
-// that needs one: never a token, the client ID or a body. The sender keeps it
+// refresh token from the main loop, and logs one fixed line per outcome that
+// needs one: never a token, the client ID or a body. The sender keeps it
 // as the listener of each accepted request, so it must outlive the manager's
 // connections. It holds the request secrets, the transfer body, the volume
 // target and the parsed replies, so it belongs in static storage.
@@ -43,7 +44,7 @@ class UpstreamDispatcher final : public UpstreamSender::Listener {
   UpstreamDispatcher(UpstreamSender& sender, core::UpstreamScheduler& scheduler,
                      core::TokenManager& tokens, core::Poller& poller,
                      core::CommandQueue& commands, const ports::ConfigStore& store,
-                     ports::ConfigWriter& writer, const ports::Clock& clock);
+                     ports::ConfigWriter& writer, const ports::Clock& clock, ports::Log& log);
   UpstreamDispatcher(const UpstreamDispatcher&) = delete;
   UpstreamDispatcher& operator=(const UpstreamDispatcher&) = delete;
 
@@ -77,6 +78,8 @@ class UpstreamDispatcher final : public UpstreamSender::Listener {
   void fail_command(core::ApiError error, const char* reason);
   // Fails the oldest queued command with `error` without sending it.
   void fail_unsent(core::ApiError error, const char* reason);
+  // The only line a command logs; one that succeeds logs nothing.
+  void log_command_failed(core::CommandKind kind, const char* reason);
 
   UpstreamSender& sender_;
   core::UpstreamScheduler& scheduler_;
@@ -86,6 +89,7 @@ class UpstreamDispatcher final : public UpstreamSender::Listener {
   const ports::ConfigStore& store_;
   ports::ConfigWriter& writer_;
   const ports::Clock& clock_;
+  ports::Log& log_;
   InFlight in_flight_ = InFlight::kNone;
   // What the scheduler holds for a replay after a 401: kNone, kPoll,
   // kDevices or kCommand.

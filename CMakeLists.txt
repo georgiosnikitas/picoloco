@@ -58,12 +58,14 @@ add_library(picoloco_core STATIC
     src/core/command_queue.cpp
     src/core/config_boot.cpp
     src/core/config_record.cpp
+    src/core/log_ring.cpp
     src/core/playback_model.cpp
     src/core/poller.cpp
     src/core/status.cpp
     src/core/time_sync.cpp
     src/core/token_manager.cpp
     src/core/upstream_channel.cpp
+    src/core/upstream_outcomes.cpp
     src/core/upstream_scheduler.cpp
     src/core/wifi_supervisor.cpp
 )
@@ -123,13 +125,17 @@ if(NOT PICOLOCO_HOST)
     add_executable(picoloco
         src/app/main.cpp
         src/adapters/http/console_server.cpp
+        src/adapters/http/diag_json.cpp
         src/adapters/http/state_json.cpp
+        src/adapters/platform/chip_diagnostics.cpp
         src/adapters/platform/sntp_clock.cpp
+        src/adapters/platform/usb_log.cpp
         src/adapters/platform/wifi_link.cpp
         src/adapters/platform/wifi_link_events.cpp
         src/adapters/spotify/bearer_header.cpp
         src/adapters/spotify/json_text.cpp
         src/adapters/spotify/player_endpoint.cpp
+        src/adapters/spotify/recording_sender.cpp
         src/adapters/spotify/token_endpoint.cpp
         src/adapters/spotify/upstream_dispatcher.cpp
         src/adapters/spotify/upstream_transport.cpp
@@ -151,6 +157,12 @@ if(NOT PICOLOCO_HOST)
     set_source_files_properties(src/adapters/spotify/upstream_transport.cpp
         PROPERTIES INCLUDE_DIRECTORIES ${PICOLOCO_CERTS_DIR})
     target_compile_options(picoloco PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
+    # Only a Debug build prints the log on USB serial (AD-12), so any other
+    # build also silences the cyw43 Wi-Fi driver's own printf warnings.
+    target_compile_definitions(picoloco PRIVATE
+        $<$<CONFIG:Debug>:PICOLOCO_DEBUG_BUILD>
+        $<$<NOT:$<CONFIG:Debug>>:PICO_CYW43_LOGGING_ENABLED=0>
+    )
     target_link_libraries(picoloco PRIVATE
         picoloco_core
         picoloco_ports

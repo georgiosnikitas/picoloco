@@ -1,5 +1,6 @@
-// The upstream transport offline: its refusals, its 10 s deadline and its TLS
-// guard, against a loopback listener that accepts and never answers.
+// The upstream transport offline: its refusals, its 10 s deadline, its TLS
+// guard and its count of open connections, against a loopback listener that
+// accepts and never answers.
 
 #include "adapters/spotify/upstream_transport.hpp"
 
@@ -165,6 +166,21 @@ TEST_F(UpstreamTransportTest, ARequestWithoutAResponseTimesOutOnceAfterTenSecond
   ASSERT_TRUE(poll_until([this] { return send(Host::kApi, listeners_[1]) != SendResult::kBusy; }));
   EXPECT_EQ(listeners_[0].callbacks, 1);
   EXPECT_EQ(transport_->connections_opened(Host::kApi), 2u);
+}
+
+TEST_F(UpstreamTransportTest, OpenConnectionsCountsAConnectionUntilItCloses) {
+  server_.emplace(mgr_);
+  ASSERT_TRUE(server_->listening());
+  transport_.emplace(mgr_, clock_, trusted_, silent_api("localhost", kRoots));
+  EXPECT_EQ(transport_->open_connections(), 0u);
+  ASSERT_EQ(send(Host::kApi, listeners_[0]), SendResult::kAccepted);
+  // The silent server holds it, stalled in the TLS handshake.
+  ASSERT_TRUE(poll_until([this] { return server_->bytes_received > 0; }));
+  EXPECT_EQ(transport_->open_connections(), 1u);
+  // The deadline closes it.
+  clock_.set(10000);
+  ASSERT_TRUE(poll_until([this] { return listeners_[0].callbacks > 0; }));
+  EXPECT_TRUE(poll_until([this] { return transport_->open_connections() == 0; }));
 }
 
 TEST_F(UpstreamTransportTest, TlsNeverStartsWithoutAHostNameOrTrustAnchors) {

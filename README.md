@@ -51,21 +51,35 @@ $CMAKE/cmake --preset pico2_w
 $CMAKE/cmake --build --preset pico2_w
 ```
 
-This produces `build/pico2_w/picoloco.uf2` (and `.elf`) for flashing. The
-build fails if the link map references lwIP or mbedTLS, or if any loadable
-part of the image reaches the config sectors at flash offset `0x3FD000` (see
-[Configuration](#configuration)). To flash, hold BOOTSEL while plugging in
-the board and copy the `.uf2` to the `RP2350` drive; the firmware then
-prints `picoloco: status=<name>` on its USB serial console every 5 seconds,
-followed by ` ip=<a.b.c.d>` while it is online.
+This produces a Release firmware, `build/pico2_w/picoloco.uf2` (and `.elf`),
+for flashing. The build fails if the link map references lwIP or mbedTLS, or
+if any loadable part of the image reaches the config sectors at flash offset
+`0x3FD000` (see [Configuration](#configuration)). To flash, hold BOOTSEL while
+plugging in the board and copy the `.uf2` to the `RP2350` drive.
+
+A Release firmware prints nothing on its USB serial console, apart from the
+Pico SDK's own message if the firmware ever panics. To see its log there,
+build the Debug firmware instead, with the same checks:
+
+```sh
+$CMAKE/cmake --preset pico2_w_debug
+$CMAKE/cmake --build --preset pico2_w_debug
+```
+
+This produces `build/pico2_w_debug/picoloco.uf2`, which prints every line of
+[the log](#log) on its USB serial console, and also prints
+`picoloco: status=<name>` every 5 seconds, followed by ` ip=<a.b.c.d>` while
+it is online. Every build, Release or Debug, keeps the log in RAM, where
+[`GET /api/diag`](#console) returns it.
 
 ### Wi-Fi, mDNS and time
 
 When `WIFI_SSID` and `WIFI_PASSWORD` are both set, the firmware joins that
 network (WPA2) and gets its address over DHCP, sending the hostname
 `picoloco`. It answers mDNS queries, so the LAN can reach it as
-`picoloco.local`; if a client or network does not support mDNS, use the IP
-address printed on the USB serial console instead. Without both values it
+`picoloco.local`; if a client or network does not support mDNS, use its IP
+address instead: a Debug build prints it on the USB serial console, and your
+router's list of DHCP clients shows it for any build. Without both values it
 never starts Wi-Fi and reports `unprovisioned`.
 
 A failed join, a join that brings no link within 30 seconds, and a lost link
@@ -76,39 +90,52 @@ retrying failures with the same backoff. No Spotify TLS connection starts
 before the first successful sync, because certificate dates cannot be
 checked without it.
 
-Besides the status line, the firmware prints these lines on USB serial:
+### Log
 
-| Line | When |
-| --- | --- |
-| `picoloco: online ip=<a.b.c.d> host=picoloco.local` | Each time the network becomes ready |
-| `picoloco: wifi link lost` | The access point went away; a rejoin follows |
-| `picoloco: wifi join failed reason=<no_network\|bad_auth\|failed>` | A join failed: SSID not found, authentication refused, or any other error; a rejoin follows |
-| `picoloco: wifi driver init failed` | The Wi-Fi chip could not start; Wi-Fi stays off until reboot |
-| `picoloco: time synced` | An SNTP sync succeeded |
-| `picoloco: time sync failed` | An SNTP attempt failed or timed out; it is retried |
-| `picoloco: config record write failed; using compiled values` | At boot, the compiled configuration could not be saved to flash; it is used anyway and the next boot tries again |
-| `picoloco: spotify token renewed` | Spotify issued a new access token |
-| `picoloco: spotify token renewal failed reason=<timeout\|connection\|http_<code>\|unusable_reply>` | A token renewal failed: no complete reply within 10 seconds, a DNS, connection or TLS failure, an HTTP error status, or a `200` reply the Pico cannot use; it is retried after a backoff |
-| `picoloco: spotify token renewal rate limited retry_after_s=<wait>` | Spotify answered `429` with a `Retry-After`; the next renewal waits `<wait>` seconds |
-| `picoloco: spotify authorization expired; reprovision the Pico` | Spotify rejected the refresh token; see [Spotify access](#spotify-access) |
-| `picoloco: refresh token saved` | Spotify replaced the refresh token, and the new one was saved to flash |
-| `picoloco: refresh token save failed` | The replacement refresh token could not be saved; it stays in use, and the next successful renewal saves it again |
-| `picoloco: spotify playback poll failed reason=<timeout\|connection\|http_<code>\|unusable_reply>` | A playback poll failed: no complete reply within 10 seconds, a DNS, connection or TLS failure, an HTTP error status (including a `401` on the retry after a renewal), or a `200` reply the Pico cannot use; the console keeps the last state, and the next poll waits at least 2.5 seconds (see [Console](#console)) |
-| `picoloco: spotify playback poll rate limited retry_after_s=<wait>` | Spotify answered a playback poll with `429` and a `Retry-After`; the next poll waits `<wait>` seconds, and at least 2.5, and the device poll waits for the same `Retry-After` |
-| `picoloco: spotify device poll failed reason=<timeout\|connection\|http_<code>\|unusable_reply>` | A device poll, which lists the outputs Spotify can play on, failed for the same reasons as a playback poll; the console keeps the last list, and the next device poll waits at least 10 seconds |
-| `picoloco: spotify device poll rate limited retry_after_s=<wait>` | Spotify answered a device poll with `429` and a `Retry-After`; the next device poll waits `<wait>` seconds, and at least 10, and the playback poll waits for the same `Retry-After` |
-| `picoloco: spotify <play\|pause\|next\|prev\|volume\|device> command failed reason=<http_<code>\|timeout\|connection\|expired\|no_active_device\|restricted_device\|device_gone\|volume_unsupported\|renewal_failed\|auth_expired>` | A command from the console failed: Spotify answered with an HTTP error status (including a `401` on the retry after a renewal), no complete reply came within 10 seconds, a DNS, connection or TLS failure, it was still waiting to be sent 5 seconds after the Pico accepted it, there was no active output or a restricted one when it was about to be sent, the output a `device` command picked was no longer listed (`device_gone`) or had become restricted when it was about to be sent, the active output no longer let Spotify set its volume or reported none when a `volume` command was about to be sent (`volume_unsupported`), the renewal it waited for after a `401` failed or found the authorization expired, or the authorization expired while it was queued. The console shows the failure (see [Console](#console)); a command that succeeds prints nothing |
-| `picoloco: console listen failed` | At boot, the console's web server could not listen on port 80; the console stays unavailable until the next restart |
+The firmware logs the lines below, each at a level: `error`, `warn` or
+`info`. Every build keeps them in a 4 KB log in RAM, each with its level and
+the milliseconds since boot, and drops the oldest lines whole to make room for
+a new one; [`GET /api/diag`](#console) returns that log. A Debug build (see
+[Pico 2 W firmware](#pico-2-w-firmware)) also prints each line on its USB
+serial console as `picoloco: <line>`; a Release build prints nothing there.
+A line is at most 127 bytes.
 
-Mongoose's own log messages never reach USB serial on the firmware, and
-neither do the hex dumps it makes of replies it cannot parse: Mongoose writes
-its log to standard output only in builds with POSIX file support, which the
-Pico build does not have, and `src/app/main.cpp` fails to compile if that
-setting (`MG_ENABLE_POSIX_FS`) is ever switched on. Its log level is also set
-to INFO, which keeps out its debug output, such as the SSID while joining.
-PicoLoco itself never prints credentials, tokens, the client ID, the config
-generation, the `Authorization` header, or any upstream request or response
-body. A successful playback or device poll prints nothing.
+| Level | Line | When |
+| --- | --- | --- |
+| `info` | `online ip=<a.b.c.d> host=picoloco.local` | Each time the network becomes ready |
+| `warn` | `wifi link lost` | The access point went away; a rejoin follows |
+| `warn` | `wifi join failed reason=<no_network\|bad_auth\|failed>` | A join failed: SSID not found, authentication refused, or any other error; a rejoin follows |
+| `error` | `wifi driver init failed` | The Wi-Fi chip could not start; Wi-Fi stays off until reboot |
+| `info` | `time synced` | An SNTP sync succeeded |
+| `warn` | `time sync failed` | An SNTP attempt failed or timed out; it is retried |
+| `error` | `config record write failed; using compiled values` | At boot, the compiled configuration could not be saved to flash; it is used anyway and the next boot tries again |
+| `info` | `spotify token renewed` | Spotify issued a new access token |
+| `warn` | `spotify token renewal failed reason=<timeout\|connection\|http_<code>\|unusable_reply>` | A token renewal failed: no complete reply within 10 seconds, a DNS, connection or TLS failure, an HTTP error status, or a `200` reply the Pico cannot use; it is retried after a backoff |
+| `warn` | `spotify token renewal rate limited retry_after_s=<wait>` | Spotify answered `429` with a `Retry-After`; the next renewal waits `<wait>` seconds |
+| `error` | `spotify authorization expired; reprovision the Pico` | Spotify rejected the refresh token; see [Spotify access](#spotify-access) |
+| `info` | `refresh token saved` | Spotify replaced the refresh token, and the new one was saved to flash |
+| `error` | `refresh token save failed` | The replacement refresh token could not be saved; it stays in use, and the next successful renewal saves it again |
+| `warn` | `spotify playback poll failed reason=<timeout\|connection\|http_<code>\|unusable_reply>` | A playback poll failed: no complete reply within 10 seconds, a DNS, connection or TLS failure, an HTTP error status (including a `401` on the retry after a renewal), or a `200` reply the Pico cannot use; the console keeps the last state, and the next poll waits at least 2.5 seconds (see [Console](#console)) |
+| `warn` | `spotify playback poll rate limited retry_after_s=<wait>` | Spotify answered a playback poll with `429` and a `Retry-After`; the next poll waits `<wait>` seconds, and at least 2.5, and the device poll waits for the same `Retry-After` |
+| `warn` | `spotify device poll failed reason=<timeout\|connection\|http_<code>\|unusable_reply>` | A device poll, which lists the outputs Spotify can play on, failed for the same reasons as a playback poll; the console keeps the last list, and the next device poll waits at least 10 seconds |
+| `warn` | `spotify device poll rate limited retry_after_s=<wait>` | Spotify answered a device poll with `429` and a `Retry-After`; the next device poll waits `<wait>` seconds, and at least 10, and the playback poll waits for the same `Retry-After` |
+| `warn` | `spotify <play\|pause\|next\|prev\|volume\|device> command failed reason=<http_<code>\|timeout\|connection\|expired\|no_active_device\|restricted_device\|device_gone\|volume_unsupported\|renewal_failed\|auth_expired>` | A command from the console failed: Spotify answered with an HTTP error status (including a `401` on the retry after a renewal), no complete reply came within 10 seconds, a DNS, connection or TLS failure, it was still waiting to be sent 5 seconds after the Pico accepted it, there was no active output or a restricted one when it was about to be sent, the output a `device` command picked was no longer listed (`device_gone`) or had become restricted when it was about to be sent, the active output no longer let Spotify set its volume or reported none when a `volume` command was about to be sent (`volume_unsupported`), the renewal it waited for after a `401` failed or found the authorization expired, or the authorization expired while it was queued. The console shows the failure (see [Console](#console)); a command that succeeds logs nothing |
+| `error` | `console listen failed` | At boot, the console's web server could not listen on port 80; the console stays unavailable until the next restart |
+
+A Debug build also prints `picoloco: status=<name>` every 5 seconds, followed
+by ` ip=<a.b.c.d>` while it is online. That status line is at the `debug`
+level, which the RAM log never keeps, so a Release build has no trace of it.
+
+Mongoose's own log messages reach neither the log nor USB serial, and
+neither do the hex dumps it makes of replies it cannot parse: nothing hands
+them to the PicoLoco log, Mongoose writes its log to standard output only in
+builds with POSIX file support, which the Pico build does not have, and
+`src/app/main.cpp` fails to compile if that setting (`MG_ENABLE_POSIX_FS`) is
+ever switched on. Its log level is also set to INFO, which keeps out its
+debug output, such as the SSID while joining. PicoLoco itself never logs
+credentials, tokens, the client ID, the config generation, the
+`Authorization` header, or any upstream request or response body. A
+successful playback or device poll logs nothing.
 
 ### TLS trust bundle
 
@@ -153,7 +180,9 @@ outside `#` comments and PEM blocks.
 `WIFI_SSID`, `WIFI_PASSWORD`, `SPOTIFY_CLIENT_ID` and
 `SPOTIFY_REFRESH_TOKEN`; `config.local.example` shows the format with
 placeholder values only. Without it, the firmware builds with an empty
-configuration and reports `picoloco: status=unprovisioned` on USB serial. The
+configuration and reports `unprovisioned`: in the console, in
+`GET /api/diag`, and, in a Debug build, as `picoloco: status=unprovisioned` on
+USB serial. The
 build generates `picoloco_config.h` only inside `build/<preset>/generated/`,
 together with `kConfigGeneration`, a SHA-256 fingerprint of the provisioned
 values that changes whenever any of them changes. The fingerprint is derived
@@ -172,7 +201,7 @@ a changed `config.local` (or a Pico with no valid record) uses the compiled
 values instead and saves them as a new record, so reprovisioned credentials
 always take effect. Changing any value, even only the Wi-Fi settings,
 therefore replaces a token the Pico saved with the compiled
-`SPOTIFY_REFRESH_TOKEN`. Once the Pico has printed `refresh token saved`
+`SPOTIFY_REFRESH_TOKEN`. Once the Pico has logged `refresh token saved`
 (see [Spotify access](#spotify-access)), that compiled token is outdated and
 Spotify may no longer accept it, so run `tools/auth_helper.py` again before
 rebuilding from a changed `config.local`. For the same reason, each Pico
@@ -242,7 +271,7 @@ goes first.
 
 Spotify may send a new refresh token with a renewal. The Pico then uses it
 straight away and saves it to flash (see [Configuration](#configuration)) on
-its next pass through the main loop, a few milliseconds later, printing
+its next pass through the main loop, a few milliseconds later, logging
 `refresh token saved`. When Spotify sends no refresh token, or the same one,
 nothing is written. If the save fails, the new token stays in use and the
 next successful renewal saves it again. Until the new token is saved,
@@ -261,11 +290,11 @@ Spotify no longer accepts the client ID, for example because the app was
 deleted from the developer dashboard; the Pico keeps retrying, so reprovision
 it with the same steps as for `auth_expired` below.
 
-If Spotify rejects the refresh token (`invalid_grant`), the Pico prints
+If Spotify rejects the refresh token (`invalid_grant`), the Pico logs
 `spotify authorization expired; reprovision the Pico`, stops using both
 tokens (the saved refresh token stays in flash) and sends nothing more to
-Spotify until it restarts. Its status line then reads
-`picoloco: status=auth_expired`. Spotify does this when the app's access was
+Spotify until it restarts. Its status then reads `auth_expired`, and a Debug
+build's status line `picoloco: status=auth_expired`. Spotify does this when the app's access was
 removed from the Spotify account, and also when the refresh token reaches the
 end of its
 [lifetime](https://developer.spotify.com/documentation/web-api/tutorials/refreshing-tokens):
@@ -285,8 +314,8 @@ Pico is back at `auth_expired` with no further attempts.
 ### Console
 
 Once the Pico is online, open `http://picoloco.local/` in a browser on the
-same network, or `http://<a.b.c.d>/` with the IP address from the USB serial
-console where mDNS does not work. There is no login: anyone on the LAN can
+same network, or `http://<a.b.c.d>/` with its IP address where mDNS does not
+work (see [Wi-Fi, mDNS and time](#wi-fi-mdns-and-time)). There is no login: anyone on the LAN can
 open it. The console shows what the shared Spotify account is playing: the
 track's title, artist and cover, whether it is playing or paused, the output
 it plays on, and the elapsed time and duration. Progress advances every
@@ -401,7 +430,8 @@ switch to <name>.` even if the music moved.
 
 At the bottom of the console, the `Debug` dock opens and closes a drawer;
 while the drawer is closed, Tab skips the buttons in it. The drawer holds a
-switch between `Live Pico API` and `Simulator`, and `↻ Sync`. Every load
+switch between `Live Pico API` and `Simulator`, `↻ Sync`, a status banner
+and `Last Payload` (see below). Every load
 starts in Live, where the console shows the Pico's state and its controls
 act on Spotify through the Pico: the dock's pill says `Live` in mauve, and
 once the first state arrives the message at the bottom says `Connected to
@@ -414,9 +444,10 @@ in green, a `Simulator` tag sits beside the status label so nobody mistakes
 it for real playback, and the message says `Simulator mode active`.
 Switching either way quietly drops whatever the old mode had in progress, a
 state request, a command, a switch of output, a volume change or a drag, and
-clears the failure note and the message at the bottom; the console shows
-`Connecting…` until the new mode's first state arrives. The mode is never
-remembered: reloading the page goes back to Live.
+clears the failure note, the message at the bottom and the drawer's last
+error and payload; the console shows `Connecting…` until the new mode's
+first state arrives. The mode is never remembered: reloading the page goes
+back to Live.
 
 `↻ Sync` asks for a fresh state now. In Live it first asks the Pico to poll
 Spotify straight away (`POST /api/sync`), then reads the state; in Simulator
@@ -427,6 +458,43 @@ picoloco.local`, or in Simulator `State refreshed`; without it, `Sync didn't
 go through — <reason>`, such as `PicoLoco didn't answer.` A Sync's own read
 usually shows the Pico's state from just before its polls finish; what they
 fetched shows on the next read, about 2.5 seconds later.
+
+Beside the mode pill, the dock's status pill shows the console's last
+exchange with the Pico, of any kind: `Connecting…` before the first, then
+the answer's code and time, such as `200 OK (12ms)` or `202 Accepted (40ms)`.
+It is red for `Unreachable (<ms>ms)`, when no answer came, and for an error
+code such as `409 Conflict (35ms)`. After any other answer it names the
+state's status instead when that is `unprovisioned`, `auth_expired`,
+`offline` or `spotify_unavailable`, in red, or `starting`, in peach; while
+Spotify asks the Pico to slow down it reads `Rate limited · <n>s` in peach
+and counts down every second. A command's answer stays in the pill until
+the next read of the state.
+
+Under the switch and Sync, the drawer's status banner says how the console
+stands with the Pico. It reads `Connecting to picoloco.local…` in peach
+until the first state, then `Connected to picoloco.local: <status> (seq <n>,
+age <ms> ms).` in green; in peach while the Pico is `starting` or rate
+limited, with the seconds until its next request; and in red when the last
+read of the state failed, as `GET /api/state failed: no answer.`, or with
+`HTTP <code>` or `not a v1 snapshot`, or when the Pico is `unprovisioned`,
+`auth_expired`, `offline` or `spotify_unavailable`, with what to do: for the
+first two, run `tools/auth_helper.py` on the PC, then rebuild the `pico2_w`
+preset and flash the new UF2. In Simulator it says that nothing is sent to
+picoloco.local. Below it, `Last error: <text>` keeps the last thing that went
+wrong after its message at the bottom has gone: the text of any red message,
+the first of a run of failed reads, as `GET /api/state failed: no answer.`,
+or `The Pico reported <status>.` when one of those four statuses begins. A
+success never clears it; only switching modes does.
+
+`Last Payload`, beside the banner on screens 840 pixels wide or wider and
+under it on narrower ones, shows the last body the console read from the
+Pico, with its method, path and code, such as `GET /api/state · 200`, but
+never a query string. The JSON is indented, with keys in lavender, strings
+in green, numbers in peach, and `true`, `false` and `null` in mauve, and
+scrolls inside its box. Only a body the console reads appears there, so a
+read of the state that gets an error status, or no answer, leaves the last
+one. Screen readers skip the status pill, and announce none of the drawer's
+changes: the banner and `Last Payload` change quietly.
 
 Each open console asks the Pico for the current state about every 2.5
 seconds, each time after the previous answer arrived, and once more straight
@@ -454,10 +522,10 @@ during the playback poll sends no second one, and the next playback poll
 still waits 2.5 seconds after it finishes. Only the playback poll says which
 output is active, so a switch shows up with the playback poll right after
 the device poll. While polls fail, the console keeps showing the last state.
-Once a poll has succeeded, the USB serial status line follows playback too,
-as `status=playing`, `status=paused` or `status=idle`, but only while a
-console has asked for the state in the last 60 seconds; with no console
-open it keeps showing the last state the Pico polled.
+Once a poll has succeeded, a Debug build's USB serial status line follows
+playback too, as `status=playing`, `status=paused` or `status=idle`, but only
+while a console has asked for the state in the last 60 seconds; with no
+console open it keeps showing the last state the Pico polled.
 
 The console's files come from `web/`. The build gzips every file there,
 except dot files, into `build/<preset>/generated_web/picoloco_web_fs.c` and
@@ -577,6 +645,35 @@ and the polls still never go before a `Retry-After` has passed, while the
 Pico is `unprovisioned` or `auth_expired`, or unless a console has read the
 state with `GET /api/state` in the last 60 seconds: a Sync is not a read.
 Any other method on this path gets `404`.
+
+`GET /api/diag` returns the Pico's diagnostics, version 1 of the report
+(`"v":1`), as JSON without white space; open `http://picoloco.local/api/diag`
+in a browser, or fetch it with `curl`. Its fields, in this order, are
+`uptime_ms` (milliseconds since the Pico started); `reset_reason`, why it last
+started: `watchdog` after a timeout of the watchdog the firmware armed
+(it arms none yet, so this does not occur), `reboot` after any other
+watchdog reset, `run_pin` after a reset from the RUN pin, `debugger` after
+one from a debugger, `glitch` after a supply glitch,
+`brown_out`, `power_on` or `unknown`; `wifi`, which is `off` until Wi-Fi has
+started (never without credentials, or after its driver failed), `online`
+while the Pico has an address, else `joining`; `sntp`, `synced` once the clock
+has synced, else `waiting`; `spotify`, the state's `status`; `memory`, with
+`static_bytes` (the RAM its static data takes), `stack_high_water_bytes` (the
+deepest the main stack has gone since it started), `heap_high_water_bytes`
+(the most heap ever taken from the system, which is never given back) and
+`heap_in_use_bytes` (the heap in use now); `connections`, with `inbound` (the
+console connections open now, the one asking included) and `outbound` (the
+connections to Spotify open now, 0 to 2); `upstream`, the last 20 requests to
+Spotify, oldest first, each
+`{"at_ms","method","path","status","failure","duration_ms"}`: when it ended,
+its method and its path without the query, its HTTP status, or `null` with a
+`failure` of `timeout` or `connection` (`failure` is `null` otherwise), and
+the milliseconds since it was sent, `0` for a connection that could not be
+made; and `log`, the 4 KB [log](#log), oldest first, each
+`{"at_ms","level","text"}`. It always answers `200` with `Cache-Control:
+no-store`, and any other method gets `404`. It is not a read: it never makes
+the Pico poll or contact Spotify, and it never contains credentials, tokens,
+the client ID, request headers, request or response bodies, or query strings.
 
 ## License
 

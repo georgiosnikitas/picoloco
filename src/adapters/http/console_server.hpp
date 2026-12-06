@@ -4,10 +4,13 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "adapters/http/diag_json.hpp"
 #include "core/command.hpp"
 #include "core/command_queue.hpp"
+#include "core/log_ring.hpp"
 #include "core/playback_model.hpp"
 #include "core/poller.hpp"
+#include "core/upstream_outcomes.hpp"
 #include "mongoose.h"
 #include "ports/clock.hpp"
 
@@ -22,19 +25,24 @@ namespace picoloco::adapters::http {
 // against the active device and its volume; each is queued with a 202, or
 // answered with the AD-5 error, and the dispatcher alone sends it later.
 // POST /api/sync only makes both polls due as the poller allows, and always
-// answers 202; it is not a read (AD-3). None ever sends anything upstream.
-// Every other request is served from the packed console files. Every
-// response says "Connection: close" and the connection closes once it is
-// sent, so idle keep-alive sockets cannot hold the at most 6 inbound
-// connections (AD-10); a 7th is closed as soon as it is accepted. Mongoose
-// holds a pointer to it for every connection, so it must outlive the
-// manager's connections.
+// answers 202; it is not a read (AD-3). GET /api/diag answers the v1
+// diagnostics report (AD-12): the platform facts the DiagSource gathers, the
+// model's status, the open connections, the upstream outcomes and the RAM
+// log; it is not a read either. None ever sends anything upstream. Every
+// other request is served from the packed console files. Every response
+// says "Connection: close" and the connection closes once it is sent, so
+// idle keep-alive sockets cannot hold the at most 6 inbound connections
+// (AD-10); a 7th is closed as soon as it is accepted. Mongoose holds a
+// pointer to it for every connection, so it must outlive the manager's
+// connections.
 class ConsoleServer {
  public:
   static constexpr std::size_t kMaxConnections = 6;
 
   ConsoleServer(mg_mgr& mgr, const core::PlaybackModel& model, core::Poller& poller,
-                core::CommandQueue& commands, const ports::Clock& clock);
+                core::CommandQueue& commands, const ports::Clock& clock,
+                const core::LogRing& log, const core::UpstreamOutcomes& outcomes,
+                const DiagSource& diag);
   ConsoleServer(const ConsoleServer&) = delete;
   ConsoleServer& operator=(const ConsoleServer&) = delete;
 
@@ -61,6 +69,7 @@ class ConsoleServer {
   void queue_device(mg_connection* c, const mg_http_message& request);
   void queue_volume(mg_connection* c, const mg_http_message& request);
   void sync(mg_connection* c);
+  void diagnose(mg_connection* c);
   void close_when_sent(mg_connection* c);
   void closed(mg_connection* c);
   Slot* slot_of(const mg_connection* c);
@@ -70,6 +79,9 @@ class ConsoleServer {
   core::Poller& poller_;
   core::CommandQueue& commands_;
   const ports::Clock& clock_;
+  const core::LogRing& log_;
+  const core::UpstreamOutcomes& outcomes_;
+  const DiagSource& diag_;
   mg_connection* listener_ = nullptr;
   std::array<Slot, kMaxConnections> slots_{};
 };

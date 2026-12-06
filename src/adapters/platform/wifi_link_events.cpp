@@ -1,6 +1,5 @@
 #include "adapters/platform/wifi_link_events.hpp"
 
-#include <cstdio>
 #include <utility>
 
 namespace picoloco::adapters::platform {
@@ -15,8 +14,8 @@ std::uint32_t random_u32() {
 }  // namespace
 
 WifiLinkEvents::WifiLinkEvents(const mg_tcpip_if& interface, const ports::Clock& clock,
-                               JoinAction& join)
-    : interface_(interface), clock_(clock), join_(join) {}
+                               ports::Log& log, JoinAction& join)
+    : interface_(interface), clock_(clock), log_(log), join_(join) {}
 
 void WifiLinkEvents::started() {
   started_ = true;
@@ -40,6 +39,13 @@ bool WifiLinkEvents::ready() const {
   return started_ && interface_.state == MG_TCPIP_STATE_READY;
 }
 
+std::string_view WifiLinkEvents::status() const {
+  if (!started_) {
+    return "off";
+  }
+  return ready() ? "online" : "joining";
+}
+
 WifiLinkEvents::IpText WifiLinkEvents::ip_text() const {
   IpText text{};
   std::uint32_t ip = interface_.ip;
@@ -58,11 +64,11 @@ void WifiLinkEvents::on_state(std::uint8_t state) {
   if (previous == MG_TCPIP_STATE_DOWN && state != MG_TCPIP_STATE_DOWN) {
     supervisor_.link_up();
   } else if (previous != MG_TCPIP_STATE_DOWN && state == MG_TCPIP_STATE_DOWN) {
-    std::printf("picoloco: wifi link lost\n");
+    log_.write(core::LogLevel::kWarn, "wifi link lost");
     supervisor_.disconnected(clock_.now_ms(), random_u32());
   }
   if (state == MG_TCPIP_STATE_READY && previous != MG_TCPIP_STATE_READY) {
-    std::printf("picoloco: online ip=%s host=%s.local\n", ip_text().data(), kHostName);
+    log_.writef(core::LogLevel::kInfo, "online ip=%s host=%s.local", ip_text().data(), kHostName);
   }
 }
 
@@ -74,7 +80,7 @@ void WifiLinkEvents::on_tick() {
 }
 
 void WifiLinkEvents::join_failed(const char* reason) {
-  std::printf("picoloco: wifi join failed reason=%s\n", reason);
+  log_.writef(core::LogLevel::kWarn, "wifi join failed reason=%s", reason);
   supervisor_.disconnected(clock_.now_ms(), random_u32());
 }
 

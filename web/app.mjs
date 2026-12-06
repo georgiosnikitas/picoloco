@@ -10,10 +10,22 @@
 // or 10 s pass. The Debug dock opens a drawer with ↻ Sync, which asks the
 // Pico to poll Spotify now, and the Live / Simulator switch: Simulator swaps
 // the Pico for a fake in the page, so nothing reaches the network. Every load
-// starts in Live. Everything it loads comes from the Pico, except track
-// artwork.
+// starts in Live. Each mode's requests go through one inspecting fetch, so
+// the dock's status pill shows the last exchange, the drawer's banner the
+// connection and the last error, which outlasts its toast, and Last Payload
+// the last body, syntax-colored; none of them is a live region. Everything it
+// loads comes from the Pico, except track artwork.
 
 import { DEFAULT_AMBIENT_RGB, coverDataUri, designFor } from "./cover.mjs";
+import {
+  ERROR_STATUSES,
+  bannerOf,
+  jsonTokens,
+  pillOf,
+  readFailureOf,
+  retryLeft,
+  routeText,
+} from "./diagnostics.mjs";
 import {
   DEVICE_ICONS,
   LOCK_ICON,
@@ -139,15 +151,32 @@ export function createConsole(doc, env) {
     btnLiveMode: byId("btnLiveMode"),
     btnSimMode: byId("btnSimMode"),
     btnSync: byId("btnSyncState"),
+    dockStatusPill: byId("dockStatusPill"),
+    statusBanner: byId("apiStatusBanner"),
+    bannerText: byId("bannerText"),
+    bannerLastError: byId("bannerLastError"),
+    routeTag: byId("lastRouteTag"),
+    payloadBox: byId("jsonPayloadInspector"),
   };
   const keys = { prev: byId("btnPrev"), playPause: byId("btnPlayPause"), next: byId("btnNext") };
   // Every load starts in Live; the mode is never stored. Each switch bumps the
   // epoch, so a read that began in an earlier mode changes nothing, and gives
-  // the new mode the env its requests go through: env itself in Live, or in
-  // Simulator env with the fetch of a simulator made when it was chosen.
+  // the new mode the env its requests go through: env with an inspecting
+  // fetch around env.fetch in Live, or around the fetch of a simulator made
+  // when it was chosen in Simulator.
   let mode = "live";
   let epoch = 0;
-  let modeEnv = env;
+  let modeEnv = envFor(mode);
+  // What the drawer shows of this mode: the last exchange of any request and
+  // the last of GET /api/state, each { method, url, status, ms } with status
+  // null when no answer came; the last body a caller read, { method, url,
+  // status, body }; why the last read failed while it is the latest, or
+  // null; and the last error, kept until a switch.
+  let exchange = null;
+  let readExchange = null;
+  let payload = null;
+  let readFailure = null;
+  let lastError = null;
   // Whether this mode has had a snapshot yet.
   let connected = false;
   // The last snapshot that arrived, and when; until then, null.
@@ -178,6 +207,95 @@ export function createConsole(doc, env) {
   let drag = null;
   let remembered = null;
   let sends = 0;
+
+  // The env for a mode beginning now, at the current epoch: its requests go
+  // through an inspecting fetch around env's in Live, or a new simulator's.
+  function envFor(next) {
+    const source = next === "simulator" ? createSimulator(env.now) : env;
+    return { ...env, fetch: inspected(source, epoch) };
+  }
+
+  // Calls source.fetch with exactly its arguments and answers { status,
+  // json() }. When the answer arrives it notes the exchange, and when the
+  // caller's json() resolves, the payload; a request that began at an epoch
+  // a switch has left notes nothing.
+  function inspected(source, mine) {
+    return async (...args) => {
+      const [url, options] = args;
+      const method = options?.method ?? "GET";
+      const sentAt = env.now();
+      let response;
+      try {
+        response = await source.fetch(...args);
+      } catch (error) {
+        noteExchange({ method, url, status: null, ms: env.now() - sentAt }, mine);
+        throw error;
+      }
+      const { status } = response;
+      noteExchange({ method, url, status, ms: env.now() - sentAt }, mine);
+      return {
+        status,
+        json: async () => {
+          const body = await response.json();
+          if (mine === epoch) {
+            payload = { method, url, status, body };
+            renderPayload();
+          }
+          return body;
+        },
+      };
+    };
+  }
+
+  function noteExchange(answer, mine) {
+    if (mine !== epoch) {
+      return;
+    }
+    exchange = answer;
+    if (answer.method === "GET" && answer.url === STATE_URL) {
+      readExchange = answer;
+    }
+    renderStatus();
+  }
+
+  // The dock's status pill, the banner and the last error, from this mode's
+  // last exchange, snapshot and read failure.
+  function renderStatus() {
+    const left = retryLeft(snapshot, env.now() - receivedAt);
+    const pill = pillOf(exchange, snapshot, left);
+    el.dockStatusPill.textContent = pill.text;
+    el.dockStatusPill.classList.toggle("warn", pill.tone === "warn");
+    el.dockStatusPill.classList.toggle("err", pill.tone === "err");
+    const banner = bannerOf({ mode, snapshot, readFailure, retryLeftS: left });
+    el.bannerText.textContent = banner.text;
+    el.statusBanner.classList.toggle("warn", banner.tone === "warn");
+    el.statusBanner.classList.toggle("err", banner.tone === "err");
+    el.bannerLastError.textContent = lastError === null ? "" : `Last error: ${lastError}`;
+    el.bannerLastError.hidden = lastError === null;
+  }
+
+  // Last Payload: the route tag, and the body as one span per token, colored
+  // by its kind's class; snapshot text only ever goes in as text.
+  function renderPayload() {
+    el.routeTag.textContent = routeText(payload);
+    const parts = payload === null ? [] : jsonTokens(payload.body);
+    el.payloadBox.replaceChildren(
+      ...parts.map(({ text, kind }) => {
+        const part = doc.createElement("span");
+        if (kind !== "") {
+          part.className = `json-${kind}`;
+        }
+        part.textContent = text;
+        return part;
+      }),
+    );
+  }
+
+  // Every second: the progress, and the status, whose rate limit counts down.
+  function tick() {
+    renderProgress();
+    renderStatus();
+  }
 
   function setAmbient(rgb) {
     doc.documentElement.style.setProperty("--ambient-rgb", rgb);
@@ -347,8 +465,12 @@ export function createConsole(doc, env) {
   }
 
   // One toast at a time: a newer one replaces the text and tone and restarts
-  // the timer.
+  // the timer. A red one's text stays in the drawer as the last error.
   function showToast(text, tone) {
+    if (tone === "red") {
+      lastError = text;
+      renderStatus();
+    }
     el.toastText.textContent = text;
     el.toastLed.className = `led led-${tone}`;
     el.toast.classList.toggle("visible", true);
@@ -792,10 +914,12 @@ export function createConsole(doc, env) {
 
   // One read in this mode, which first posts /api/sync when a Sync still has
   // to; a refused or unanswered Sync reads nothing. A failed read keeps the
-  // last render. Either way the next read goes 2.5 s after this one settles,
-  // or at once when one was requested, except that no read starts while the
-  // tab is hidden, and one that settles then schedules none. After every
-  // await, a switch since the read began leaves everything alone.
+  // last render, and is the read failure until a read succeeds; the first of
+  // a run is also the last error, as is a snapshot that turns to an error
+  // status. Either way the next read goes 2.5 s after this one settles, or at
+  // once when one was requested, except that no read starts while the tab is
+  // hidden, and one that settles then schedules none. After every await, a
+  // switch since the read began leaves everything alone.
   async function poll() {
     readTimer = null;
     if (doc.hidden) {
@@ -819,9 +943,14 @@ export function createConsole(doc, env) {
     }
     reading = null;
     if (next !== null) {
+      readFailure = null;
+      if (ERROR_STATUSES.includes(next.status) && snapshot?.status !== next.status) {
+        lastError = `The Pico reported ${next.status}.`;
+      }
       snapshot = next;
       receivedAt = env.now();
       render();
+      renderStatus();
       settle();
       settleTransfer();
       settleVolume();
@@ -829,6 +958,14 @@ export function createConsole(doc, env) {
         connected = true;
         showToast(MODE_COPY[mode].started.text, MODE_COPY[mode].started.tone);
       }
+    } else if (refusal === null) {
+      // The read failed; a refused Sync read nothing.
+      const detail = readFailureOf(readExchange);
+      if (readFailure === null) {
+        lastError = `GET /api/state failed: ${detail}.`;
+      }
+      readFailure = detail;
+      renderStatus();
     }
     if (sync !== null) {
       sync = null;
@@ -882,15 +1019,16 @@ export function createConsole(doc, env) {
   // old mode ends silently: its read or Sync post, the read timer and a
   // waiting Sync; the pending command, transfer and volume change with their
   // timers, a drag without a send; the failure note, the level unmute goes
-  // back to, and the toast on screen, which no new one replaces. The
-  // first-load state shows until the new mode, read at once, answers.
+  // back to, and the toast on screen, which no new one replaces; and the
+  // drawer's exchange, payload, read failure and last error. The first-load
+  // state shows until the new mode, read at once, answers.
   function setMode(next) {
     if (next === mode) {
       return;
     }
     mode = next;
     epoch += 1;
-    modeEnv = next === "simulator" ? { ...env, fetch: createSimulator(env.now).fetch } : env;
+    modeEnv = envFor(next);
     connected = false;
     reading?.abort();
     reading = null;
@@ -916,8 +1054,15 @@ export function createConsole(doc, env) {
     el.toast.classList.toggle("visible", false);
     snapshot = null;
     receivedAt = 0;
+    exchange = null;
+    readExchange = null;
+    payload = null;
+    readFailure = null;
+    lastError = null;
     renderMode();
     render();
+    renderStatus();
+    renderPayload();
     requestPoll();
   }
 
@@ -999,11 +1144,13 @@ export function createConsole(doc, env) {
       doc.addEventListener("visibilitychange", onVisibilityChange);
       renderMode();
       render();
-      env.setInterval(renderProgress, TICK_MS);
+      renderStatus();
+      renderPayload();
+      env.setInterval(tick, TICK_MS);
       return poll();
     },
     poll,
-    tick: renderProgress,
+    tick,
   };
 }
 

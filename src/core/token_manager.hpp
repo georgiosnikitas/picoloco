@@ -14,7 +14,7 @@ namespace picoloco::core {
 // and the access token, which exists only in RAM. It decides when a renewal is
 // due, whether a reply is usable, when a rotated refresh token must be saved,
 // and latches an invalid_grant for the rest of the boot. Adapters send, parse,
-// save and print.
+// save and log.
 class TokenManager {
  public:
   static constexpr std::size_t kAccessTokenCapacity = 1024;

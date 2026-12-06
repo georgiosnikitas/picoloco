@@ -14,6 +14,8 @@
 
 #include "adapters/platform/mongoose_clock.hpp"
 #include "adapters/platform/sntp_clock.hpp"
+#include "adapters/platform/usb_log.hpp"
+#include "core/log_ring.hpp"
 #include "mongoose.h"
 #include "picoloco_roots.h"
 
@@ -116,7 +118,9 @@ class SpotifyTlsLiveTest : public ::testing::Test {
 
   mg_mgr mgr_{};
   platform::MongooseClock clock_;
-  platform::SntpClock sntp_{mgr_, clock_};
+  core::LogRing ring_;
+  platform::UsbLog log_{ring_, clock_, true};
+  platform::SntpClock sntp_{mgr_, clock_, log_};
   std::array<RecordingListener, 4> listeners_;
   std::optional<UpstreamTransport> transport_;
 };

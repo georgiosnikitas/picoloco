@@ -20,6 +20,7 @@ using Due = core::Poller::Due;
 using Failure = UpstreamSender::Failure;
 using Host = UpstreamSender::Host;
 using Kind = core::PlayerReply::Kind;
+using LogLevel = core::LogLevel;
 using Next = core::UpstreamScheduler::Next;
 using Renewal = core::TokenManager::Renewal;
 using Reply = core::TokenManager::Reply;
@@ -37,13 +38,6 @@ std::uint32_t random_u32() {
 
 const char* reason_for(Failure failure) {
   return failure == Failure::kTimeout ? "timeout" : "connection";
-}
-
-// The only line a command prints; one that succeeds prints nothing.
-void print_command_failed(core::CommandKind kind, const char* reason) {
-  const std::string_view name = core::to_string(kind);
-  std::printf("picoloco: spotify %.*s command failed reason=%s\n", static_cast<int>(name.size()),
-              name.data(), reason);
 }
 
 // Why `command` can no longer be sent against `model`, or none: a transfer
@@ -79,7 +73,8 @@ UpstreamDispatcher::UpstreamDispatcher(UpstreamSender& sender, core::UpstreamSch
                                        core::TokenManager& tokens, core::Poller& poller,
                                        core::CommandQueue& commands,
                                        const ports::ConfigStore& store,
-                                       ports::ConfigWriter& writer, const ports::Clock& clock)
+                                       ports::ConfigWriter& writer, const ports::Clock& clock,
+                                       ports::Log& log)
     : sender_(sender),
       scheduler_(scheduler),
       tokens_(tokens),
@@ -87,7 +82,8 @@ UpstreamDispatcher::UpstreamDispatcher(UpstreamSender& sender, core::UpstreamSch
       commands_(commands),
       store_(store),
       writer_(writer),
-      clock_(clock) {}
+      clock_(clock),
+      log_(log) {}
 
 void UpstreamDispatcher::poll(bool upstream_ready) {
   save_if_due();
@@ -180,7 +176,11 @@ void UpstreamDispatcher::save_if_due() {
   }
   const bool saved = writer_.persist_refresh_token(tokens_.refresh_token());
   tokens_.persist_finished(saved);
-  std::printf("picoloco: refresh token %s\n", saved ? "saved" : "save failed");
+  if (saved) {
+    log_.write(LogLevel::kInfo, "refresh token saved");
+  } else {
+    log_.write(LogLevel::kError, "refresh token save failed");
+  }
 }
 
 // Sent any later, a command could change playback after the console has
@@ -342,21 +342,21 @@ void UpstreamDispatcher::finish_refresh(const Reply& reply, int http_status) {
   const Renewal renewal = scheduler_.refresh_finished(reply, now, random_u32());
   switch (renewal) {
     case Renewal::kRenewed:
-      std::printf("picoloco: spotify token renewed\n");
+      log_.write(LogLevel::kInfo, "spotify token renewed");
       break;
     case Renewal::kFailed:
       if (http_status == kOk) {
-        std::printf("picoloco: spotify token renewal failed reason=unusable_reply\n");
+        log_.write(LogLevel::kWarn, "spotify token renewal failed reason=unusable_reply");
       } else {
-        std::printf("picoloco: spotify token renewal failed reason=http_%d\n", http_status);
+        log_.writef(LogLevel::kWarn, "spotify token renewal failed reason=http_%d", http_status);
       }
       break;
     case Renewal::kRateLimited:
-      std::printf("picoloco: spotify token renewal rate limited retry_after_s=%lu\n",
+      log_.writef(LogLevel::kWarn, "spotify token renewal rate limited retry_after_s=%lu",
                   static_cast<unsigned long>(tokens_.retry_after_s()));
       break;
     case Renewal::kAuthExpired:
-      std::printf("picoloco: spotify authorization expired; reprovision the Pico\n");
+      log_.write(LogLevel::kError, "spotify authorization expired; reprovision the Pico");
       break;
   }
   settle_renewal(renewal, now);
@@ -375,14 +375,14 @@ void UpstreamDispatcher::finish_poll(const mg_http_message& response) {
     case Kind::kNoPlayback:
       break;
     case Kind::kRateLimited:
-      std::printf("picoloco: spotify playback poll rate limited retry_after_s=%lu\n",
+      log_.writef(LogLevel::kWarn, "spotify playback poll rate limited retry_after_s=%lu",
                   static_cast<unsigned long>(poller_.retry_after_s()));
       break;
     case Kind::kFailed:
       if (status == kOk) {
-        std::printf("picoloco: spotify playback poll failed reason=unusable_reply\n");
+        log_.write(LogLevel::kWarn, "spotify playback poll failed reason=unusable_reply");
       } else {
-        std::printf("picoloco: spotify playback poll failed reason=http_%d\n", status);
+        log_.writef(LogLevel::kWarn, "spotify playback poll failed reason=http_%d", status);
       }
       break;
   }
@@ -400,14 +400,14 @@ void UpstreamDispatcher::finish_devices(const mg_http_message& response) {
     case DevicesKind::kDevices:
       break;
     case DevicesKind::kRateLimited:
-      std::printf("picoloco: spotify device poll rate limited retry_after_s=%lu\n",
+      log_.writef(LogLevel::kWarn, "spotify device poll rate limited retry_after_s=%lu",
                   static_cast<unsigned long>(poller_.retry_after_s()));
       break;
     case DevicesKind::kFailed:
       if (status == kOk) {
-        std::printf("picoloco: spotify device poll failed reason=unusable_reply\n");
+        log_.write(LogLevel::kWarn, "spotify device poll failed reason=unusable_reply");
       } else {
-        std::printf("picoloco: spotify device poll failed reason=http_%d\n", status);
+        log_.writef(LogLevel::kWarn, "spotify device poll failed reason=http_%d", status);
       }
       break;
   }
@@ -433,7 +433,7 @@ void UpstreamDispatcher::finish_command(const mg_http_message& response) {
 
 // Runs after the renewal's own line. Unless it renewed, the scheduler dropped
 // whatever it held: a held poll of either kind fails silently, since that
-// line says why, and a held command prints its own line. Once authorization
+// line says why, and a held command logs its own line. Once authorization
 // has expired, no queued command can ever be sent.
 void UpstreamDispatcher::settle_renewal(Renewal renewal, std::uint64_t now_ms) {
   if (renewal != Renewal::kRenewed) {
@@ -469,18 +469,18 @@ void UpstreamDispatcher::settle_renewal(Renewal renewal, std::uint64_t now_ms) {
 void UpstreamDispatcher::fail_refresh(const char* reason) {
   const std::uint64_t now = clock_.now_ms();
   const Renewal renewal = scheduler_.refresh_finished(Reply{}, now, random_u32());
-  std::printf("picoloco: spotify token renewal failed reason=%s\n", reason);
+  log_.writef(LogLevel::kWarn, "spotify token renewal failed reason=%s", reason);
   settle_renewal(renewal, now);
 }
 
 void UpstreamDispatcher::fail_poll(const char* reason) {
   poller_.poll_failed(clock_.now_ms(), random_u32());
-  std::printf("picoloco: spotify playback poll failed reason=%s\n", reason);
+  log_.writef(LogLevel::kWarn, "spotify playback poll failed reason=%s", reason);
 }
 
 void UpstreamDispatcher::fail_devices(const char* reason) {
   poller_.devices_failed(clock_.now_ms(), random_u32());
-  std::printf("picoloco: spotify device poll failed reason=%s\n", reason);
+  log_.writef(LogLevel::kWarn, "spotify device poll failed reason=%s", reason);
 }
 
 void UpstreamDispatcher::fail_command(ApiError error, const char* reason) {
@@ -490,7 +490,7 @@ void UpstreamDispatcher::fail_command(ApiError error, const char* reason) {
   }
   const core::CommandKind kind = command->kind;
   commands_.finished(error);
-  print_command_failed(kind, reason);
+  log_command_failed(kind, reason);
 }
 
 void UpstreamDispatcher::fail_unsent(ApiError error, const char* reason) {
@@ -500,7 +500,13 @@ void UpstreamDispatcher::fail_unsent(ApiError error, const char* reason) {
   }
   const core::CommandKind kind = command->kind;
   commands_.fail_next(error);
-  print_command_failed(kind, reason);
+  log_command_failed(kind, reason);
+}
+
+void UpstreamDispatcher::log_command_failed(core::CommandKind kind, const char* reason) {
+  const std::string_view name = core::to_string(kind);
+  log_.writef(LogLevel::kWarn, "spotify %.*s command failed reason=%s",
+              static_cast<int>(name.size()), name.data(), reason);
 }
 
 }  // namespace picoloco::adapters::spotify

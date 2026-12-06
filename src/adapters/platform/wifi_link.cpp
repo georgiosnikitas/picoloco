@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <cstdio>
 #include <string_view>
 
 namespace picoloco::adapters::platform {
@@ -24,8 +23,8 @@ void copy_terminated(std::string_view value, std::array<char, N>& out) {
 
 WifiLink* WifiLink::started_ = nullptr;
 
-WifiLink::WifiLink(mg_mgr& mgr, const ports::Clock& clock)
-    : mgr_(mgr), events_(interface_, clock, *this) {}
+WifiLink::WifiLink(mg_mgr& mgr, const ports::Clock& clock, ports::Log& log)
+    : mgr_(mgr), log_(log), events_(interface_, clock, log, *this) {}
 
 void WifiLink::start(const core::ProvisionedConfig& config) {
   if (started_ != nullptr) {
@@ -47,7 +46,7 @@ void WifiLink::start(const core::ProvisionedConfig& config) {
   interface_.fn = on_event;
   mg_tcpip_init(&mgr_, &interface_);
   if (mgr_.ifp != &interface_) {
-    std::printf("picoloco: wifi driver init failed\n");
+    log_.write(core::LogLevel::kError, "wifi driver init failed");
     return;
   }
   events_.started();

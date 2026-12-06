@@ -5,14 +5,15 @@
 #include "core/time_sync.hpp"
 #include "mongoose.h"
 #include "ports/clock.hpp"
+#include "ports/log.hpp"
 
 namespace picoloco::adapters::platform {
 
-// Syncs wall time over Mongoose SNTP on the core::TimeSync schedule (AD-7).
-// Mongoose keeps the synced time for TLS certificate checks; time_sync()
-// tells upstream adapters whether it can be trusted yet. Mongoose holds
-// `this` for each attempt, so it must outlive the manager's connections
-// (until mg_mgr_free()).
+// Syncs wall time over Mongoose SNTP on the core::TimeSync schedule (AD-7),
+// and logs each attempt's outcome. Mongoose keeps the synced time for TLS
+// certificate checks; time_sync() tells upstream adapters whether it can be
+// trusted yet. Mongoose holds `this` for each attempt, so it must outlive the
+// manager's connections (until mg_mgr_free()).
 class SntpClock {
  public:
   // A public pool, never a DHCP-provided server.
@@ -23,7 +24,8 @@ class SntpClock {
   static constexpr std::uint64_t kEarliestPlausibleMs = 1795996800000ULL;
 
   // `server_url` is for tests; the firmware always uses kPoolUrl.
-  SntpClock(mg_mgr& mgr, const ports::Clock& clock, const char* server_url = kPoolUrl);
+  SntpClock(mg_mgr& mgr, const ports::Clock& clock, ports::Log& log,
+            const char* server_url = kPoolUrl);
   SntpClock(const SntpClock&) = delete;
   SntpClock& operator=(const SntpClock&) = delete;
 
@@ -38,6 +40,7 @@ class SntpClock {
 
   mg_mgr& mgr_;
   const ports::Clock& clock_;
+  ports::Log& log_;
   const char* server_url_;
   core::TimeSync time_sync_;
   // Mongoose's wall-clock offset before the attempt in flight.

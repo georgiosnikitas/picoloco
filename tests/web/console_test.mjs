@@ -1,4 +1,4 @@
-// The console's browser rows (stories 1.6 to 1.10), run by ctest as
+// The console's browser rows (stories 1.6 to 1.11), run by ctest as
 // `web_console` with `node --test`. The console runs against a small fake
 // DOM, fake timers and a fake fetch, so no browser is needed.
 
@@ -8,6 +8,17 @@ import test from "node:test";
 
 import { FETCH_TIMEOUT_MS, POLL_DELAY_MS, STATE_URL, TICK_MS, TOAST_MS, createConsole, fetchSnapshot } from "../../web/app.mjs";
 import { DEFAULT_AMBIENT_RGB, DESIGNS, coverDataUri, coverKey, coverSvg, designFor, fnv1a32 } from "../../web/cover.mjs";
+import {
+  DIAG_COPY,
+  ERROR_STATUSES,
+  PHRASES,
+  bannerOf,
+  jsonTokens,
+  pillOf,
+  readFailureOf,
+  retryLeft,
+  routeText,
+} from "../../web/diagnostics.mjs";
 import {
   DEVICE_COPY,
   DEVICE_ICONS,
@@ -103,6 +114,12 @@ const ELEMENT_IDS = [
   "btnLiveMode",
   "btnSimMode",
   "btnSyncState",
+  "dockStatusPill",
+  "apiStatusBanner",
+  "bannerText",
+  "bannerLastError",
+  "lastRouteTag",
+  "jsonPayloadInspector",
 ];
 const KEY_IDS = ["btnPrev", "btnPlayPause", "btnNext"];
 const DRAWER_BUTTON_IDS = ["sysDockToggleBtn", "btnLiveMode", "btnSimMode", "btnSyncState"];
@@ -300,6 +317,13 @@ function fakeDocument() {
   elements.get("telemetryDrawer").inert = true;
   elements.get("btnLiveMode").setAttribute("aria-pressed", "true");
   elements.get("btnSimMode").setAttribute("aria-pressed", "false");
+  elements.get("dockStatusPill").textContent = "Connecting…";
+  elements.get("dockStatusPill").setAttribute("aria-hidden", "true");
+  elements.get("apiStatusBanner").classes.add("warn");
+  elements.get("bannerText").textContent = "Connecting to picoloco.local…";
+  elements.get("bannerLastError").hidden = true;
+  elements.get("lastRouteTag").textContent = "No reply yet";
+  elements.get("jsonPayloadInspector").setAttribute("tabindex", "0");
   const root = new FakeElement([], "HTML");
   const body = new FakeElement([], "BODY");
   const doc = {
@@ -3469,6 +3493,466 @@ test("a pointer click blurs the dock, mode and Sync buttons; a keyboard click ke
   }
 });
 
+// --- Diagnostics drawer ---------------------------------------------------------
+
+const SIMULATOR_BANNER = "Simulator: demo tracks and outputs run in this page. Nothing is sent to picoloco.local.";
+const READ_FAILED_TAIL = "The console keeps showing the last state and keeps reading.";
+// The banner's copy for each red or peach status, as the Design Notes give it.
+const STATUS_BANNERS = Object.freeze({
+  starting: "The Pico is starting: it waits for Wi-Fi, the time sync and its first Spotify poll.",
+  unprovisioned:
+    "The Pico has no Spotify settings (unprovisioned). On the PC, run tools/auth_helper.py, then rebuild the pico2_w preset and flash the new UF2.",
+  auth_expired:
+    "Spotify rejected the Pico's authorization (auth_expired). On the PC, run tools/auth_helper.py again, then rebuild the pico2_w preset and flash the new UF2.",
+  offline: "The Pico has no internet path (offline): DNS, the time sync or the connection fails. It keeps retrying.",
+  spotify_unavailable: "Spotify isn't answering the Pico (spotify_unavailable). It keeps retrying.",
+});
+
+// "warn", "err" or "" for no tone class; never both.
+function toneOf(element) {
+  const warn = element.classes.has("warn");
+  const err = element.classes.has("err");
+  assert.ok(!(warn && err), "both tones at once");
+  return warn ? "warn" : err ? "err" : "";
+}
+
+// The dock's status pill and the drawer, as shown.
+function drawer(el) {
+  return {
+    pill: el.dockStatusPill.textContent,
+    pillTone: toneOf(el.dockStatusPill),
+    banner: el.bannerText.textContent,
+    bannerTone: toneOf(el.apiStatusBanner),
+    lastError: el.bannerLastError.hidden ? null : el.bannerLastError.textContent,
+    route: el.lastRouteTag.textContent,
+    payload: el.jsonPayloadInspector.children.map((part) => part.textContent).join(""),
+  };
+}
+
+// A reply that comes `ms` after the request, by the fake clock.
+function after(env, ms, reply) {
+  return (options) => {
+    env.nowMs += ms;
+    return reply(options);
+  };
+}
+
+function connectedBanner(status = "playing", seq = 1, ageMs = 0) {
+  return `Connected to picoloco.local: ${status} (seq ${seq}, age ${ageMs} ms).`;
+}
+
+const FIRST_LOAD = Object.freeze({
+  pill: "Connecting…",
+  pillTone: "",
+  banner: "Connecting to picoloco.local…",
+  bannerTone: "warn",
+  lastError: null,
+  route: "No reply yet",
+  payload: "",
+});
+
+test("on first load the pill says Connecting…, the banner is peach, and Last Payload has no reply yet", () => {
+  const doc = fakeDocument();
+  const env = fakeEnv();
+  env.replies.push(hangs());
+  createConsole(doc, env).start();
+  assert.deepEqual(drawer(doc.el), FIRST_LOAD);
+  assert.equal(doc.el.dockStatusPill.getAttribute("aria-hidden"), "true");
+});
+
+test("a snapshot shows its code and time in the pill, the connection in a green banner, and its body as colored spans", async () => {
+  const doc = fakeDocument();
+  const env = fakeEnv();
+  const app = createConsole(doc, env);
+  const body = snapshot({ seq: 7, age_ms: 120 });
+  env.replies.push(after(env, 12, answers(body)));
+  await app.start();
+  assert.deepEqual(drawer(doc.el), {
+    pill: "200 OK (12ms)",
+    pillTone: "",
+    banner: connectedBanner("playing", 7, 120),
+    bannerTone: "",
+    lastError: null,
+    route: "GET /api/state · 200",
+    payload: JSON.stringify(body, null, 2),
+  });
+  const parts = doc.el.jsonPayloadInspector.children;
+  assert.deepEqual(
+    parts.slice(0, 8).map((part) => [part.className, part.textContent]),
+    [
+      ["", "{\n  "],
+      ["json-key", '"v"'],
+      ["", ": "],
+      ["json-num", "1"],
+      ["", ",\n  "],
+      ["json-key", '"status"'],
+      ["", ": "],
+      ["json-str", '"playing"'],
+    ],
+  );
+  const kinds = new Set(parts.map((part) => part.className));
+  assert.deepEqual([...kinds].sort(), ["", "json-bool", "json-key", "json-null", "json-num", "json-str"]);
+  assert.ok(parts.every((part) => part.tagName === "SPAN" && part.children.length === 0 && part.innerHTML === ""));
+});
+
+test("a command's answer shows in the pill and Last Payload, and stands until the next read", async () => {
+  const { el, env } = await started();
+  env.repliesTo("/api/next").push(after(env, 30, accepts(3)));
+  el.btnNext.click(1);
+  await flush();
+  const shown = drawer(el);
+  assert.deepEqual([shown.pill, shown.pillTone, shown.route, shown.payload], [
+    "202 Accepted (30ms)",
+    "",
+    "POST /api/next · 202",
+    JSON.stringify({ v: 1, command_id: 3 }, null, 2),
+  ]);
+  env.replies.push(after(env, 5, answers(withCommand({}, 3, "next", "sent"))));
+  await fire(env, 0);
+  assert.deepEqual([drawer(el).pill, drawer(el).route], ["200 OK (5ms)", "GET /api/state · 200"]);
+});
+
+test("a refused command turns the pill red, shows its envelope, and its red toast stays as the last error", async () => {
+  const { el, env } = await started();
+  env.repliesTo("/api/prev").push(after(env, 8, refuses(409, "RESTRICTED_DEVICE", RESTRICTED)));
+  el.btnPrev.click(1);
+  await flush();
+  const text = `Previous didn't go through — ${RESTRICTED}`;
+  assert.deepEqual(toast(el), { text, led: "led led-red", visible: true });
+  await fire(env, TOAST_MS);
+  assert.equal(toast(el).visible, false, "the toast has gone");
+  assert.deepEqual(drawer(el), {
+    pill: "409 Conflict (8ms)",
+    pillTone: "err",
+    banner: connectedBanner(),
+    bannerTone: "",
+    lastError: `Last error: ${text}`,
+    route: "POST /api/prev · 409",
+    payload: JSON.stringify({ v: 1, error: { code: "RESTRICTED_DEVICE", message: RESTRICTED } }, null, 2),
+  });
+
+  // A success never clears it.
+  env.replies.push(answers(snapshot()));
+  await nextPoll(env);
+  assert.deepEqual([drawer(el).pill, drawer(el).pillTone], ["200 OK (0ms)", ""]);
+  assert.equal(drawer(el).lastError, `Last error: ${text}`);
+});
+
+test("every red toast is the last error, one from a timer too", async () => {
+  const { el, env } = await accepted("btnNext", 1);
+  await fire(env, STILL_WAITING_MS);
+  assert.equal(drawer(el).lastError, null, "a peach toast is no error");
+  await fire(env, UNCONFIRMED_MS);
+  assert.equal(drawer(el).lastError, "Last error: Next didn't go through — Spotify didn't confirm it.");
+
+  env.repliesTo(deviceUrl(PHONE.id)).push(refuses(409, "RESTRICTED_DEVICE", RESTRICTED));
+  env.replies.push(answers(snapshot({ devices: [SPEAKER, PHONE] })));
+  await fire(env, 0);
+  cards(el)[1].click(1);
+  await flush();
+  assert.equal(drawer(el).lastError, `Last error: Couldn't switch to Placeholder Phone — ${RESTRICTED}`);
+});
+
+test("a failed read turns the pill and banner red; once a read succeeds the banner is green and the failure stays as the last error", async () => {
+  // The body of each reply, when the console reads one: an error status or no
+  // answer leaves Last Payload as it was, while a body that is read but is no
+  // v1 snapshot replaces it.
+  const v2 = { v: 2, status: "idle" };
+  const cases = [
+    [rejects(), "no answer", "Unreachable (40ms)", "err", null],
+    [failsWith(503), "HTTP 503", "503 Service Unavailable (40ms)", "err", null],
+    [failsWith(500), "HTTP 500", "HTTP 500 (40ms)", "err", null],
+    [notJson(), "not a v1 snapshot", "200 OK (40ms)", "", null],
+    [answers(v2), "not a v1 snapshot", "200 OK (40ms)", "", v2],
+  ];
+  for (const [reply, detail, pill, pillTone, read] of cases) {
+    const { el, env } = await started();
+    const before = drawer(el);
+    env.replies.push(after(env, 40, reply));
+    await nextPoll(env);
+    const shown = drawer(el);
+    assert.deepEqual([shown.pill, shown.pillTone], [pill, pillTone], detail);
+    assert.deepEqual([shown.banner, shown.bannerTone], [`GET /api/state failed: ${detail}. ${READ_FAILED_TAIL}`, "err"], detail);
+    assert.equal(shown.lastError, `Last error: GET /api/state failed: ${detail}.`, detail);
+    assert.equal(el.trackTitle.textContent, "Placeholder Track", "the main surface keeps the last state");
+    assert.equal(shown.route, "GET /api/state · 200", detail);
+    assert.equal(shown.payload, read === null ? before.payload : JSON.stringify(read, null, 2), detail);
+
+    env.replies.push(answers(snapshot()));
+    await nextPoll(env);
+    assert.deepEqual([drawer(el).banner, drawer(el).bannerTone], [connectedBanner(), ""], detail);
+    assert.equal(drawer(el).lastError, `Last error: GET /api/state failed: ${detail}.`, detail);
+  }
+});
+
+test("only the first failed read of a run is the last error, while the banner follows the latest", async () => {
+  const { el, env } = await started();
+  env.replies.push(rejects());
+  await nextPoll(env);
+  env.replies.push(failsWith(503));
+  await nextPoll(env);
+  assert.equal(drawer(el).banner, `GET /api/state failed: HTTP 503. ${READ_FAILED_TAIL}`);
+  assert.equal(drawer(el).lastError, "Last error: GET /api/state failed: no answer.");
+
+  // After a success, the next failure is the first of a new run.
+  env.replies.push(answers(snapshot()));
+  await nextPoll(env);
+  env.replies.push(notJson());
+  await nextPoll(env);
+  assert.equal(drawer(el).lastError, "Last error: GET /api/state failed: not a v1 snapshot.");
+});
+
+test("a refused Sync reads nothing, so it changes no read failure, and its red toast is the last error", async () => {
+  const { el, env } = await started();
+  env.repliesTo(SYNC_URL).push(refuses(503, "AUTH_EXPIRED", "Spotify needs re-authorizing."));
+  el.btnSyncState.click(1);
+  await fire(env, 0);
+  assert.deepEqual([drawer(el).banner, drawer(el).bannerTone], [connectedBanner(), ""]);
+  assert.deepEqual([drawer(el).pill, drawer(el).pillTone], ["503 Service Unavailable (0ms)", "err"]);
+  assert.equal(drawer(el).lastError, "Last error: Sync didn't go through — Spotify needs re-authorizing.");
+
+  env.replies.push(failsWith(503));
+  await nextPoll(env);
+  env.repliesTo(SYNC_URL).push(rejects());
+  el.btnSyncState.click(1);
+  await fire(env, 0);
+  assert.deepEqual([drawer(el).pill, drawer(el).pillTone], ["Unreachable (0ms)", "err"]);
+  assert.equal(drawer(el).banner, `GET /api/state failed: HTTP 503. ${READ_FAILED_TAIL}`, "still the read's failure");
+});
+
+test("each error status turns the pill and banner red with its own steps, and starting is peach", async () => {
+  for (const status of ERROR_STATUSES) {
+    const { el } = await started(snapshot({ status, track: null, devices: [] }));
+    assert.deepEqual(drawer(el), {
+      pill: status,
+      pillTone: "err",
+      banner: STATUS_BANNERS[status],
+      bannerTone: "err",
+      lastError: `Last error: The Pico reported ${status}.`,
+      route: "GET /api/state · 200",
+      payload: JSON.stringify(snapshot({ status, track: null, devices: [] }), null, 2),
+    });
+  }
+  const { el } = await started(snapshot({ status: "starting", track: null, devices: [] }));
+  assert.deepEqual([drawer(el).pill, drawer(el).pillTone], ["starting", "warn"]);
+  assert.deepEqual([drawer(el).banner, drawer(el).bannerTone], [STATUS_BANNERS.starting, "warn"]);
+  assert.equal(drawer(el).lastError, null);
+});
+
+test("an error status is the last error when it begins, not on each snapshot that repeats it", async () => {
+  const { el, env } = await started(snapshot({ status: "auth_expired" }));
+  assert.equal(drawer(el).lastError, "Last error: The Pico reported auth_expired.");
+  env.repliesTo(SYNC_URL).push(rejects());
+  el.btnSyncState.click(1);
+  await fire(env, 0);
+  const toastError = "Last error: Sync didn't go through — PicoLoco didn't answer.";
+  assert.equal(drawer(el).lastError, toastError);
+  env.replies.push(answers(snapshot({ status: "auth_expired" })));
+  await nextPoll(env);
+  assert.equal(drawer(el).lastError, toastError, "the same status again changes nothing");
+  env.replies.push(answers(snapshot({ status: "offline" })));
+  await nextPoll(env);
+  assert.equal(drawer(el).lastError, "Last error: The Pico reported offline.");
+  env.replies.push(answers(snapshot()));
+  await nextPoll(env);
+  assert.equal(drawer(el).lastError, "Last error: The Pico reported offline.", "a success never clears it");
+});
+
+test("rate limited is peach in the pill and banner, and counts down each tick, never below 0", async () => {
+  const { el, env } = await started(snapshot({ status: "rate_limited", retry_after_s: 8 }), { at: 1000 });
+  const countdown = () => [drawer(el).pill, drawer(el).pillTone, drawer(el).banner, drawer(el).bannerTone];
+  const at = (n) => [
+    `Rate limited · ${n}s`,
+    "warn",
+    `Spotify asked the Pico to slow down (rate_limited). Its next request goes in ${n}s.`,
+    "warn",
+  ];
+  assert.deepEqual(countdown(), at(8));
+  assert.equal(drawer(el).lastError, null, "a rate limit is no error");
+  const tick = env.intervals[0].callback;
+  for (const [now, left] of [[2000, 7], [2999, 7], [3000, 6], [8999, 1], [9000, 0], [60000, 0]]) {
+    env.nowMs = now;
+    tick();
+    assert.deepEqual(countdown(), at(left), `at ${now}`);
+  }
+});
+
+test("a switch shows the drawer's first-load state, the new mode's first exchange and payload, and a late reply from before it changes nothing", async () => {
+  const { el, env } = await started();
+  env.replies.push(rejects());
+  await nextPoll(env);
+  assert.equal(drawer(el).lastError, "Last error: GET /api/state failed: no answer.");
+  const late = gated(after(env, 25, answers(snapshot({ status: "auth_expired" }))));
+  env.replies.push(late.reply);
+  const settled = startNextPoll(env);
+
+  el.btnSimMode.click(1);
+  assert.deepEqual(drawer(el), { ...FIRST_LOAD, banner: SIMULATOR_BANNER, bannerTone: "" });
+  await fire(env, 0);
+  const simulator = drawer(el);
+  assert.deepEqual([simulator.pill, simulator.pillTone, simulator.banner, simulator.bannerTone, simulator.lastError, simulator.route], [
+    "200 OK (0ms)",
+    "",
+    SIMULATOR_BANNER,
+    "",
+    null,
+    "GET /api/state · 200",
+  ]);
+  assert.match(simulator.payload, /"title": "Pneuma"/);
+
+  late.open();
+  await settled;
+  await flush();
+  assert.deepEqual(drawer(el), simulator, "the late Live reply changed nothing");
+
+  // Back to Live: the first-load state again, until its first read.
+  el.btnLiveMode.click(1);
+  assert.deepEqual(drawer(el), FIRST_LOAD);
+  env.replies.push(answers(snapshot()));
+  await fire(env, 0);
+  assert.deepEqual([drawer(el).pill, drawer(el).banner, drawer(el).lastError], ["200 OK (0ms)", connectedBanner(), null]);
+});
+
+test("the inspecting fetch passes exactly its arguments on, and the drawer never shows a query string", async () => {
+  const { el, env } = await started();
+  const count = env.requests.length;
+  env.repliesTo("/api/volume?percent=30").push(accepts(4));
+  el.volFader.rect = { ...FADER };
+  pointer(el, "pointerdown", 30);
+  pointer(el, "pointerup", 30);
+  await flush();
+  const [request] = env.requests.slice(count);
+  assert.equal(request.url, "/api/volume?percent=30");
+  assert.deepEqual(Object.keys(request.options).sort(), ["cache", "method", "signal"]);
+  assert.equal(drawer(el).route, "POST /api/volume · 202", "the drawer never shows a query string");
+});
+
+// --- Diagnostics rules -------------------------------------------------------------
+
+test("the pill's first rule that applies", () => {
+  const ok = { status: 200, ms: 12.4 };
+  assert.deepEqual(pillOf(null, snapshot({ status: "auth_expired" }), 0), { text: "Connecting…", tone: "" });
+  assert.deepEqual(pillOf({ status: null, ms: 5000 }, snapshot({ status: "rate_limited" }), 3), {
+    text: "Unreachable (5000ms)",
+    tone: "err",
+  });
+  assert.deepEqual(pillOf({ status: 429, ms: 7.5 }, snapshot({ status: "rate_limited" }), 3), {
+    text: "429 Too Many Requests (8ms)",
+    tone: "err",
+  });
+  assert.deepEqual(pillOf(ok, snapshot({ status: "rate_limited" }), 3), { text: "Rate limited · 3s", tone: "warn" });
+  for (const status of ERROR_STATUSES) {
+    assert.deepEqual(pillOf(ok, snapshot({ status }), 0), { text: status, tone: "err" });
+  }
+  assert.deepEqual(pillOf(ok, snapshot({ status: "starting" }), 0), { text: "starting", tone: "warn" });
+  for (const status of ["playing", "paused", "idle", "no_active_device"]) {
+    assert.deepEqual(pillOf(ok, snapshot({ status }), 0), { text: "200 OK (12ms)", tone: "" });
+  }
+  assert.deepEqual(pillOf(ok, null, 0), { text: "200 OK (12ms)", tone: "" });
+});
+
+test("the pill names each code the console API answers, and any other as HTTP <code>", () => {
+  const phrase = (status) => pillOf({ status, ms: 3 }, null, 0);
+  assert.deepEqual(
+    [200, 202, 400, 404, 409, 429, 503].map((status) => phrase(status).text),
+    [
+      "200 OK (3ms)",
+      "202 Accepted (3ms)",
+      "400 Bad Request (3ms)",
+      "404 Not Found (3ms)",
+      "409 Conflict (3ms)",
+      "429 Too Many Requests (3ms)",
+      "503 Service Unavailable (3ms)",
+    ],
+  );
+  assert.deepEqual(Object.keys(PHRASES).map(Number), [200, 202, 400, 404, 409, 429, 503]);
+  assert.deepEqual(phrase(204), { text: "HTTP 204 (3ms)", tone: "" });
+  assert.deepEqual(phrase(500), { text: "HTTP 500 (3ms)", tone: "err" });
+  assert.deepEqual(phrase(304), { text: "HTTP 304 (3ms)", tone: "" });
+});
+
+test("retry_after_s counts down by whole seconds since the snapshot arrived, never below 0", () => {
+  const limited = snapshot({ status: "rate_limited", retry_after_s: 8 });
+  assert.deepEqual(
+    [0, 999, 1000, 7999, 8000, 120000].map((ms) => retryLeft(limited, ms)),
+    [8, 8, 7, 1, 0, 0],
+  );
+  assert.equal(retryLeft(limited, -50), 8);
+  assert.equal(retryLeft(null, 0), 0);
+  assert.equal(retryLeft(snapshot({ retry_after_s: undefined }), 0), 0);
+});
+
+test("the banner's first condition that applies", () => {
+  const banner = (overrides) => bannerOf({ mode: "live", snapshot: null, readFailure: null, retryLeftS: 0, ...overrides });
+  assert.deepEqual(banner({ mode: "simulator", snapshot: snapshot({ status: "offline" }), readFailure: "no answer" }), {
+    text: SIMULATOR_BANNER,
+    tone: "",
+  });
+  assert.deepEqual(banner({}), { text: "Connecting to picoloco.local…", tone: "warn" });
+  assert.deepEqual(banner({ readFailure: "HTTP 503" }), { text: `GET /api/state failed: HTTP 503. ${READ_FAILED_TAIL}`, tone: "err" });
+  assert.deepEqual(banner({ snapshot: snapshot({ status: "offline" }), readFailure: "no answer" }), {
+    text: `GET /api/state failed: no answer. ${READ_FAILED_TAIL}`,
+    tone: "err",
+  });
+  for (const [status, text] of Object.entries(STATUS_BANNERS)) {
+    assert.deepEqual(banner({ snapshot: snapshot({ status }) }), { text, tone: status === "starting" ? "warn" : "err" });
+  }
+  assert.deepEqual(banner({ snapshot: snapshot({ status: "rate_limited" }), retryLeftS: 8 }), {
+    text: "Spotify asked the Pico to slow down (rate_limited). Its next request goes in 8s.",
+    tone: "warn",
+  });
+  assert.deepEqual(banner({ snapshot: snapshot({ status: "paused", seq: 42, age_ms: 2300 }) }), {
+    text: connectedBanner("paused", 42, 2300),
+    tone: "",
+  });
+  assert.equal(DIAG_COPY.connecting, "Connecting to picoloco.local…");
+});
+
+test("a failed read's detail, and the route tag", () => {
+  assert.equal(readFailureOf(null), "no answer");
+  assert.equal(readFailureOf({ method: "GET", url: STATE_URL, status: null, ms: 5000 }), "no answer");
+  assert.equal(readFailureOf({ method: "GET", url: STATE_URL, status: 503, ms: 9 }), "HTTP 503");
+  assert.equal(readFailureOf({ method: "GET", url: STATE_URL, status: 200, ms: 9 }), "not a v1 snapshot");
+  assert.equal(routeText(null), "No reply yet");
+  assert.equal(routeText({ method: "GET", url: STATE_URL, status: 200, body: {} }), "GET /api/state · 200");
+  assert.equal(routeText({ method: "POST", url: "/api/device?id=a%3Fb", status: 404, body: {} }), "POST /api/device · 404");
+});
+
+test("JSON tokens join to the printed JSON, each with its kind, punctuation merged", () => {
+  const values = [
+    snapshot(),
+    { text: 'a "quoted": \\ value\n', nested: [[], {}, [1, -2.5, 1e21, 3e-7]], flag: false, none: null },
+    "just a string",
+    42,
+    true,
+    null,
+    [],
+  ];
+  for (const value of values) {
+    const tokens = jsonTokens(value);
+    assert.equal(tokens.map((token) => token.text).join(""), JSON.stringify(value, null, 2));
+    for (let i = 1; i < tokens.length; i += 1) {
+      assert.ok(tokens[i].kind !== "" || tokens[i - 1].kind !== "", "adjacent punctuation is merged");
+    }
+  }
+  const kinds = (value) => jsonTokens(value).filter((token) => token.kind !== "").map((token) => [token.kind, token.text]);
+  assert.deepEqual(kinds({ "key: no": "value: yes", n: -1.5, b: true, z: null }), [
+    ["key", '"key: no"'],
+    ["str", '"value: yes"'],
+    ["key", '"n"'],
+    ["num", "-1.5"],
+    ["key", '"b"'],
+    ["bool", "true"],
+    ["key", '"z"'],
+    ["null", "null"],
+  ]);
+  assert.deepEqual(kinds(["a", 1]), [
+    ["str", '"a"'],
+    ["num", "1"],
+  ]);
+  assert.deepEqual(jsonTokens({}), [{ text: "{}", kind: "" }]);
+});
+
 // --- Local only and page structure -------------------------------------------
 
 test("the console loads nothing from outside the Pico", () => {
@@ -3479,6 +3963,7 @@ test("the console loads nothing from outside the Pico", () => {
     "console.css",
     "cover.mjs",
     "devices.mjs",
+    "diagnostics.mjs",
     "index.html",
     "modes.mjs",
     "progress.mjs",
@@ -3624,7 +4109,7 @@ test("the Debug dock ends main: a toggle with the Live pill, and a drawer that i
   assert.match(dock, /<\/svg>\s*<span>Debug<\/span>\s*<\/span>/);
   assert.match(
     dock,
-    /<span class="sys-dock-right">\s*<span class="dock-mode-pill live" id="dockModePill">Live<\/span>\s*<svg class="dock-chevron" [^>]*aria-hidden="true">/,
+    /<span class="sys-dock-right">\s*<span class="dock-mode-pill live" id="dockModePill">Live<\/span>\s*<span class="dock-status-pill" id="dockStatusPill" aria-hidden="true">Connecting…<\/span>\s*<svg class="dock-chevron" [^>]*aria-hidden="true">/,
   );
   assert.match(dock, /<\/button>\s*<div class="telemetry-drawer" id="telemetryDrawer" inert>/);
   assert.match(
@@ -3640,6 +4125,44 @@ test("the Debug dock ends main: a toggle with the Live pill, and a drawer that i
     ),
   );
   assert.doesNotMatch(dock, /disabled|style=/, "always usable");
+});
+
+test("the drawer's first pane ends with the status banner, its second is Last Payload, and none of the dock is a live region", () => {
+  const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
+  const start = html.indexOf('<section class="sys-dock-wrapper" aria-label="Debug Diagnostics">');
+  const end = html.indexOf("</main>");
+  assert.ok(start > 0 && end > start);
+  const dock = html.slice(start, end);
+  const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  assert.match(
+    dock,
+    new RegExp(
+      [
+        '<span aria-hidden="true">↻</span> Sync</button>',
+        "</div>",
+        '<div class="api-status-banner warn" id="apiStatusBanner">',
+        '<p class="banner-text" id="bannerText">Connecting to picoloco.local…</p>',
+        '<p class="banner-last-error" id="bannerLastError" hidden></p>',
+        "</div>",
+        "</div>",
+        '<div class="telem-pane">',
+        '<div class="json-inspector-header">',
+        '<span id="lastPayloadLabel">Last Payload</span>',
+        '<span class="json-route-tag" id="lastRouteTag">No reply yet</span>',
+        "</div>",
+        '<pre class="json-code-box" id="jsonPayloadInspector" tabindex="0" aria-labelledby="lastPayloadLabel"></pre>',
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</section>",
+      ]
+        .map(escaped)
+        .join("\\s*"),
+    ),
+  );
+  assert.equal(dock.match(/class="telem-pane"/g).length, 2);
+  assert.doesNotMatch(dock, /role="(status|alert|log|marquee|timer)"|aria-live|aria-atomic/, "no live region");
 });
 
 test("the page has lang=en, one main and a single h1", () => {

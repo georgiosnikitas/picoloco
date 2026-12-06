@@ -1,7 +1,6 @@
 #include "adapters/platform/sntp_clock.hpp"
 
 #include <cstdint>
-#include <cstdio>
 
 namespace picoloco::adapters::platform {
 namespace {
@@ -14,8 +13,9 @@ std::uint32_t random_u32() {
 
 }  // namespace
 
-SntpClock::SntpClock(mg_mgr& mgr, const ports::Clock& clock, const char* server_url)
-    : mgr_(mgr), clock_(clock), server_url_(server_url) {}
+SntpClock::SntpClock(mg_mgr& mgr, const ports::Clock& clock, ports::Log& log,
+                     const char* server_url)
+    : mgr_(mgr), clock_(clock), log_(log), server_url_(server_url) {}
 
 void SntpClock::poll(bool network_ready) {
   if (!network_ready || !time_sync_.attempt_due(clock_.now_ms())) {
@@ -38,7 +38,7 @@ void SntpClock::on_event(mg_connection* c, int ev, void* ev_data) {
       return;
     }
     self.time_sync_.succeeded(self.clock_.now_ms());
-    std::printf("picoloco: time synced\n");
+    self.log_.write(core::LogLevel::kInfo, "time synced");
   } else if (ev == MG_EV_CLOSE && self.time_sync_.in_flight()) {
     self.fail();
   }
@@ -46,7 +46,7 @@ void SntpClock::on_event(mg_connection* c, int ev, void* ev_data) {
 
 void SntpClock::fail() {
   time_sync_.failed(clock_.now_ms(), random_u32());
-  std::printf("picoloco: time sync failed\n");
+  log_.write(core::LogLevel::kWarn, "time sync failed");
 }
 
 }  // namespace picoloco::adapters::platform

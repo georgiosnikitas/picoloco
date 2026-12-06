@@ -2,17 +2,20 @@
 
 #include <array>
 #include <cstdint>
+#include <string_view>
 
 #include "core/wifi_supervisor.hpp"
 #include "mongoose.h"
 #include "ports/clock.hpp"
+#include "ports/log.hpp"
 
 namespace picoloco::adapters::platform {
 
 // The portable half of WifiLink: it reacts to the Mongoose interface events,
-// rejoins on the core::WifiSupervisor schedule, reports READY and the IP on
-// USB stdio and gates mDNS answers. WifiLink owns the Pico W driver and
-// supplies the join action, so this half also builds and runs on the host.
+// rejoins on the core::WifiSupervisor schedule, logs READY with the IP, a
+// lost link and failed joins, and gates mDNS answers. WifiLink owns the Pico
+// W driver and supplies the join action, so this half also builds and runs
+// on the host.
 class WifiLinkEvents {
  public:
   // DHCP hostname and mDNS name: picoloco.local.
@@ -37,7 +40,8 @@ class WifiLinkEvents {
     ~JoinAction() = default;
   };
 
-  WifiLinkEvents(const mg_tcpip_if& interface, const ports::Clock& clock, JoinAction& join);
+  WifiLinkEvents(const mg_tcpip_if& interface, const ports::Clock& clock, ports::Log& log,
+                 JoinAction& join);
   WifiLinkEvents(const WifiLinkEvents&) = delete;
   WifiLinkEvents& operator=(const WifiLinkEvents&) = delete;
 
@@ -50,6 +54,10 @@ class WifiLinkEvents {
 
   // True while the started interface is READY: it has an IP address and a gateway.
   bool ready() const;
+
+  // "off" until started(), as without Wi-Fi credentials or once the driver
+  // failed; "online" while ready(); else "joining".
+  std::string_view status() const;
 
   // The interface's IPv4 address; meaningful while ready().
   IpText ip_text() const;
@@ -67,6 +75,7 @@ class WifiLinkEvents {
 
   const mg_tcpip_if& interface_;
   const ports::Clock& clock_;
+  ports::Log& log_;
   JoinAction& join_;
   core::WifiSupervisor supervisor_;
   std::uint8_t state_ = MG_TCPIP_STATE_DOWN;

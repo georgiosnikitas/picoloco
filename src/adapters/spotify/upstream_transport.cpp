@@ -1,5 +1,6 @@
 #include "adapters/spotify/upstream_transport.hpp"
 
+#include <algorithm>
 #include <utility>
 
 // Generated into the build directory by tools/gen_roots.py. In the firmware
@@ -107,6 +108,11 @@ UpstreamTransport::SendResult UpstreamTransport::send(Host host, std::string_vie
 
 std::uint32_t UpstreamTransport::connections_opened(Host host) const {
   return slots_[index(host)].connections_opened;
+}
+
+std::size_t UpstreamTransport::open_connections() const {
+  return static_cast<std::size_t>(std::count_if(
+      slots_.begin(), slots_.end(), [](const Slot& slot) { return slot.connection != nullptr; }));
 }
 
 void UpstreamTransport::on_event(mg_connection* c, int ev, void* ev_data) {

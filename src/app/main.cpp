@@ -1,24 +1,30 @@
 // Composition root (AD-2): one non-blocking Mongoose loop on core 0.
 
 #include <cstdint>
-#include <cstdio>
 #include <string_view>
 
 #include "adapters/http/console_server.hpp"
+#include "adapters/http/diag_json.hpp"
 #include "adapters/http/web_files.hpp"
+#include "adapters/platform/chip_diagnostics.hpp"
 #include "adapters/platform/mongoose_clock.hpp"
 #include "adapters/platform/sntp_clock.hpp"
+#include "adapters/platform/usb_log.hpp"
 #include "adapters/platform/wifi_link.hpp"
+#include "adapters/spotify/recording_sender.hpp"
 #include "adapters/spotify/upstream_dispatcher.hpp"
 #include "adapters/spotify/upstream_transport.hpp"
 #include "adapters/store/compiled_config_store.hpp"
 #include "adapters/store/flash_config_store.hpp"
 #include "core/boot_status.hpp"
 #include "core/command_queue.hpp"
+#include "core/log_level.hpp"
+#include "core/log_ring.hpp"
 #include "core/playback_model.hpp"
 #include "core/poller.hpp"
 #include "core/status.hpp"
 #include "core/token_manager.hpp"
+#include "core/upstream_outcomes.hpp"
 #include "core/upstream_scheduler.hpp"
 #include "mongoose.h"
 #include "pico/stdlib.h"
@@ -28,8 +34,17 @@ namespace {
 
 // Mongoose's log sink prints only when MG_ENABLE_POSIX_FS is set. Keeping it 0
 // keeps Mongoose's messages and hex dumps, and any upstream bytes in them, off
-// USB serial.
+// USB serial; and nothing hands them to the PicoLoco log, so they never reach
+// its RAM log either.
 static_assert(MG_ENABLE_POSIX_FS == 0, "Mongoose must not print to USB serial");
+
+// Only a Debug build prints the log on USB serial; every build keeps it in RAM
+// for GET /api/diag (AD-12).
+#ifdef PICOLOCO_DEBUG_BUILD
+constexpr bool kLogEcho = true;
+#else
+constexpr bool kLogEcho = false;
+#endif
 
 constexpr std::uint64_t kStatusReportPeriodMs = 5000;
 constexpr std::uint64_t kTimeSyncPollPeriodMs = 1000;
@@ -41,18 +56,39 @@ const adapters::store::CompiledConfigStore compiled_config;
 core::PlaybackModel model;
 mg_mgr mgr;
 const adapters::platform::MongooseClock mongoose_clock;
-adapters::platform::WifiLink wifi(mgr, mongoose_clock);
-adapters::platform::SntpClock sntp(mgr, mongoose_clock);
+// The one log: kept in RAM in every build, printed in a Debug build.
+core::LogRing log_ring;
+adapters::platform::UsbLog usb_log(log_ring, mongoose_clock, kLogEcho);
+adapters::platform::WifiLink wifi(mgr, mongoose_clock, usb_log);
+adapters::platform::SntpClock sntp(mgr, mongoose_clock, usb_log);
 adapters::spotify::UpstreamTransport transport(mgr, mongoose_clock, sntp.time_sync());
+// Every upstream request goes through the recorder, which keeps the newest
+// outcomes for GET /api/diag.
+core::UpstreamOutcomes upstream_outcomes;
+adapters::spotify::RecordingSender recorder(transport, upstream_outcomes, mongoose_clock);
+// Read once at boot.
+std::string_view reset_reason = "unknown";
 
-// Prints only the status name and the IP, never configuration values.
+// The platform facts of each GET /api/diag report.
+class ChipDiagSource final : public adapters::http::DiagSource {
+ public:
+  adapters::http::PlatformFacts facts() const override {
+    return {reset_reason, wifi.status(), sntp.time_sync().trusted(),
+            transport.open_connections(), adapters::platform::memory_marks()};
+  }
+};
+const ChipDiagSource diag_source;
+
+// Logs only the status name and the IP, never configuration values. It is a
+// debug line, so only a Debug build prints it and the RAM log never keeps it.
 void report_status(void*) {
   const std::string_view name = core::to_string(model.status());
   if (wifi.ready()) {
-    std::printf("picoloco: status=%.*s ip=%s\n", static_cast<int>(name.size()), name.data(),
-                wifi.ip_text().data());
+    usb_log.writef(core::LogLevel::kDebug, "status=%.*s ip=%s", static_cast<int>(name.size()),
+                   name.data(), wifi.ip_text().data());
   } else {
-    std::printf("picoloco: status=%.*s\n", static_cast<int>(name.size()), name.data());
+    usb_log.writef(core::LogLevel::kDebug, "status=%.*s", static_cast<int>(name.size()),
+                   name.data());
   }
 }
 
@@ -63,7 +99,12 @@ void poll_time_sync(void*) { sntp.poll(wifi.ready()); }
 
 int main() {
   using namespace picoloco::app;
+  using picoloco::core::LogLevel;
 
+  // First of all: nothing has used the stack deeper, taken heap or armed the
+  // watchdog yet.
+  picoloco::adapters::platform::start_memory_marks();
+  reset_reason = picoloco::adapters::platform::read_reset_reason();
   // Before USB stdio starts: a boot-time record write runs with interrupts
   // disabled. Static storage keeps the configuration off the main stack.
   static picoloco::adapters::store::FlashConfigStore config_store(compiled_config.config());
@@ -73,7 +114,7 @@ int main() {
   // out anyway.
   mg_log_set(MG_LL_INFO);
   if (config_store.boot_write_failed()) {
-    std::printf("picoloco: config record write failed; using compiled values\n");
+    usb_log.write(LogLevel::kError, "config record write failed; using compiled values");
   }
 
   // Static storage keeps the tokens, the request secrets, the parsed replies,
@@ -85,13 +126,14 @@ int main() {
   // The console queues commands (AD-4); only the dispatcher sends them.
   static picoloco::core::CommandQueue commands;
   static picoloco::adapters::spotify::UpstreamDispatcher dispatcher(
-      transport, scheduler, tokens, poller, commands, config_store, config_store, mongoose_clock);
-  static picoloco::adapters::http::ConsoleServer console(mgr, model, poller, commands,
-                                                         mongoose_clock);
+      recorder, scheduler, tokens, poller, commands, config_store, config_store, mongoose_clock,
+      usb_log);
+  static picoloco::adapters::http::ConsoleServer console(
+      mgr, model, poller, commands, mongoose_clock, log_ring, upstream_outcomes, diag_source);
 
   mg_mgr_init(&mgr);
   if (!console.start(picoloco_web_files, kConsoleUrl)) {
-    std::printf("picoloco: console listen failed\n");
+    usb_log.write(LogLevel::kError, "console listen failed");
   }
   if (config_store.config().has_wifi_credentials()) {
     wifi.start(config_store.config());

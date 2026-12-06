@@ -43,6 +43,10 @@ class UpstreamTransport final : public UpstreamSender {
   // Connections opened to `host` so far.
   std::uint32_t connections_opened(Host host) const;
 
+  // Connections open now, at most one per host, including one that is
+  // still connecting or closing.
+  std::size_t open_connections() const;
+
  private:
   struct Slot {
     UpstreamTransport* transport = nullptr;

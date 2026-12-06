@@ -1,14 +1,20 @@
 // The portable half of the Wi-Fi adapter, driven with the interface events
-// Mongoose's built-in TCP/IP stack and Pico W driver deliver on the Pico.
+// Mongoose's built-in TCP/IP stack and Pico W driver deliver on the Pico. Its
+// log echoes to stdout, as a Debug build's does.
 
 #include "adapters/platform/wifi_link_events.hpp"
 
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include <gtest/gtest.h>
 
+#include "adapters/platform/usb_log.hpp"
+#include "core/log_level.hpp"
+#include "core/log_ring.hpp"
 #include "fakes/fake_clock.hpp"
 #include "mongoose.h"
 
@@ -58,10 +64,21 @@ class WifiLinkEventsTest : public ::testing::Test {
     return testing::internal::GetCapturedStdout();
   }
 
+  // The RAM log's entries as "<level> <message>", oldest first.
+  std::vector<std::string> logged() const {
+    std::vector<std::string> entries;
+    ring_.for_each([&entries](std::uint64_t, core::LogLevel level, std::string_view message) {
+      entries.push_back(std::string(core::to_string(level)) + " " + std::string(message));
+    });
+    return entries;
+  }
+
   mg_tcpip_if interface_{};
   tests::FakeClock clock_;
+  core::LogRing ring_;
+  UsbLog log_{ring_, clock_, true};
   FakeJoin join_;
-  WifiLinkEvents events_{interface_, clock_, join_};
+  WifiLinkEvents events_{interface_, clock_, log_, join_};
 };
 
 TEST_F(WifiLinkEventsTest, IsNotReadyUnlessStartedAndReady) {
@@ -73,6 +90,33 @@ TEST_F(WifiLinkEventsTest, IsNotReadyUnlessStartedAndReady) {
   EXPECT_FALSE(events_.ready());
   change_state(MG_TCPIP_STATE_UP);
   EXPECT_FALSE(events_.ready());
+}
+
+TEST_F(WifiLinkEventsTest, StatusIsOffUntilStartedThenJoiningOrOnline) {
+  EXPECT_EQ(events_.status(), "off");
+  interface_.state = MG_TCPIP_STATE_READY;  // Never started: no Wi-Fi credentials.
+  EXPECT_EQ(events_.status(), "off");
+  interface_.state = MG_TCPIP_STATE_DOWN;
+  events_.started();
+  EXPECT_EQ(events_.status(), "joining");
+  static_cast<void>(output_of([this] { go_ready(MG_IPV4(192, 168, 1, 23)); }));
+  EXPECT_EQ(events_.status(), "online");
+  static_cast<void>(output_of([this] { change_state(MG_TCPIP_STATE_DOWN); }));
+  EXPECT_EQ(events_.status(), "joining");
+  change_state(MG_TCPIP_STATE_UP);
+  EXPECT_EQ(events_.status(), "joining");
+}
+
+TEST_F(WifiLinkEventsTest, EachLineIsLoggedAtItsLevel) {
+  events_.started();
+  static_cast<void>(output_of([this] {
+    go_ready(MG_IPV4(192, 168, 1, 23));
+    change_state(MG_TCPIP_STATE_DOWN);
+    connect_error(WifiLinkEvents::kLinkBadAuth);
+  }));
+  EXPECT_EQ(logged(), (std::vector<std::string>{"info online ip=192.168.1.23 host=picoloco.local",
+                                                "warn wifi link lost",
+                                                "warn wifi join failed reason=bad_auth"}));
 }
 
 TEST_F(WifiLinkEventsTest, EachTransitionToReadyPrintsTheOnlineLineOnce) {

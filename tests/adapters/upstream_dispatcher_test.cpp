@@ -1,8 +1,9 @@
 // The dispatcher against a fake sender and writer: the renewals, device and
 // playback polls and commands it sends, when it saves, how it finishes each
-// request, and exactly what it prints. The tokens and the client ID are marker values, and every
-// test checks that stdout holds only the fixed lines and never a marker, the
-// Authorization header or any part of a reply body.
+// request, and exactly what it logs, through a log that echoes to stdout as
+// a Debug build's does. The tokens and the client ID are marker values, and
+// every test checks that stdout holds only the fixed lines and never a
+// marker, the Authorization header or any part of a reply body.
 
 #include "adapters/spotify/upstream_dispatcher.hpp"
 
@@ -20,8 +21,11 @@
 
 #include <gtest/gtest.h>
 
+#include "adapters/platform/usb_log.hpp"
 #include "core/command.hpp"
 #include "core/command_queue.hpp"
+#include "core/log_level.hpp"
+#include "core/log_ring.hpp"
 #include "core/playback_model.hpp"
 #include "core/poller.hpp"
 #include "core/provisioned_config.hpp"
@@ -122,6 +126,18 @@ bool is_fixed_line(const std::string& line) {
   return std::regex_match(line, kFixedLines);
 }
 
+// The level Design Notes give each fixed line the dispatcher logs.
+core::LogLevel level_of(std::string_view message) {
+  if (message == "spotify authorization expired; reprovision the Pico" ||
+      message == "refresh token save failed") {
+    return core::LogLevel::kError;
+  }
+  if (message == "spotify token renewed" || message == "refresh token saved") {
+    return core::LogLevel::kInfo;
+  }
+  return core::LogLevel::kWarn;
+}
+
 std::string fixture(std::string_view name) {
   const std::string path = std::string(PICOLOCO_FIXTURES_DIR) + "/spotify/" + std::string(name);
   std::ifstream file(path, std::ios::binary);
@@ -162,6 +178,11 @@ class UpstreamDispatcherTest : public ::testing::Test {
     for (const std::string_view text : kBodyFragments) {
       EXPECT_EQ(printed_.find(text), std::string::npos) << "printed body text: " << text;
     }
+    // The RAM log keeps the same lines, each at its level.
+    ring_.for_each([](std::uint64_t, core::LogLevel level, std::string_view message) {
+      EXPECT_TRUE(is_fixed_line("picoloco: " + std::string(message))) << message;
+      EXPECT_EQ(core::to_string(level), core::to_string(level_of(message))) << message;
+    });
   }
 
   // Runs `action` and returns what it printed on stdout.
@@ -234,6 +255,8 @@ class UpstreamDispatcherTest : public ::testing::Test {
   }
 
   tests::FakeClock clock_;
+  core::LogRing ring_;
+  platform::UsbLog log_{ring_, clock_, true};
   tests::FakeConfigStore store_;
   tests::FakeConfigWriter writer_;
   tests::FakeUpstreamSender sender_;
@@ -243,7 +266,7 @@ class UpstreamDispatcherTest : public ::testing::Test {
   core::Poller poller_{model_, core::Status::kStarting};
   core::CommandQueue commands_;
   UpstreamDispatcher dispatcher_{sender_, scheduler_, tokens_, poller_, commands_,
-                                 store_,  writer_,    clock_};
+                                 store_,  writer_,    clock_,  log_};
   std::string printed_;
 };
 
@@ -303,7 +326,7 @@ TEST_F(UpstreamDispatcherTest, SendsNothingWithAnIncompleteConfig) {
   core::TokenManager tokens(incomplete);
   core::UpstreamScheduler scheduler(tokens);
   UpstreamDispatcher dispatcher(sender_, scheduler, tokens, poller_, commands_, store_, writer_,
-                                clock_);
+                                clock_, log_);
   for (const std::uint64_t now_ms : {std::uint64_t{0}, std::uint64_t{1000}, kDayMs}) {
     clock_.set(now_ms);
     poller_.state_read(now_ms);
@@ -408,7 +431,7 @@ TEST_F(UpstreamDispatcherTest, RestartAfterTheLatchTriesTheStoredTokenOnceMore) 
   core::Poller poller(model, core::Status::kStarting);
   core::CommandQueue commands;
   UpstreamDispatcher dispatcher(sender_, scheduler, tokens, poller, commands, store_, writer_,
-                                clock_);
+                                clock_, log_);
   const auto poll_restarted = [&](std::uint64_t now_ms) {
     clock_.set(now_ms);
     return capture([&] { dispatcher.poll(true); });

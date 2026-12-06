@@ -74,8 +74,17 @@ void reply_error(mg_connection* c, core::ApiError error, std::uint32_t retry_aft
 }  // namespace
 
 ConsoleServer::ConsoleServer(mg_mgr& mgr, const core::PlaybackModel& model, core::Poller& poller,
-                             core::CommandQueue& commands, const ports::Clock& clock)
-    : mgr_(mgr), model_(model), poller_(poller), commands_(commands), clock_(clock) {}
+                             core::CommandQueue& commands, const ports::Clock& clock,
+                             const core::LogRing& log, const core::UpstreamOutcomes& outcomes,
+                             const DiagSource& diag)
+    : mgr_(mgr),
+      model_(model),
+      poller_(poller),
+      commands_(commands),
+      clock_(clock),
+      log_(log),
+      outcomes_(outcomes),
+      diag_(diag) {}
 
 bool ConsoleServer::start(const mg_mem_file* files, const char* url) {
   mg_mem_files = files;
@@ -143,6 +152,9 @@ void ConsoleServer::answer(mg_connection* c, mg_http_message& request) {
   } else if (mg_strcmp(request.uri, mg_str("/api/sync")) == 0 &&
              mg_strcmp(request.method, mg_str("POST")) == 0) {
     sync(c);
+  } else if (mg_strcmp(request.uri, mg_str("/api/diag")) == 0 &&
+             mg_strcmp(request.method, mg_str("GET")) == 0) {
+    diagnose(c);
   } else {
     mg_http_serve_opts opts{};
     opts.root_dir = kWebRoot;
@@ -226,6 +238,17 @@ void ConsoleServer::queue_volume(mg_connection* c, const mg_http_message& reques
 void ConsoleServer::sync(mg_connection* c) {
   poller_.poll_now(clock_.now_ms());
   mg_http_reply(c, kAccepted, kJsonHeaders, "{\"v\":1}");
+}
+
+// The diagnostics report, from what the Pico already holds; the query is
+// ignored. It is not a read, so the polls neither start nor go on for it,
+// and it never sends anything upstream. The connection asking is one of
+// the inbound ones.
+void ConsoleServer::diagnose(mg_connection* c) {
+  const PlatformFacts facts = diag_.facts();
+  const DiagJson report{
+      clock_.now_ms(), facts, model_.status(), open_connections(), outcomes_, log_};
+  mg_http_reply(c, kOk, kJsonHeaders, "%M", print_diag_json, &report);
 }
 
 // Mongoose clears pfn_data once a response is complete, including a file it

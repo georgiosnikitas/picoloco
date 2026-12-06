@@ -1,8 +1,8 @@
 /* PicoLoco console: the Now Playing stage, the progress card, the transport
-   keys, the Volume card, the Devices card, the Debug dock and its drawer, and
-   the toast, ported from mockups/picoloco_rp2350_spotify_connect_console.html
-   in the Catppuccin Macchiato theme. System fonts only; nothing loads from
-   outside the Pico. */
+   keys, the Volume card, the Devices card, the Debug dock and its drawer with
+   the status banner and Last Payload, and the toast, ported from
+   mockups/picoloco_rp2350_spotify_connect_console.html in the Catppuccin
+   Macchiato theme. System fonts only; nothing loads from outside the Pico. */
 
 :root {
   /* Catppuccin Macchiato */
@@ -1186,9 +1186,11 @@ body {
 
 /* ==========================================================================
    Debug dock and drawer: a full-width bar with the bug icon, Debug, the mode
-   pill (Live mauve, Simulator green) and a chevron that turns when the drawer
-   opens. The drawer unfolds under it with the mode switch, whose pressed
-   button is green, or mauve for Live, and Sync; it is inert while closed.
+   pill (Live mauve, Simulator green), the status pill and a chevron that
+   turns when the drawer opens. The drawer unfolds under it: the mode switch,
+   whose pressed button is green, or mauve for Live, and Sync, with the status
+   banner under them, then Last Payload, beside them from 840px. It is inert
+   while closed.
    ========================================================================== */
 .sys-dock-wrapper {
   margin-top: 14px;
@@ -1272,6 +1274,24 @@ body {
   border-color: var(--mauve);
 }
 
+/* The last exchange, in mono: peach while rate limited or starting, red for
+   no answer, an error code or an error status. */
+.dock-status-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--subtext1);
+  font-variant-numeric: tabular-nums;
+}
+
+.dock-status-pill.warn {
+  color: var(--peach);
+}
+
+.dock-status-pill.err {
+  color: var(--red);
+}
+
 .dock-chevron {
   color: var(--subtext0);
   transition: transform 0.28s var(--ease-tactile);
@@ -1302,6 +1322,14 @@ body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+}
+
+@media (min-width: 840px) {
+  .telemetry-split {
+    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+    gap: 16px;
+    padding: 16px;
+  }
 }
 
 .telem-pane {
@@ -1383,6 +1411,103 @@ body {
 
 .sync-btn:active {
   transform: scale(0.97);
+}
+
+/* The status banner: a 3px left border, green, peach or red, the condition
+   line, and the last error under it in red. */
+.api-status-banner {
+  background: var(--well-bg);
+  border: 1px solid var(--glass-border);
+  border-left: 3px solid var(--green);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--subtext1);
+  overflow-wrap: anywhere;
+}
+
+.api-status-banner.warn {
+  border-left-color: var(--peach);
+}
+
+.api-status-banner.err {
+  border-left-color: var(--red);
+  color: var(--red);
+}
+
+.banner-text {
+  margin: 0;
+}
+
+.banner-last-error {
+  margin: 6px 0 0;
+  color: var(--red);
+  font-weight: 600;
+}
+
+.banner-last-error[hidden] {
+  display: none;
+}
+
+/* Last Payload: the route tag in pink mono, and the body on crust, keys
+   lavender, strings green, numbers peach, booleans and null mauve. */
+.json-inspector-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--subtext0);
+}
+
+.json-route-tag {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--pink);
+  overflow-wrap: anywhere;
+}
+
+.json-code-box {
+  background: var(--crust);
+  border: 1px solid var(--glass-border);
+  border-radius: 9px;
+  padding: 9px 11px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.48;
+  color: var(--subtext1);
+  white-space: pre;
+  overflow: auto;
+  max-height: 168px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface1) transparent;
+}
+
+.json-key {
+  color: var(--lavender);
+  font-weight: 600;
+}
+
+.json-str {
+  color: var(--green);
+}
+
+.json-num {
+  color: var(--peach);
+}
+
+.json-bool {
+  color: var(--mauve);
+  font-weight: 700;
+}
+
+.json-null {
+  color: var(--mauve);
 }
 
 /* ==========================================================================

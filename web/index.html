@@ -188,6 +188,7 @@
         </span>
         <span class="sys-dock-right">
           <span class="dock-mode-pill live" id="dockModePill">Live</span>
+          <span class="dock-status-pill" id="dockStatusPill" aria-hidden="true">Connecting…</span>
           <svg class="dock-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="6 9 12 15 18 9"></polyline>
           </svg>
@@ -204,6 +205,17 @@
                 </div>
                 <button type="button" class="sync-btn" id="btnSyncState" title="Refresh state"><span aria-hidden="true">↻</span> Sync</button>
               </div>
+              <div class="api-status-banner warn" id="apiStatusBanner">
+                <p class="banner-text" id="bannerText">Connecting to picoloco.local…</p>
+                <p class="banner-last-error" id="bannerLastError" hidden></p>
+              </div>
+            </div>
+            <div class="telem-pane">
+              <div class="json-inspector-header">
+                <span id="lastPayloadLabel">Last Payload</span>
+                <span class="json-route-tag" id="lastRouteTag">No reply yet</span>
+              </div>
+              <pre class="json-code-box" id="jsonPayloadInspector" tabindex="0" aria-labelledby="lastPayloadLabel"></pre>
             </div>
           </div>
         </div>
