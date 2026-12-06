@@ -1,5 +1,5 @@
-// The AD-5 v1 snapshot printer, fed by a real Poller so the model holds what
-// the poller stores.
+// The AD-5 v1 snapshot and error printers, fed by a real Poller and
+// CommandQueue so the snapshot holds what they store.
 
 #include "adapters/http/state_json.hpp"
 
@@ -10,7 +10,10 @@
 
 #include <gtest/gtest.h>
 
+#include "adapters/http/api_error.hpp"
 #include "adapters/spotify/json_text.hpp"
+#include "core/command.hpp"
+#include "core/command_queue.hpp"
 #include "core/fixed_string.hpp"
 #include "core/playback_model.hpp"
 #include "core/player_reply.hpp"
@@ -31,25 +34,45 @@ constexpr std::string_view kStarting =
 
 void append_char(char c, void* text) { static_cast<std::string*>(text)->push_back(c); }
 
+// Checks that `text` is one JSON value, all of it.
+void expect_json(const std::string& text) {
+  int length = 0;
+  EXPECT_EQ(mg_json_get(mg_str_n(text.data(), text.size()), "$", &length), 0) << text;
+  EXPECT_EQ(static_cast<std::size_t>(length), text.size()) << text;
+}
+
+std::string print_error(core::ApiError error, std::uint32_t retry_after_s) {
+  std::string text;
+  const ErrorJson reply{error, retry_after_s};
+  const std::size_t printed = mg_xprintf(append_char, &text, "%M", print_error_json, &reply);
+  EXPECT_EQ(printed, text.size());
+  expect_json(text);
+  return text;
+}
+
+std::string token_at(const std::string& json, const char* path) {
+  return std::string(spotify::json_token(std::string_view(json), path));
+}
+
+// The decoded value of the string at `path` in `json`.
+std::string text_at(const std::string& json, const char* path) {
+  core::FixedString<512> text;
+  EXPECT_TRUE(spotify::decode_json_text(spotify::json_token(std::string_view(json), path), text))
+      << path << " in " << json;
+  return std::string(text.view());
+}
+
 class StateJsonTest : public ::testing::Test {
  protected:
-  std::string print(std::uint64_t now_ms) {
+  std::string print(std::uint64_t now_ms) { return print(now_ms, commands_); }
+
+  std::string print(std::uint64_t now_ms, const core::CommandQueue& commands) {
     std::string text;
-    const StateJson state{model_, now_ms};
+    const StateJson state{model_, commands, now_ms};
     const std::size_t printed = mg_xprintf(append_char, &text, "%M", print_state_json, &state);
     EXPECT_EQ(printed, text.size());
-    int length = 0;
-    EXPECT_EQ(mg_json_get(mg_str_n(text.data(), text.size()), "$", &length), 0) << text;
-    EXPECT_EQ(static_cast<std::size_t>(length), text.size()) << text;
+    expect_json(text);
     return text;
-  }
-
-  // The decoded value of the string at `path` in `json`.
-  static std::string text_at(const std::string& json, const char* path) {
-    core::FixedString<512> text;
-    EXPECT_TRUE(spotify::decode_json_text(spotify::json_token(std::string_view(json), path), text))
-        << path << " in " << json;
-    return std::string(text.view());
   }
 
   void finish(std::uint64_t now_ms) {
@@ -80,6 +103,7 @@ class StateJsonTest : public ::testing::Test {
 
   core::PlaybackModel model_;
   core::Poller poller_{model_, core::Status::kStarting};
+  core::CommandQueue commands_;
   core::PlayerReply reply_;
 };
 
@@ -90,8 +114,9 @@ TEST_F(StateJsonTest, StartingSnapshotHasNoPlaybackAndNoAge) {
 TEST_F(StateJsonTest, UnprovisionedSnapshot) {
   core::PlaybackModel model;
   const core::Poller poller(model, core::Status::kUnprovisioned);
+  const core::CommandQueue commands;
   std::string text;
-  const StateJson state{model, 0};
+  const StateJson state{model, commands, 0};
   mg_xprintf(append_char, &text, "%M", print_state_json, &state);
   EXPECT_NE(text.find(R"("status":"unprovisioned","seq":0)"), std::string::npos) << text;
 }
@@ -193,6 +218,130 @@ TEST_F(StateJsonTest, AuthExpiredSnapshotIsCleared) {
             R"("progress_ms":0,"active_device_id":null,)"
             R"("volume":{"supported":false,"percent":null},)"
             R"("devices":[],"commands":{"transport":null,"volume":null,"device":null}})");
+}
+
+// --- Commands ----------------------------------------------------------------
+
+TEST_F(StateJsonTest, CommandsShowNullBeforeTheFirstCommandOfEachClass) {
+  EXPECT_EQ(token_at(print(0), "$.commands"),
+            R"({"transport":null,"volume":null,"device":null})");
+  commands_.enqueue(core::CommandKind::kNext, 0);
+  const std::string text = print(0);
+  EXPECT_EQ(token_at(text, "$.commands.volume"), "null");
+  EXPECT_EQ(token_at(text, "$.commands.device"), "null");
+}
+
+TEST_F(StateJsonTest, CommandsShowTheLatestOfEachClassAndItsState) {
+  ASSERT_EQ(commands_.enqueue(core::CommandKind::kNext, 0).id, 1U);
+  EXPECT_EQ(token_at(print(0), "$.commands.transport"),
+            R"({"id":1,"kind":"next","state":"queued","error":null})");
+  commands_.sent();
+  EXPECT_EQ(token_at(print(0), "$.commands.transport"),
+            R"({"id":1,"kind":"next","state":"sent","error":null})");
+  commands_.finished(std::nullopt);
+  EXPECT_EQ(token_at(print(0), "$.commands.transport"),
+            R"({"id":1,"kind":"next","state":"done","error":null})");
+
+  ASSERT_EQ(commands_.enqueue(core::CommandKind::kVolume, 0).id, 2U);
+  ASSERT_EQ(commands_.enqueue(core::CommandKind::kDevice, 0).id, 3U);
+  commands_.fail_next(core::ApiError::kUpstreamRejected);
+  const std::string text = print(0);
+  EXPECT_EQ(token_at(text, "$.commands"),
+            R"({"transport":{"id":1,"kind":"next","state":"done","error":null},)"
+            R"("volume":{"id":2,"kind":"volume","state":"failed","error":)"
+            R"({"code":"UPSTREAM_REJECTED","message":"Spotify didn't accept it."}},)"
+            R"("device":{"id":3,"kind":"device","state":"queued","error":null}})");
+  EXPECT_EQ(text_at(text, "$.commands.volume.error.message"), "Spotify didn't accept it.");
+}
+
+TEST_F(StateJsonTest, SeqAddsTheQueueRevisionToTheModelSeq) {
+  playing();
+  finish(1000);
+  EXPECT_EQ(token_at(print(1000), "$.seq"), "1");
+  commands_.enqueue(core::CommandKind::kPause, 1000);
+  EXPECT_EQ(token_at(print(1000), "$.seq"), "2");
+  commands_.sent();
+  EXPECT_EQ(token_at(print(1000), "$.seq"), "3");
+  commands_.finished(std::nullopt);
+  EXPECT_EQ(token_at(print(1000), "$.seq"), "4");
+  reply_.is_playing = false;
+  poller_.state_read(3500);
+  poller_.poll_sent(3500);
+  poller_.poll_finished(reply_, 3500, 0);
+  EXPECT_EQ(token_at(print(3500), "$.seq"), "5");
+}
+
+TEST_F(StateJsonTest, AFailedCommandShowsEachCodeWithItsMessage) {
+  for (std::size_t i = 0; i < core::kApiErrorCount; ++i) {
+    const auto error = static_cast<core::ApiError>(i);
+    SCOPED_TRACE(core::to_string(error));
+    core::CommandQueue commands;
+    commands.enqueue(core::CommandKind::kPlay, 0);
+    commands.fail_next(error);
+    const std::string text = print(0, commands);
+    EXPECT_EQ(token_at(text, "$.commands.transport.state"), R"("failed")");
+    EXPECT_EQ(text_at(text, "$.commands.transport.error.code"), core::to_string(error));
+    EXPECT_EQ(text_at(text, "$.commands.transport.error.message"), message(error));
+  }
+}
+
+// --- Errors ------------------------------------------------------------------
+
+TEST(ErrorJsonTest, EveryCodeHasItsStatusAndEnvelope) {
+  constexpr int kStatuses[core::kApiErrorCount] = {400, 404, 409, 409, 429, 503,
+                                                   503, 503, 503, 503, 503};
+  for (std::size_t i = 0; i < core::kApiErrorCount; ++i) {
+    const auto error = static_cast<core::ApiError>(i);
+    SCOPED_TRACE(core::to_string(error));
+    EXPECT_EQ(http_status(error), kStatuses[i]);
+    const std::string text = print_error(error, 8);
+    EXPECT_EQ(token_at(text, "$.v"), "1");
+    EXPECT_EQ(text_at(text, "$.error.code"), core::to_string(error));
+    EXPECT_EQ(text_at(text, "$.error.message"), message(error));
+    if (error != core::ApiError::kRateLimited) {
+      EXPECT_EQ(token_at(text, "$.error.retry_after_s"), "") << "only RATE_LIMITED says when";
+    }
+  }
+  EXPECT_EQ(print_error(core::ApiError::kRestrictedDevice, 0),
+            R"({"v":1,"error":{"code":"RESTRICTED_DEVICE",)"
+            R"("message":"Spotify won't let PicoLoco control this device."}})");
+}
+
+TEST(ErrorJsonTest, RateLimitedSaysWhenToRetry) {
+  EXPECT_EQ(print_error(core::ApiError::kRateLimited, 8),
+            R"({"v":1,"error":{"code":"RATE_LIMITED",)"
+            R"("message":"Spotify asked PicoLoco to slow down.","retry_after_s":8}})");
+}
+
+TEST(ErrorJsonTest, OnlyRateLimitedRepliesCarryARetryAfterHeader) {
+  const std::string json_headers(kJsonHeaders);
+  EXPECT_EQ(json_headers,
+            "Content-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\n");
+  ErrorHeaders buffer{};
+  EXPECT_EQ(std::string(error_headers(core::ApiError::kRateLimited, 8, buffer)),
+            json_headers + "Retry-After: 8\r\n");
+  // The longest wait still fits, whole.
+  EXPECT_EQ(std::string(error_headers(core::ApiError::kRateLimited, 4294967295U, buffer)),
+            json_headers + "Retry-After: 4294967295\r\n");
+  for (std::size_t i = 0; i < core::kApiErrorCount; ++i) {
+    const auto error = static_cast<core::ApiError>(i);
+    if (error != core::ApiError::kRateLimited) {
+      EXPECT_EQ(std::string(error_headers(error, 8, buffer)), json_headers)
+          << core::to_string(error);
+    }
+  }
+}
+
+TEST(ErrorJsonTest, MessagesArePlainAsciiWithoutQuotesOrBackslashes) {
+  for (std::size_t i = 0; i < core::kApiErrorCount; ++i) {
+    const auto error = static_cast<core::ApiError>(i);
+    const std::string_view text = message(error);
+    EXPECT_FALSE(text.empty()) << core::to_string(error);
+    for (const char c : text) {
+      EXPECT_TRUE(c >= ' ' && c <= '~' && c != '"' && c != '\\')
+          << core::to_string(error) << ": " << text;
+    }
+  }
 }
 
 }  // namespace

@@ -60,24 +60,66 @@
         </div>
       </section>
 
-      <section class="rack-bay" aria-label="Playback Progress">
-        <div class="control-card">
-          <div class="card-label-row">
-            <span>Progress</span>
-          </div>
-          <div class="progress-well">
-            <div class="progress-rail" id="progressRail" role="progressbar" aria-label="Track progress"
-                 aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="0:00 of 0:00">
-              <div class="progress-fill" id="progressFill"></div>
+      <section class="rack-bay" aria-label="Playback Controls">
+        <div class="control-stack">
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Progress</span>
             </div>
-            <div class="time-row" aria-hidden="true">
-              <span id="timeElapsed">00:00</span>
-              <span id="timeTotal">00:00</span>
+            <div class="progress-well">
+              <div class="progress-rail" id="progressRail" role="progressbar" aria-label="Track progress"
+                   aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="0:00 of 0:00">
+                <div class="progress-fill" id="progressFill"></div>
+              </div>
+              <div class="time-row" aria-hidden="true">
+                <span id="timeElapsed">00:00</span>
+                <span id="timeTotal">00:00</span>
+              </div>
             </div>
           </div>
+
+          <div class="control-card">
+            <div class="card-label-row">
+              <span>Controls</span>
+            </div>
+            <div class="transport-well">
+              <button type="button" class="hw-key" id="btnPrev" aria-label="Previous track" title="Previous (Left Arrow)" disabled aria-keyshortcuts="ArrowLeft">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <polygon points="19 20 9 12 19 4 19 20"></polygon>
+                  <line x1="5" y1="19" x2="5" y2="5"></line>
+                </svg>
+                <span class="shortcut-cap">←</span>
+              </button>
+
+              <button type="button" class="hw-key play-actuator" id="btnPlayPause" aria-label="Play" title="Play (Space)" disabled aria-keyshortcuts="Space">
+                <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true">
+                  <polygon points="7 4 20 12 7 20 7 4"></polygon>
+                </svg>
+                <svg class="icon-pause" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="6" y="4" width="4" height="16" rx="1"></rect>
+                  <rect x="14" y="4" width="4" height="16" rx="1"></rect>
+                </svg>
+                <span class="shortcut-cap">Space</span>
+              </button>
+
+              <button type="button" class="hw-key" id="btnNext" aria-label="Next track" title="Next (Right Arrow)" disabled aria-keyshortcuts="ArrowRight">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <polygon points="5 4 15 12 5 20 5 4"></polygon>
+                  <line x1="19" y1="5" x2="19" y2="19"></line>
+                </svg>
+                <span class="shortcut-cap">→</span>
+              </button>
+            </div>
+          </div>
+          <p class="failure-note" id="failureNote" hidden></p>
         </div>
       </section>
     </div>
   </main>
+
+  <div class="hw-toast" id="hwToast" role="status" aria-live="polite">
+    <span class="led led-mauve" id="toastLed" aria-hidden="true"></span>
+    <span id="toastText"></span>
+  </div>
 </body>
 </html>

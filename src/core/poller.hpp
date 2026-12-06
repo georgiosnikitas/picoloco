@@ -12,11 +12,12 @@ namespace picoloco::core {
 
 // Decides when to poll Spotify's playback state and is the only writer of the
 // PlaybackModel (AD-3). A poll is due 2.5 s after the previous one settles,
-// never while one is in flight, only while a browser has read the state in
-// the last 60 s, and never once the status is unprovisioned or auth_expired.
-// A failure waits at least a Backoff delay and a rate limit its Retry-After.
-// The status stays the boot status until the first success, then follows
-// the replies; unprovisioned and auth_expired are permanent.
+// or as soon as a command reaches Spotify, never while one is in flight, only
+// while a browser has read the state in the last 60 s, and never once the
+// status is unprovisioned or auth_expired. A failure waits at least a
+// Backoff delay and a rate limit its Retry-After. The status stays the boot
+// status until the first success, then follows the replies; unprovisioned
+// and auth_expired are permanent.
 class Poller {
  public:
   static constexpr std::uint64_t kPollDelayMs = 2500;
@@ -36,6 +37,12 @@ class Poller {
 
   // True when a poll should be sent at `now_ms`.
   [[nodiscard]] bool poll_due(std::uint64_t now_ms) const;
+
+  // A command reached Spotify at `now_ms` (AD-3): the next poll is due now,
+  // but never before a pending Retry-After wait ends. A poll in flight
+  // absorbs it, since its settling schedules the next one. The reader window
+  // and the blocked statuses still apply.
+  void poll_now(std::uint64_t now_ms);
 
   // A poll went out at `now_ms`; it is in flight until it settles through
   // poll_finished() or poll_failed(). The next one counts from the settling.
@@ -61,6 +68,9 @@ class Poller {
   // The wait, in seconds, that the last kRateLimited reply applied.
   std::uint32_t retry_after_s() const { return retry_after_s_; }
 
+  // The model it writes, for code that may only read it.
+  const PlaybackModel& model() const { return model_; }
+
  private:
   bool blocked() const;
   void settle(std::uint64_t now_ms, std::uint64_t wait_ms);
@@ -73,6 +83,8 @@ class Poller {
   PlaybackModel& model_;
   Backoff backoff_;
   std::uint64_t next_poll_ms_ = 0;
+  // When the last Retry-After wait ends.
+  std::uint64_t retry_until_ms_ = 0;
   std::uint64_t last_read_ms_ = 0;
   std::uint32_t retry_after_s_ = 0;
   bool has_reader_ = false;

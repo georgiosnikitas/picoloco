@@ -1,4 +1,5 @@
-/* PicoLoco console: the Now Playing stage and the progress card, ported from
+/* PicoLoco console: the Now Playing stage, the progress card, the transport
+   keys and the toast, ported from
    mockups/picoloco_rp2350_spotify_connect_console.html in the Catppuccin
    Macchiato theme. System fonts only; nothing loads from outside the Pico. */
 
@@ -508,8 +509,58 @@ body {
 }
 
 /* ==========================================================================
-   Progress card: read-only rail with mono MM:SS readouts
+   Status LEDs: decorative; their meaning is always in text too
    ========================================================================== */
+.led {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+  transition: background 0.2s ease, box-shadow 0.2s ease;
+}
+
+.led-green {
+  background: var(--green);
+  box-shadow: 0 0 8px var(--green);
+  animation: pulseLed 2.6s infinite ease-in-out;
+}
+
+.led-peach {
+  background: var(--peach);
+  box-shadow: 0 0 8px var(--peach);
+}
+
+.led-mauve {
+  background: var(--mauve);
+  box-shadow: 0 0 8px var(--mauve);
+}
+
+.led-red {
+  background: var(--red);
+  box-shadow: 0 0 8px var(--red);
+}
+
+.led-off {
+  background: var(--surface2);
+}
+
+@keyframes pulseLed {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(0.92); }
+}
+
+/* ==========================================================================
+   Control stack, and the progress card: read-only rail with mono MM:SS
+   readouts
+   ========================================================================== */
+.control-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  justify-content: space-between;
+}
+
 .control-card {
   background: var(--card-bg);
   border: 1px solid var(--glass-border);
@@ -568,17 +619,208 @@ body {
 }
 
 /* ==========================================================================
+   Controls card: frosted Prev/Next around the solid mauve Play/Pause key
+   ========================================================================== */
+.transport-well {
+  display: grid;
+  grid-template-columns: 1fr 1.38fr 1fr;
+  gap: 9px;
+  background: var(--well-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  padding: 8px;
+  box-shadow: var(--well-shadow);
+}
+
+.hw-key {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 56px;
+  background: var(--glass-control-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 11px;
+  color: var(--text);
+  cursor: pointer;
+  box-shadow: var(--control-shadow);
+  transition: transform 0.1s var(--ease-tactile), background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  user-select: none;
+}
+
+.hw-key:hover {
+  background: var(--glass-control-hover);
+  border-color: var(--lavender);
+}
+
+.hw-key:active {
+  transform: translateY(2px) scale(0.97);
+}
+
+.hw-key svg {
+  width: 20px;
+  height: 20px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.shortcut-cap {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--well-bg);
+  border: 1px solid var(--glass-border);
+  color: var(--subtext0);
+}
+
+/* Primary Play/Pause key: solid mauve with a specular rim and mauve glow */
+.hw-key.play-actuator {
+  background: var(--play-bg);
+  border-color: var(--play-border);
+  color: var(--play-fg);
+  box-shadow: var(--play-shadow);
+}
+
+.hw-key.play-actuator:hover {
+  background: var(--play-hover);
+  border-color: var(--play-border);
+}
+
+.hw-key.play-actuator svg {
+  width: 23px;
+  height: 23px;
+  fill: currentColor;
+  stroke: none;
+}
+
+.hw-key.play-actuator .shortcut-cap {
+  background: rgba(24, 25, 38, 0.22);
+  border-color: rgba(24, 25, 38, 0.28);
+  color: var(--play-fg);
+}
+
+/* Only the confirmed state picks the icon: pause while playing, else play. */
+.hw-key.play-actuator .icon-pause,
+.hw-key.play-actuator.is-playing .icon-play {
+  display: none;
+}
+
+.hw-key.play-actuator.is-playing .icon-pause {
+  display: block;
+}
+
+/* Pending: peach 1.5px border and the keycap dimmed to 60%; no icon swap. */
+.hw-key[aria-busy="true"],
+.hw-key[aria-busy="true"]:hover {
+  border: 1.5px solid var(--peach);
+}
+
+.hw-key[aria-busy="true"] .shortcut-cap {
+  opacity: 0.6;
+}
+
+/* Disabled: 40% opacity, no hover or press, not-allowed cursor. */
+.hw-key:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.hw-key:disabled:hover {
+  background: var(--glass-control-bg);
+  border-color: var(--glass-border);
+}
+
+.hw-key.play-actuator:disabled:hover {
+  background: var(--play-bg);
+  border-color: var(--play-border);
+}
+
+.hw-key:disabled:active {
+  transform: none;
+}
+
+/* The last failed action: red meta text with a red LED, kept after its toast. */
+.failure-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--red);
+}
+
+.failure-note[hidden] {
+  display: none;
+}
+
+.failure-note::before {
+  content: "";
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: var(--red);
+  box-shadow: 0 0 8px var(--red);
+}
+
+/* ==========================================================================
+   Toast: one short message at a time, with an LED in its tone
+   ========================================================================== */
+.hw-toast {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translate(-50%, 80px);
+  max-width: calc(100vw - 24px);
+  width: max-content;
+  background: var(--mantle);
+  border: 1px solid var(--mauve);
+  border-radius: 11px;
+  padding: 8px 15px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 50;
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.25s var(--ease-tactile), opacity 0.25s ease;
+}
+
+.hw-toast.visible {
+  transform: translate(-50%, 0);
+  opacity: 1;
+}
+
+/* ==========================================================================
    Reduced motion: state changes appear at once
    ========================================================================== */
 @media (prefers-reduced-motion: reduce) {
   .vinyl-disc,
-  .viz-bar {
+  .viz-bar,
+  .led-green {
     animation: none !important;
   }
 
   .vinyl-carriage,
   .stage-glow,
-  .progress-fill {
+  .progress-fill,
+  .hw-toast,
+  .hw-key,
+  .led {
     transition: none !important;
   }
 }

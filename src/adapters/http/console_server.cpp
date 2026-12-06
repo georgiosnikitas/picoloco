@@ -1,25 +1,58 @@
 #include "adapters/http/console_server.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
+#include <optional>
 
+#include "adapters/http/api_error.hpp"
 #include "adapters/http/state_json.hpp"
 
 namespace picoloco::adapters::http {
 namespace {
 
 constexpr int kOk = 200;
-constexpr const char* kStateHeaders =
-    "Content-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\n";
+constexpr int kAccepted = 202;
 // A newly flashed console is never stale: browsers revalidate every asset,
 // and its ETag changes with its content (AD-9).
 constexpr const char* kAssetHeaders = "Cache-Control: no-cache\r\nConnection: close\r\n";
 constexpr const char* kWebRoot = "/web";
 
+struct TransportRoute {
+  const char* uri;
+  core::CommandKind kind;
+};
+
+constexpr std::array<TransportRoute, 4> kTransportRoutes = {{
+    {"/api/play", core::CommandKind::kPlay},
+    {"/api/pause", core::CommandKind::kPause},
+    {"/api/next", core::CommandKind::kNext},
+    {"/api/prev", core::CommandKind::kPrev},
+}};
+
+// The transport command a path names; the query is not part of `uri`.
+std::optional<core::CommandKind> transport_kind(struct mg_str uri) {
+  for (const TransportRoute& route : kTransportRoutes) {
+    if (mg_strcmp(uri, mg_str(route.uri)) == 0) {
+      return route.kind;
+    }
+  }
+  return std::nullopt;
+}
+
+// The AD-5 error reply; RATE_LIMITED also says when to retry.
+void reply_error(mg_connection* c, core::ApiError error, std::uint32_t retry_after_s) {
+  const ErrorJson body{error, retry_after_s};
+  ErrorHeaders headers{};
+  mg_http_reply(c, http_status(error), error_headers(error, retry_after_s, headers), "%M",
+                print_error_json, &body);
+}
+
 }  // namespace
 
 ConsoleServer::ConsoleServer(mg_mgr& mgr, const core::PlaybackModel& model, core::Poller& poller,
-                             const ports::Clock& clock)
-    : mgr_(mgr), model_(model), poller_(poller), clock_(clock) {}
+                             core::CommandQueue& commands, const ports::Clock& clock)
+    : mgr_(mgr), model_(model), poller_(poller), commands_(commands), clock_(clock) {}
 
 bool ConsoleServer::start(const mg_mem_file* files, const char* url) {
   mg_mem_files = files;
@@ -69,12 +102,15 @@ void ConsoleServer::accept(mg_connection* c) {
 }
 
 void ConsoleServer::answer(mg_connection* c, mg_http_message& request) {
+  const std::optional<core::CommandKind> transport = transport_kind(request.uri);
   if (mg_strcmp(request.uri, mg_str("/api/state")) == 0 &&
       mg_strcmp(request.method, mg_str("GET")) == 0) {
     const std::uint64_t now = clock_.now_ms();
     poller_.state_read(now);
-    const StateJson state{model_, now};
-    mg_http_reply(c, kOk, kStateHeaders, "%M", print_state_json, &state);
+    const StateJson state{model_, commands_, now};
+    mg_http_reply(c, kOk, kJsonHeaders, "%M", print_state_json, &state);
+  } else if (transport && mg_strcmp(request.method, mg_str("POST")) == 0) {
+    queue_transport(c, *transport);
   } else {
     mg_http_serve_opts opts{};
     opts.root_dir = kWebRoot;
@@ -85,6 +121,20 @@ void ConsoleServer::answer(mg_connection* c, mg_http_message& request) {
   if (Slot* slot = slot_of(c); slot != nullptr) {
     slot->answered = true;
   }
+}
+
+// Validates against the cached model and queues; the body is ignored. Only
+// the dispatcher ever sends the command.
+void ConsoleServer::queue_transport(mg_connection* c, core::CommandKind kind) {
+  const std::optional<core::ApiError> refused =
+      core::check_transport(model_.status(), core::active_device(model_));
+  if (refused) {
+    reply_error(c, *refused, model_.retry_after_s());
+    return;
+  }
+  const core::CommandQueue::Accepted accepted = commands_.enqueue(kind, clock_.now_ms());
+  mg_http_reply(c, kAccepted, kJsonHeaders, "{\"v\":1,\"command_id\":%lu}",
+                static_cast<unsigned long>(accepted.id));
 }
 
 // Mongoose clears pfn_data once a response is complete, including a file it

@@ -47,7 +47,12 @@ function linesFor(snapshot, track) {
 }
 
 function activeDeviceName(snapshot) {
-  const devices = Array.isArray(snapshot?.devices) ? snapshot.devices : [];
-  const active = devices.find((device) => device?.active === true);
+  const active = activeDevice(snapshot);
   return typeof active?.name === "string" && active.name !== "" ? active.name : null;
+}
+
+// The first device with active:true, or null.
+export function activeDevice(snapshot) {
+  const devices = Array.isArray(snapshot?.devices) ? snapshot.devices : [];
+  return devices.find((device) => device?.active === true) ?? null;
 }

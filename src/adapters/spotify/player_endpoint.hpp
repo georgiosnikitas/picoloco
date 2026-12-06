@@ -1,7 +1,9 @@
 #pragma once
 
+#include <optional>
 #include <string_view>
 
+#include "core/command.hpp"
 #include "core/player_reply.hpp"
 #include "mongoose.h"
 
@@ -26,5 +28,22 @@ inline constexpr std::string_view kPlayerTarget =
 //  - kRateLimited: a 429 with a Retry-After of 1 to 9 digits.
 //  - kFailed: anything else.
 void parse_player_reply(const mg_http_message& response, core::PlayerReply& reply);
+
+// One of Spotify's player commands (AD-4), sent to api.spotify.com with the
+// bearer header and an empty body. There is no query, so no device_id: the
+// command acts on whichever device is active when it reaches Spotify.
+struct TransportRequest {
+  std::string_view method;
+  std::string_view target;
+};
+
+// The request for a transport kind: play and pause are PUTs, next and prev
+// POSTs. Volume and device have none yet.
+std::optional<TransportRequest> transport_request(core::CommandKind kind);
+
+// What a command's reply means: none for a 2xx, which Spotify uses to accept
+// it; a 404 is NO_ACTIVE_DEVICE, a 429 RATE_LIMITED, and anything else
+// UPSTREAM_REJECTED. The body is never read.
+std::optional<core::ApiError> command_reply_error(int http_status);
 
 }  // namespace picoloco::adapters::spotify

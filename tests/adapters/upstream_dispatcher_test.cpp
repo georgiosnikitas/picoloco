@@ -1,6 +1,6 @@
-// The dispatcher against a fake sender and writer: the renewals and playback
-// polls it sends, when it saves, how it finishes each request, and exactly
-// what it prints. The tokens and the client ID are marker values, and every
+// The dispatcher against a fake sender and writer: the renewals, playback
+// polls and commands it sends, when it saves, how it finishes each request,
+// and exactly what it prints. The tokens and the client ID are marker values, and every
 // test checks that stdout holds only the fixed lines and never a marker, the
 // Authorization header or any part of a reply body.
 
@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <optional>
 #include <ostream>
 #include <regex>
 #include <sstream>
@@ -18,6 +19,8 @@
 
 #include <gtest/gtest.h>
 
+#include "core/command.hpp"
+#include "core/command_queue.hpp"
 #include "core/playback_model.hpp"
 #include "core/poller.hpp"
 #include "core/provisioned_config.hpp"
@@ -79,8 +82,13 @@ std::string poll_rate_limited(std::uint32_t retry_after_s) {
          std::to_string(retry_after_s) + "\n";
 }
 
-// The only lines renewals and polls print (Design Notes); a successful poll
-// prints nothing.
+std::string command_failed(core::CommandKind kind, std::string_view reason) {
+  return "picoloco: spotify " + std::string(core::to_string(kind)) +
+         " command failed reason=" + std::string(reason) + "\n";
+}
+
+// The only lines renewals, polls and commands print (Design Notes); a
+// successful poll or command prints nothing.
 bool is_fixed_line(const std::string& line) {
   static const std::regex kFixedLines(
       "picoloco: (spotify token renewed"
@@ -90,7 +98,10 @@ bool is_fixed_line(const std::string& line) {
       "|refresh token saved"
       "|refresh token save failed"
       "|spotify playback poll failed reason=(timeout|connection|http_[0-9]+|unusable_reply)"
-      "|spotify playback poll rate limited retry_after_s=[0-9]+)");
+      "|spotify playback poll rate limited retry_after_s=[0-9]+"
+      "|spotify (play|pause|next|prev|volume|device) command failed reason="
+      "(http_[0-9]+|timeout|connection|expired|no_active_device|restricted_device"
+      "|auth_expired|renewal_failed|unsupported))");
   return std::regex_match(line, kFixedLines);
 }
 
@@ -201,7 +212,9 @@ class UpstreamDispatcherTest : public ::testing::Test {
   core::UpstreamScheduler scheduler_{tokens_};
   core::PlaybackModel model_;
   core::Poller poller_{model_, core::Status::kStarting};
-  UpstreamDispatcher dispatcher_{sender_, scheduler_, tokens_, poller_, store_, writer_, clock_};
+  core::CommandQueue commands_;
+  UpstreamDispatcher dispatcher_{sender_, scheduler_, tokens_, poller_, commands_,
+                                 store_,  writer_,    clock_};
   std::string printed_;
 };
 
@@ -260,7 +273,8 @@ TEST_F(UpstreamDispatcherTest, SendsNothingWithAnIncompleteConfig) {
   store_.set_config(incomplete);
   core::TokenManager tokens(incomplete);
   core::UpstreamScheduler scheduler(tokens);
-  UpstreamDispatcher dispatcher(sender_, scheduler, tokens, poller_, store_, writer_, clock_);
+  UpstreamDispatcher dispatcher(sender_, scheduler, tokens, poller_, commands_, store_, writer_,
+                                clock_);
   for (const std::uint64_t now_ms : {std::uint64_t{0}, std::uint64_t{1000}, kDayMs}) {
     clock_.set(now_ms);
     poller_.state_read(now_ms);
@@ -363,7 +377,9 @@ TEST_F(UpstreamDispatcherTest, RestartAfterTheLatchTriesTheStoredTokenOnceMore) 
   core::UpstreamScheduler scheduler(tokens);
   core::PlaybackModel model;
   core::Poller poller(model, core::Status::kStarting);
-  UpstreamDispatcher dispatcher(sender_, scheduler, tokens, poller, store_, writer_, clock_);
+  core::CommandQueue commands;
+  UpstreamDispatcher dispatcher(sender_, scheduler, tokens, poller, commands, store_, writer_,
+                                clock_);
   const auto poll_restarted = [&](std::uint64_t now_ms) {
     clock_.set(now_ms);
     return capture([&] { dispatcher.poll(true); });
@@ -678,6 +694,33 @@ TEST_F(UpstreamDispatcherTest, A401OnTheReplayFailsThePoll) {
   EXPECT_EQ(sender_.sends, 4);
 }
 
+// A replayed poll stops being held once it goes out, so a renewal that fails
+// later has nothing to drop, and the poll due by then goes at once.
+TEST_F(UpstreamDispatcherTest, AnsweredReplayLeavesNothingForALaterFailedRenewalToDrop) {
+  send_first_poll(1000);
+  ASSERT_EQ(respond(1000, 401, ""), "");
+  ASSERT_EQ(poll(1010), "");  // The renewal: the next is due kRenewAfterMs later.
+  ASSERT_EQ(respond(1020, 200, fixture("token_granted.json")), kRenewed);
+  ASSERT_EQ(poll(1030), "");
+  ASSERT_EQ(sender_.sends, 4);
+  ASSERT_EQ(respond(1040, 200, fixture("player_playing.json")), "");
+
+  const std::uint64_t t = 1010 + kRenewAfterMs;
+  poller_.state_read(t);
+  ASSERT_TRUE(poller_.poll_due(t));
+  ASSERT_EQ(poll(t), "");
+  ASSERT_EQ(sender_.sends, 5);
+  ASSERT_EQ(sender_.last_host, Host::kAccounts);
+  EXPECT_EQ(respond(t + 10, 503, ""), failed("http_503"));
+
+  // The access token is still valid, so the due poll goes next.
+  EXPECT_TRUE(poller_.poll_due(t + 20));
+  EXPECT_EQ(poll(t + 20), "");
+  ASSERT_EQ(sender_.sends, 6);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+  EXPECT_TRUE(poller_.in_flight());
+}
+
 TEST_F(UpstreamDispatcherTest, HeldPollIsDroppedWhenTheRenewalFails) {
   send_first_poll(1000);
   ASSERT_EQ(respond(1000, 401, ""), "");
@@ -807,6 +850,33 @@ TEST_F(UpstreamDispatcherHeldPollTest, ReplayThatCannotConnectFailsThePollOnce) 
   EXPECT_EQ(poll(3530), "");
   ASSERT_EQ(sender_.sends, 5);
   EXPECT_EQ(sender_.last_target, kPlayerTarget);
+}
+
+// A replay that cannot connect stops being held as well, so a renewal that
+// fails later has nothing to drop, and the poll due by then goes at once.
+TEST_F(UpstreamDispatcherHeldPollTest, ReplayThatCannotConnectLeavesNothingForALaterFailedRenewalToDrop) {
+  hold_first_poll();
+  ASSERT_EQ(respond(1020, 200, fixture("token_granted.json")), kRenewed);
+  sender_.result = SendResult::kNoConnection;
+  ASSERT_EQ(poll(1030), poll_failed("connection"));
+  ASSERT_EQ(sender_.sends, 4);
+  sender_.result = SendResult::kAccepted;
+
+  // The renewal sent at 1010 is due again kRenewAfterMs later, and fails.
+  const std::uint64_t t = 1010 + kRenewAfterMs;
+  poller_.state_read(t);
+  ASSERT_TRUE(poller_.poll_due(t));
+  ASSERT_EQ(poll(t), "");
+  ASSERT_EQ(sender_.sends, 5);
+  ASSERT_EQ(sender_.last_host, Host::kAccounts);
+  EXPECT_EQ(respond(t + 10, 503, ""), failed("http_503"));
+
+  // The access token is still valid, so the due poll goes next.
+  EXPECT_TRUE(poller_.poll_due(t + 20));
+  EXPECT_EQ(poll(t + 20), "");
+  ASSERT_EQ(sender_.sends, 6);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+  EXPECT_TRUE(poller_.in_flight());
 }
 
 TEST_F(UpstreamDispatcherHeldPollTest, ReplayThatTimesOutFailsThePoll) {
@@ -990,6 +1060,576 @@ INSTANTIATE_TEST_SUITE_P(
                     "unusable_reply"},
         FailedReply{"NotJson", 200, "", nullptr, "<html>busy</html>", "unusable_reply"}),
     [](const ::testing::TestParamInfo<FailedReply>& info) { return std::string(info.param.label); });
+
+// --- Commands ------------------------------------------------------------------
+
+using Command = core::CommandQueue::Command;
+using core::ApiError;
+using core::CommandKind;
+using core::CommandState;
+
+constexpr std::string_view kNextTarget = "/v1/me/player/next";
+constexpr std::string_view kPauseTarget = "/v1/me/player/pause";
+constexpr std::string_view kPrevTarget = "/v1/me/player/previous";
+// A track playing on an active device that Spotify won't let anyone control.
+constexpr std::string_view kRestrictedReply =
+    R"({"is_playing":true,"progress_ms":1000,"item":null,"device":{"id":"device-2",)"
+    R"("is_active":true,"is_restricted":true,"name":"Kitchen","type":"Speaker",)"
+    R"("supports_volume":false,"volume_percent":null}})";
+
+class UpstreamDispatcherCommandTest : public UpstreamDispatcherTest {
+ protected:
+  // Grants a token at 0 and settles a poll at `now_ms` that shows a track
+  // playing on an active device that is not restricted. The next poll is due
+  // 2.5 s later.
+  void start_playing(std::uint64_t now_ms) {
+    send_first_poll(now_ms);
+    ASSERT_EQ(respond(now_ms, 200, fixture("player_playing.json")), "");
+    ASSERT_EQ(model_.status(), core::Status::kPlaying);
+    ASSERT_NE(core::active_device(model_), nullptr);
+  }
+
+  std::uint32_t enqueue(CommandKind kind, std::uint64_t now_ms) {
+    return commands_.enqueue(kind, now_ms).id;
+  }
+
+  const Command& latest(core::CommandClass command_class = core::CommandClass::kTransport) {
+    const Command* command = commands_.latest(command_class);
+    EXPECT_NE(command, nullptr) << core::to_string(command_class);
+    static const Command kNone{};
+    return command != nullptr ? *command : kNone;
+  }
+
+  // The last request was `method` `target` to api.spotify.com with only the
+  // bearer header for `token`: no body, no device_id, and no header left
+  // behind once send() returned.
+  void expect_sent(std::string_view method, std::string_view target,
+                   std::string_view token = kGrantedAccessToken) {
+    EXPECT_EQ(sender_.last_host, Host::kApi);
+    EXPECT_EQ(sender_.last_method, method);
+    EXPECT_EQ(sender_.last_target, target);
+    EXPECT_EQ(sender_.last_headers, "Authorization: Bearer " + std::string(token) + "\r\n");
+    EXPECT_EQ(sender_.last_body, "");
+    EXPECT_EQ(sender_.last_target.find("device_id"), std::string::npos);
+    EXPECT_TRUE(all_zero(sender_.last_headers_view)) << "the header outlived send()";
+  }
+
+  // While playing from a poll settled at 1000: `kind` is accepted at 1100,
+  // sent at 1100, answered 401 at 1110, and its renewal is sent at 1120.
+  void hold_command(CommandKind kind) {
+    start_playing(1000);
+    enqueue(kind, 1100);
+    ASSERT_EQ(poll(1100), "");
+    ASSERT_EQ(sender_.sends, 3);
+    ASSERT_EQ(respond(1110, 401, ""), "");
+    ASSERT_TRUE(scheduler_.holding());
+    ASSERT_EQ(latest().state, CommandState::kSent);
+    ASSERT_EQ(poll(1120), "");
+    ASSERT_EQ(sender_.sends, 4);
+    ASSERT_EQ(sender_.last_host, Host::kAccounts);
+  }
+
+  // Nothing more is sent for the command: the next request, at `now_ms`, is
+  // the playback poll.
+  void expect_no_replay(std::uint64_t now_ms) {
+    EXPECT_FALSE(scheduler_.holding());
+    EXPECT_EQ(commands_.in_flight(), nullptr);
+    const int sends = sender_.sends;
+    poller_.state_read(now_ms);
+    EXPECT_EQ(poll(now_ms), "");
+    ASSERT_EQ(sender_.sends, sends + 1);
+    EXPECT_EQ(sender_.last_target, kPlayerTarget);
+  }
+};
+
+TEST_F(UpstreamDispatcherCommandTest, SendsEachTransportKindWithTheBearerHeaderAndNoBody) {
+  struct Expected {
+    CommandKind kind;
+    std::string_view method;
+    std::string_view target;
+  };
+  start_playing(1000);
+  std::uint64_t now_ms = 1100;
+  for (const Expected& expected : {Expected{CommandKind::kPlay, "PUT", "/v1/me/player/play"},
+                                   Expected{CommandKind::kPause, "PUT", kPauseTarget},
+                                   Expected{CommandKind::kNext, "POST", kNextTarget},
+                                   Expected{CommandKind::kPrev, "POST", kPrevTarget}}) {
+    SCOPED_TRACE(core::to_string(expected.kind));
+    const std::uint32_t id = enqueue(expected.kind, now_ms);
+    EXPECT_EQ(latest().state, CommandState::kQueued);
+    const int sends = sender_.sends;
+    EXPECT_EQ(poll(now_ms + 10), "");
+    ASSERT_EQ(sender_.sends, sends + 1);
+    expect_sent(expected.method, expected.target);
+    EXPECT_EQ(latest().id, id);
+    EXPECT_EQ(latest().state, CommandState::kSent);
+    EXPECT_EQ(respond(now_ms + 20, 204, ""), "") << "a command that succeeds prints nothing";
+    EXPECT_EQ(latest().state, CommandState::kDone);
+    EXPECT_EQ(latest().error, std::nullopt);
+
+    // The poll it made due goes next, and settles before the next command.
+    EXPECT_EQ(poll(now_ms + 30), "");
+    ASSERT_EQ(sender_.sends, sends + 2);
+    EXPECT_EQ(sender_.last_target, kPlayerTarget);
+    ASSERT_EQ(respond(now_ms + 40, 200, fixture("player_playing.json")), "");
+    now_ms += 100;
+  }
+}
+
+TEST_F(UpstreamDispatcherCommandTest, DoneLeavesTheModelAndThePollGoesAtOnce) {
+  start_playing(1000);  // The next poll would be due at 3500.
+  const std::uint32_t seq = model_.seq();
+  enqueue(CommandKind::kNext, 1100);
+  ASSERT_EQ(poll(1100), "");
+  ASSERT_EQ(sender_.sends, 3);
+  ASSERT_EQ(respond(1200, 204, ""), "");
+  EXPECT_EQ(latest().state, CommandState::kDone);
+  EXPECT_EQ(model_.seq(), seq) << "only a poll changes the model";
+  ASSERT_TRUE(model_.track());
+  EXPECT_EQ(model_.track()->title.view(), "Placeholder Track");
+
+  EXPECT_EQ(poll(1210), "");
+  ASSERT_EQ(sender_.sends, 4);
+  EXPECT_EQ(sender_.last_method, "GET");
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+  EXPECT_TRUE(poller_.in_flight());
+  ASSERT_EQ(respond(1300, 200, fixture("player_no_images.json")), "");
+  EXPECT_EQ(model_.track()->title.view(), "Placeholder Track Without Art");
+}
+
+TEST_F(UpstreamDispatcherCommandTest, LatestQueuedCommandWinsAndTheOtherIsNeverSent) {
+  start_playing(1000);
+  ASSERT_EQ(enqueue(CommandKind::kNext, 1100), 1U);
+  EXPECT_EQ(commands_.enqueue(CommandKind::kPause, 1110).superseded_id, 1U);
+  EXPECT_EQ(poll(1120), "");
+  ASSERT_EQ(sender_.sends, 3);
+  expect_sent("PUT", kPauseTarget);
+  ASSERT_EQ(respond(1130, 204, ""), "");
+  EXPECT_EQ(latest().id, 2U);
+  EXPECT_EQ(latest().state, CommandState::kDone);
+  EXPECT_EQ(poll(1140), "");
+  ASSERT_EQ(sender_.sends, 4);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget) << "the superseded next never goes";
+}
+
+TEST_F(UpstreamDispatcherCommandTest, CommandInFlightFinishesAndTheNewerOneGoesAfterIt) {
+  start_playing(1000);
+  ASSERT_EQ(enqueue(CommandKind::kNext, 1100), 1U);
+  ASSERT_EQ(poll(1100), "");
+  ASSERT_EQ(sender_.sends, 3);
+  const core::CommandQueue::Accepted newer = commands_.enqueue(CommandKind::kPause, 1110);
+  EXPECT_EQ(newer.superseded_id, 0U) << "a sent command is never cancelled";
+  EXPECT_EQ(poll(1120), "");
+  EXPECT_EQ(sender_.sends, 3) << "one request at a time";
+
+  ASSERT_EQ(respond(1130, 204, ""), "");
+  EXPECT_EQ(latest().id, 2U);
+  EXPECT_EQ(latest().state, CommandState::kQueued);
+  // The newer command goes before the poll the first one made due.
+  EXPECT_EQ(poll(1140), "");
+  ASSERT_EQ(sender_.sends, 4);
+  expect_sent("PUT", kPauseTarget);
+  ASSERT_EQ(respond(1150, 204, ""), "");
+  EXPECT_EQ(latest().state, CommandState::kDone);
+  EXPECT_EQ(poll(1160), "");
+  ASSERT_EQ(sender_.sends, 5);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+}
+
+// The order row: a due renewal, then the replay of a held poll, then the
+// commands oldest first, then the poll, one at a time.
+TEST_F(UpstreamDispatcherCommandTest, RenewalThenReplayThenCommandsOldestFirstThenThePoll) {
+  start_playing(1000);
+  poller_.state_read(3500);
+  ASSERT_EQ(poll(3500), "");
+  ASSERT_EQ(sender_.sends, 3);
+  ASSERT_EQ(respond(3510, 401, ""), "");  // The poll is held.
+  enqueue(CommandKind::kDevice, 3520);
+  enqueue(CommandKind::kNext, 3530);
+
+  EXPECT_EQ(poll(3540), "");
+  ASSERT_EQ(sender_.sends, 4);
+  EXPECT_EQ(sender_.last_host, Host::kAccounts);
+  EXPECT_EQ(poll(3545), "");
+  EXPECT_EQ(sender_.sends, 4);
+  ASSERT_EQ(respond(3550, 200, fixture("token_granted.json")), kRenewed);
+
+  EXPECT_EQ(poll(3560), "");
+  ASSERT_EQ(sender_.sends, 5);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+  EXPECT_EQ(poll(3565), "");
+  EXPECT_EQ(sender_.sends, 5);
+  ASSERT_EQ(respond(3570, 200, fixture("player_playing.json")), "");
+
+  // The device command is older, and has no request yet.
+  EXPECT_EQ(poll(3580), command_failed(CommandKind::kDevice, "unsupported"));
+  EXPECT_EQ(sender_.sends, 5);
+  EXPECT_EQ(poll(3590), "");
+  ASSERT_EQ(sender_.sends, 6);
+  expect_sent("POST", kNextTarget);
+  EXPECT_EQ(poll(3595), "");
+  EXPECT_EQ(sender_.sends, 6);
+  ASSERT_EQ(respond(3600, 204, ""), "");
+
+  EXPECT_EQ(poll(3610), "");
+  ASSERT_EQ(sender_.sends, 7);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+}
+
+TEST_F(UpstreamDispatcherCommandTest, VolumeAndDeviceCommandsFailWithoutBeingSent) {
+  start_playing(1000);
+  enqueue(CommandKind::kVolume, 1100);
+  enqueue(CommandKind::kDevice, 1110);
+  EXPECT_EQ(poll(1120), command_failed(CommandKind::kVolume, "unsupported"));
+  EXPECT_EQ(poll(1130), command_failed(CommandKind::kDevice, "unsupported"));
+  EXPECT_EQ(sender_.sends, 2);
+  for (const core::CommandClass command_class :
+       {core::CommandClass::kVolume, core::CommandClass::kDevice}) {
+    EXPECT_EQ(latest(command_class).state, CommandState::kFailed);
+    EXPECT_EQ(latest(command_class).error, ApiError::kUpstreamRejected);
+  }
+}
+
+TEST_F(UpstreamDispatcherCommandTest, NoActiveDeviceAtDispatchFailsTheCommandUnsent) {
+  start_playing(1000);
+  poller_.state_read(3500);
+  ASSERT_EQ(poll(3500), "");
+  enqueue(CommandKind::kNext, 3510);
+  ASSERT_EQ(respond(3520, 204, ""), "");  // Nothing plays anywhere now.
+  ASSERT_EQ(core::active_device(model_), nullptr);
+  EXPECT_EQ(poll(3530), command_failed(CommandKind::kNext, "no_active_device"));
+  EXPECT_EQ(sender_.sends, 3);
+  EXPECT_EQ(latest().state, CommandState::kFailed);
+  EXPECT_EQ(latest().error, ApiError::kNoActiveDevice);
+}
+
+TEST_F(UpstreamDispatcherCommandTest, RestrictedDeviceAtDispatchFailsTheCommandUnsent) {
+  start_playing(1000);
+  poller_.state_read(3500);
+  ASSERT_EQ(poll(3500), "");
+  enqueue(CommandKind::kPause, 3510);
+  ASSERT_EQ(respond(3520, 200, kRestrictedReply), "");
+  ASSERT_NE(core::active_device(model_), nullptr);
+  ASSERT_TRUE(core::active_device(model_)->restricted);
+  EXPECT_EQ(poll(3530), command_failed(CommandKind::kPause, "restricted_device"));
+  EXPECT_EQ(sender_.sends, 3);
+  EXPECT_EQ(latest().state, CommandState::kFailed);
+  EXPECT_EQ(latest().error, ApiError::kRestrictedDevice);
+}
+
+TEST_F(UpstreamDispatcherCommandTest, CommandThatCannotConnectFailsUnsent) {
+  start_playing(1000);
+  enqueue(CommandKind::kPlay, 1100);
+  sender_.result = SendResult::kNoConnection;
+  EXPECT_EQ(poll(1100), command_failed(CommandKind::kPlay, "connection"));
+  EXPECT_EQ(sender_.sends, 3);
+  EXPECT_FALSE(sender_.awaiting_callback());
+  EXPECT_TRUE(all_zero(sender_.last_headers_view)) << "the header outlived send()";
+  EXPECT_EQ(latest().state, CommandState::kFailed);
+  EXPECT_EQ(latest().error, ApiError::kOffline);
+  EXPECT_EQ(commands_.in_flight(), nullptr);
+  EXPECT_FALSE(scheduler_.holding());
+}
+
+TEST_F(UpstreamDispatcherCommandTest, RefusedCommandStaysQueuedUntilItsDeadline) {
+  start_playing(1000);
+  enqueue(CommandKind::kNext, 1100);
+  sender_.result = SendResult::kBusy;
+  EXPECT_EQ(poll(1100), "");
+  sender_.result = SendResult::kNotTrusted;
+  EXPECT_EQ(poll(1200), "");
+  EXPECT_EQ(sender_.sends, 4);
+  EXPECT_TRUE(all_zero(sender_.last_headers_view)) << "the header outlived send()";
+  EXPECT_EQ(latest().state, CommandState::kQueued);
+
+  sender_.result = SendResult::kBusy;
+  EXPECT_EQ(poll(6099), "");
+  EXPECT_EQ(latest().state, CommandState::kQueued);
+  EXPECT_EQ(poll(6100), command_failed(CommandKind::kNext, "expired"));
+  EXPECT_EQ(latest().state, CommandState::kFailed);
+  EXPECT_EQ(latest().error, ApiError::kUpstreamTimeout);
+  // Once it expired, only the due poll was tried.
+  EXPECT_EQ(sender_.sends, 6);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+}
+
+TEST_F(UpstreamDispatcherCommandTest, QueuedCommandExpiresEvenWhileUpstreamIsNotReady) {
+  start_playing(1000);
+  enqueue(CommandKind::kPlay, 2000);
+  EXPECT_EQ(poll(6999, false), "");
+  EXPECT_EQ(latest().state, CommandState::kQueued);
+  EXPECT_EQ(poll(7000, false), command_failed(CommandKind::kPlay, "expired"));
+  EXPECT_EQ(latest().error, ApiError::kUpstreamTimeout);
+  // Once upstream is ready, only the due poll goes.
+  EXPECT_EQ(poll(7010), "");
+  ASSERT_EQ(sender_.sends, 3);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+}
+
+TEST_F(UpstreamDispatcherCommandTest, QueuedCommandExpiresBehindABusyUpstream) {
+  start_playing(1000);
+  poller_.state_read(3500);
+  ASSERT_EQ(poll(3500), "");
+  enqueue(CommandKind::kNext, 3600);
+  EXPECT_EQ(poll(8599), "");
+  EXPECT_EQ(poll(8600), command_failed(CommandKind::kNext, "expired"));
+  ASSERT_EQ(respond(8700, 200, fixture("player_playing.json")), "");
+  EXPECT_EQ(poll(8710), "");
+  EXPECT_EQ(sender_.sends, 3);
+}
+
+// An outcome of a command's only attempt.
+struct CommandFailure {
+  const char* label;
+  int status;  // 0: no response, `failure` instead.
+  Failure failure;
+  const char* headers;
+  const char* body;
+  ApiError error;
+  const char* reason;
+};
+
+void PrintTo(const CommandFailure& failure, std::ostream* out) { *out << failure.label; }
+
+class UpstreamDispatcherCommandFailureTest
+    : public UpstreamDispatcherCommandTest,
+      public ::testing::WithParamInterface<CommandFailure> {};
+
+TEST_P(UpstreamDispatcherCommandFailureTest, FailsTheCommandAndLeavesTheRest) {
+  const CommandFailure& failure = GetParam();
+  start_playing(1000);
+  const std::uint32_t seq = model_.seq();
+  enqueue(CommandKind::kNext, 1100);
+  ASSERT_EQ(poll(1100), "");
+  ASSERT_EQ(sender_.sends, 3);
+  const std::string printed = failure.status == 0
+                                  ? fail(1200, failure.failure)
+                                  : respond(1200, failure.status, failure.body, failure.headers);
+  EXPECT_EQ(printed, command_failed(CommandKind::kNext, failure.reason));
+  EXPECT_EQ(latest().state, CommandState::kFailed);
+  EXPECT_EQ(latest().error, failure.error);
+  EXPECT_EQ(commands_.in_flight(), nullptr);
+  EXPECT_FALSE(scheduler_.holding());
+  EXPECT_EQ(model_.seq(), seq);
+  EXPECT_TRUE(tokens_.access_token().matches(kGrantedAccessToken));
+
+  // Polling carries on as before: the next poll is still due at 3500.
+  poller_.state_read(3499);
+  EXPECT_EQ(poll(3499), "");
+  EXPECT_EQ(sender_.sends, 3);
+  EXPECT_EQ(poll(3500), "");
+  ASSERT_EQ(sender_.sends, 4);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Outcomes, UpstreamDispatcherCommandFailureTest,
+    ::testing::Values(
+        CommandFailure{"NotFound", 404, Failure::kTimeout, "",
+                       R"({"error":{"status":404,"message":"No active device found"}})",
+                       ApiError::kNoActiveDevice, "http_404"},
+        CommandFailure{"RateLimited", 429, Failure::kTimeout, "Retry-After: 30\r\n", "",
+                       ApiError::kRateLimited, "http_429"},
+        CommandFailure{"Forbidden", 403, Failure::kTimeout, "",
+                       R"({"error":{"status":403,"message":"Restriction violated"}})",
+                       ApiError::kUpstreamRejected, "http_403"},
+        CommandFailure{"ServerError", 503, Failure::kTimeout, "", "<html>busy</html>",
+                       ApiError::kUpstreamRejected, "http_503"},
+        CommandFailure{"Redirect", 302, Failure::kTimeout, "", "", ApiError::kUpstreamRejected,
+                       "http_302"},
+        CommandFailure{"Timeout", 0, Failure::kTimeout, "", "", ApiError::kUpstreamTimeout,
+                       "timeout"},
+        CommandFailure{"ConnectionLost", 0, Failure::kConnectionLost, "", "", ApiError::kOffline,
+                       "connection"}),
+    [](const ::testing::TestParamInfo<CommandFailure>& info) {
+      return std::string(info.param.label);
+    });
+
+TEST_F(UpstreamDispatcherCommandTest, CommandGetsOneRenewalAndOneReplayAfterA401) {
+  hold_command(CommandKind::kPause);
+  EXPECT_TRUE(tokens_.access_token().empty());
+  EXPECT_FALSE(poller_.in_flight()) << "the poller sees nothing";
+  EXPECT_EQ(respond(1130, 200, fixture("token_granted_rotated.json")), kRenewed);
+
+  // The same request goes out once more, with the new token.
+  EXPECT_EQ(poll(1140), kSaved);
+  ASSERT_EQ(sender_.sends, 5);
+  expect_sent("PUT", kPauseTarget, kRotatedAccessToken);
+  EXPECT_FALSE(scheduler_.holding());
+  EXPECT_EQ(latest().state, CommandState::kSent);
+  EXPECT_EQ(respond(1150, 204, ""), "");
+  EXPECT_EQ(latest().state, CommandState::kDone);
+  EXPECT_EQ(poll(1160), "");
+  ASSERT_EQ(sender_.sends, 6);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+}
+
+TEST_F(UpstreamDispatcherCommandTest, A401OnTheReplayFailsTheCommand) {
+  hold_command(CommandKind::kNext);
+  ASSERT_EQ(respond(1130, 200, fixture("token_granted.json")), kRenewed);
+  ASSERT_EQ(poll(1140), "");
+  ASSERT_EQ(sender_.sends, 5);
+  EXPECT_EQ(respond(1150, 401, ""), command_failed(CommandKind::kNext, "http_401"));
+  EXPECT_EQ(latest().state, CommandState::kFailed);
+  EXPECT_EQ(latest().error, ApiError::kUpstreamRejected);
+  EXPECT_TRUE(tokens_.access_token().matches(kGrantedAccessToken));
+  EXPECT_FALSE(scheduler_.holding());
+}
+
+TEST_F(UpstreamDispatcherCommandTest, ReplayThatCannotConnectFailsTheCommand) {
+  hold_command(CommandKind::kNext);
+  ASSERT_EQ(respond(1130, 200, fixture("token_granted.json")), kRenewed);
+  sender_.result = SendResult::kNoConnection;
+  EXPECT_EQ(poll(1140), command_failed(CommandKind::kNext, "connection"));
+  EXPECT_EQ(sender_.sends, 5);
+  EXPECT_TRUE(all_zero(sender_.last_headers_view)) << "the header outlived send()";
+  EXPECT_EQ(latest().state, CommandState::kFailed);
+  EXPECT_EQ(latest().error, ApiError::kOffline);
+  sender_.result = SendResult::kAccepted;
+  expect_no_replay(3500);
+}
+
+TEST_F(UpstreamDispatcherCommandTest, HeldCommandExpiresAndItsRenewalBringsNoReplay) {
+  hold_command(CommandKind::kNext);  // Accepted at 1100; the renewal is in flight.
+  EXPECT_EQ(poll(6099), "");
+  EXPECT_EQ(latest().state, CommandState::kSent);
+  EXPECT_EQ(poll(6100), command_failed(CommandKind::kNext, "expired"));
+  EXPECT_EQ(latest().state, CommandState::kFailed);
+  EXPECT_EQ(latest().error, ApiError::kUpstreamTimeout);
+  EXPECT_FALSE(scheduler_.holding());
+  EXPECT_EQ(respond(6110, 200, fixture("token_granted.json")), kRenewed);
+  expect_no_replay(6120);
+}
+
+// The send deadline is for sending: a command Spotify is still answering
+// when it passes is left to finish, whether it was a first send or a replay.
+TEST_F(UpstreamDispatcherCommandTest, SentCommandOutlivesItsSendDeadline) {
+  start_playing(1000);
+  enqueue(CommandKind::kNext, 1100);
+  ASSERT_EQ(poll(1100), "");
+  ASSERT_EQ(sender_.sends, 3);
+  EXPECT_EQ(poll(6100), "");
+  EXPECT_EQ(poll(9000), "");
+  EXPECT_EQ(sender_.sends, 3);
+  EXPECT_EQ(latest().state, CommandState::kSent);
+  EXPECT_EQ(respond(9100, 204, ""), "");
+  EXPECT_EQ(latest().state, CommandState::kDone);
+  EXPECT_EQ(latest().error, std::nullopt);
+}
+
+TEST_F(UpstreamDispatcherCommandTest, ReplayedCommandOutlivesItsSendDeadline) {
+  hold_command(CommandKind::kPause);  // Accepted at 1100.
+  ASSERT_EQ(respond(1130, 200, fixture("token_granted.json")), kRenewed);
+  ASSERT_EQ(poll(1140), "");
+  ASSERT_EQ(sender_.sends, 5);
+  ASSERT_EQ(sender_.last_target, kPauseTarget);
+  EXPECT_EQ(poll(6100), "");
+  EXPECT_EQ(poll(9000), "");
+  EXPECT_EQ(sender_.sends, 5);
+  EXPECT_EQ(latest().state, CommandState::kSent);
+  EXPECT_EQ(respond(9100, 204, ""), "");
+  EXPECT_EQ(latest().state, CommandState::kDone);
+  EXPECT_EQ(latest().error, std::nullopt);
+}
+
+// The case for the deadline: a renewal rate limited for 30 s would otherwise
+// hold the command, and send it 30 s late.
+TEST_F(UpstreamDispatcherCommandTest, HeldCommandExpiresWhileItsRenewalWaitsOutARateLimit) {
+  start_playing(1000);
+  const std::uint64_t t = kRenewAfterMs;
+  ASSERT_EQ(poll(t), "");
+  ASSERT_EQ(sender_.last_host, Host::kAccounts);
+  ASSERT_EQ(respond(t, 429, "", "Retry-After: 30\r\n"), rate_limited(30));
+  enqueue(CommandKind::kNext, t + 10);
+  ASSERT_EQ(poll(t + 10), "");  // The access token is still valid.
+  ASSERT_EQ(sender_.sends, 4);
+  ASSERT_EQ(respond(t + 20, 401, ""), "");
+  EXPECT_EQ(poll(t + 5009), "");
+  EXPECT_EQ(poll(t + 5010), command_failed(CommandKind::kNext, "expired"));
+  EXPECT_EQ(sender_.sends, 4);
+
+  EXPECT_EQ(poll(t + 30000), "");
+  ASSERT_EQ(sender_.sends, 5);
+  EXPECT_EQ(sender_.last_host, Host::kAccounts);
+  ASSERT_EQ(respond(t + 30010, 200, fixture("token_granted.json")), kRenewed);
+  EXPECT_FALSE(scheduler_.holding());
+  EXPECT_EQ(poll(t + 30020), "");
+  EXPECT_EQ(sender_.sends, 5) << "no replay, and no poll without a reader";
+}
+
+TEST_F(UpstreamDispatcherCommandTest, HeldCommandFailsWhenItsRenewalFails) {
+  hold_command(CommandKind::kNext);
+  EXPECT_EQ(respond(1130, 503, ""),
+            failed("http_503") + command_failed(CommandKind::kNext, "renewal_failed"));
+  EXPECT_EQ(latest().state, CommandState::kFailed);
+  EXPECT_EQ(latest().error, ApiError::kUpstreamRejected);
+  EXPECT_FALSE(scheduler_.holding());
+  EXPECT_EQ(commands_.in_flight(), nullptr);
+}
+
+TEST_F(UpstreamDispatcherCommandTest, HeldCommandFailsWhenItsRenewalTimesOut) {
+  hold_command(CommandKind::kPrev);
+  EXPECT_EQ(fail(1130, Failure::kTimeout),
+            failed("timeout") + command_failed(CommandKind::kPrev, "renewal_failed"));
+  EXPECT_EQ(latest().error, ApiError::kUpstreamRejected);
+  EXPECT_EQ(commands_.in_flight(), nullptr);
+}
+
+TEST_F(UpstreamDispatcherCommandTest, HeldCommandFailsWhenItsRenewalCannotConnect) {
+  start_playing(1000);
+  enqueue(CommandKind::kPlay, 1100);
+  ASSERT_EQ(poll(1100), "");
+  ASSERT_EQ(respond(1110, 401, ""), "");
+  sender_.result = SendResult::kNoConnection;
+  EXPECT_EQ(poll(1120),
+            failed("connection") + command_failed(CommandKind::kPlay, "renewal_failed"));
+  EXPECT_EQ(latest().error, ApiError::kUpstreamRejected);
+  EXPECT_FALSE(scheduler_.holding());
+  EXPECT_EQ(commands_.in_flight(), nullptr);
+}
+
+TEST_F(UpstreamDispatcherCommandTest, HeldCommandFailsWhenItsRenewalIsRateLimited) {
+  hold_command(CommandKind::kNext);
+  EXPECT_EQ(respond(1130, 429, "", "Retry-After: 30\r\n"),
+            rate_limited(30) + command_failed(CommandKind::kNext, "renewal_failed"));
+  EXPECT_EQ(latest().error, ApiError::kRateLimited);
+  EXPECT_FALSE(scheduler_.holding());
+}
+
+TEST_F(UpstreamDispatcherCommandTest, HeldCommandFailsWhenAuthorizationExpires) {
+  hold_command(CommandKind::kNext);
+  EXPECT_EQ(respond(1130, 400, fixture("token_invalid_grant.json")),
+            std::string(kExpired) + command_failed(CommandKind::kNext, "auth_expired"));
+  EXPECT_EQ(latest().error, ApiError::kAuthExpired);
+  EXPECT_EQ(commands_.in_flight(), nullptr);
+  EXPECT_EQ(model_.status(), core::Status::kAuthExpired);
+}
+
+TEST_F(UpstreamDispatcherCommandTest, InvalidGrantFailsEveryQueuedCommand) {
+  start_playing(1000);
+  const std::uint64_t t = kRenewAfterMs;
+  ASSERT_EQ(poll(t), "");
+  ASSERT_EQ(sender_.last_host, Host::kAccounts);
+  enqueue(CommandKind::kVolume, t + 10);
+  enqueue(CommandKind::kNext, t + 20);
+  enqueue(CommandKind::kDevice, t + 30);
+  EXPECT_EQ(respond(t + 40, 400, fixture("token_invalid_grant.json")),
+            std::string(kExpired) + command_failed(CommandKind::kVolume, "auth_expired") +
+                command_failed(CommandKind::kNext, "auth_expired") +
+                command_failed(CommandKind::kDevice, "auth_expired"));
+  for (const core::CommandClass command_class : {core::CommandClass::kTransport,
+                                                 core::CommandClass::kVolume,
+                                                 core::CommandClass::kDevice}) {
+    EXPECT_EQ(latest(command_class).state, CommandState::kFailed);
+    EXPECT_EQ(latest(command_class).error, ApiError::kAuthExpired);
+  }
+  EXPECT_FALSE(commands_.waiting());
+  // New commands are refused from now on.
+  EXPECT_EQ(core::check_transport(model_.status(), core::active_device(model_)),
+            ApiError::kAuthExpired);
+  EXPECT_EQ(poll(t + 50), "");
+  EXPECT_EQ(sender_.sends, 3);
+}
 
 }  // namespace
 }  // namespace picoloco::adapters::spotify

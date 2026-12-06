@@ -14,6 +14,7 @@
 #include "adapters/store/compiled_config_store.hpp"
 #include "adapters/store/flash_config_store.hpp"
 #include "core/boot_status.hpp"
+#include "core/command_queue.hpp"
 #include "core/playback_model.hpp"
 #include "core/poller.hpp"
 #include "core/status.hpp"
@@ -75,14 +76,17 @@ int main() {
     std::printf("picoloco: config record write failed; using compiled values\n");
   }
 
-  // Static storage keeps the tokens, the request secrets and the parsed
-  // reply off the main stack.
+  // Static storage keeps the tokens, the request secrets, the parsed reply
+  // and the command queue off the main stack.
   static picoloco::core::Poller poller(model, picoloco::core::boot_status(config_store.config()));
   static picoloco::core::TokenManager tokens(config_store.config());
   static picoloco::core::UpstreamScheduler scheduler(tokens);
+  // The console queues commands (AD-4); only the dispatcher sends them.
+  static picoloco::core::CommandQueue commands;
   static picoloco::adapters::spotify::UpstreamDispatcher dispatcher(
-      transport, scheduler, tokens, poller, config_store, config_store, mongoose_clock);
-  static picoloco::adapters::http::ConsoleServer console(mgr, model, poller, mongoose_clock);
+      transport, scheduler, tokens, poller, commands, config_store, config_store, mongoose_clock);
+  static picoloco::adapters::http::ConsoleServer console(mgr, model, poller, commands,
+                                                         mongoose_clock);
 
   mg_mgr_init(&mgr);
   if (!console.start(picoloco_web_files, kConsoleUrl)) {

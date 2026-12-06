@@ -54,6 +54,8 @@ find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 add_library(picoloco_core STATIC
     src/core/backoff.cpp
     src/core/boot_status.cpp
+    src/core/command.cpp
+    src/core/command_queue.cpp
     src/core/config_boot.cpp
     src/core/config_record.cpp
     src/core/playback_model.cpp

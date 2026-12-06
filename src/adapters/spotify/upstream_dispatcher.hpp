@@ -5,6 +5,8 @@
 #include "adapters/spotify/bearer_header.hpp"
 #include "adapters/spotify/token_endpoint.hpp"
 #include "adapters/spotify/upstream_sender.hpp"
+#include "core/command.hpp"
+#include "core/command_queue.hpp"
 #include "core/player_reply.hpp"
 #include "core/poller.hpp"
 #include "core/token_manager.hpp"
@@ -16,52 +18,70 @@
 
 namespace picoloco::adapters::spotify {
 
-// Acts on the decisions of core::UpstreamScheduler, core::TokenManager and
-// core::Poller (AD-4, AD-6, AD-3), and is the only code that sends upstream.
-// It sends the token renewal when the scheduler says kRefresh, and the
-// playback poll when it says kRequest or kReplay for a poll the poller wants.
-// It finishes each from the sender's callback, by what is in flight, saves a
-// rotated refresh token from the main loop, and prints one fixed line per
-// outcome that needs one: never a token, the client ID or a body. The sender
-// keeps it as the listener of each accepted request, so it must outlive the
-// manager's connections. It holds the request secrets and the parsed reply,
-// so it belongs in static storage.
+// Acts on the decisions of core::UpstreamScheduler, core::TokenManager,
+// core::CommandQueue and core::Poller (AD-4, AD-6, AD-3), and is the only
+// code that sends upstream. It sends the token renewal when the scheduler
+// says kRefresh, the oldest queued command when it says kCommand, the
+// playback poll when it says kPoll, and whichever request it holds when it
+// says kReplay. A command is revalidated against the model before its first
+// send and fails, unsent, once it has waited 5 s since its acceptance, even
+// while held for its replay; a command Spotify accepts makes a poll due at
+// once. It finishes each request from the sender's callback, by what is in
+// flight, saves a rotated refresh token from the main loop, and prints one
+// fixed line per outcome that needs one: never a token, the client ID or a
+// body. The sender keeps it as the listener of each accepted request, so it
+// must outlive the manager's connections. It holds the request secrets and
+// the parsed reply, so it belongs in static storage.
 class UpstreamDispatcher final : public UpstreamSender::Listener {
  public:
   // `store` supplies the client ID.
   UpstreamDispatcher(UpstreamSender& sender, core::UpstreamScheduler& scheduler,
                      core::TokenManager& tokens, core::Poller& poller,
-                     const ports::ConfigStore& store, ports::ConfigWriter& writer,
-                     const ports::Clock& clock);
+                     core::CommandQueue& commands, const ports::ConfigStore& store,
+                     ports::ConfigWriter& writer, const ports::Clock& clock);
   UpstreamDispatcher(const UpstreamDispatcher&) = delete;
   UpstreamDispatcher& operator=(const UpstreamDispatcher&) = delete;
 
   // Call from the main loop after each mg_mgr_poll(). Saves a rotated refresh
-  // token when one is due, then, while `upstream_ready` (Wi-Fi is up and time
-  // is trusted), sends whatever the scheduler says is next.
+  // token when one is due and fails overdue commands, then, while
+  // `upstream_ready` (Wi-Fi is up and time is trusted), sends whatever the
+  // scheduler says is next.
   void poll(bool upstream_ready);
 
   void on_response(const mg_http_message& response) override;
   void on_failure(UpstreamSender::Failure failure) override;
 
  private:
-  enum class InFlight : std::uint8_t { kNone, kRefresh, kPoll };
+  enum class InFlight : std::uint8_t { kNone, kRefresh, kPoll, kCommand };
 
+  void save_if_due();
+  void expire_commands(std::uint64_t now_ms);
   void send_refresh(std::uint64_t now_ms);
   void send_poll(std::uint64_t now_ms, bool replay);
-  core::TokenManager::Renewal finish_refresh(const core::TokenManager::Reply& reply);
+  void send_command(bool replay);
+  void finish_refresh(const core::TokenManager::Reply& reply, int http_status);
   void finish_poll(const mg_http_message& response);
+  void finish_command(const mg_http_message& response);
+  void settle_renewal(core::TokenManager::Renewal renewal, std::uint64_t now_ms);
   void fail_refresh(const char* reason);
   void fail_poll(const char* reason);
+  // Ends the command in flight, or held, as failed with `error`.
+  void fail_command(core::ApiError error, const char* reason);
+  // Fails the oldest queued command with `error` without sending it.
+  void fail_unsent(core::ApiError error, const char* reason);
 
   UpstreamSender& sender_;
   core::UpstreamScheduler& scheduler_;
   core::TokenManager& tokens_;
   core::Poller& poller_;
+  core::CommandQueue& commands_;
   const ports::ConfigStore& store_;
   ports::ConfigWriter& writer_;
   const ports::Clock& clock_;
   InFlight in_flight_ = InFlight::kNone;
+  // What the scheduler holds for a replay after a 401: kNone, kPoll or
+  // kCommand.
+  InFlight held_ = InFlight::kNone;
   // Hold the secrets of a request only until send() has copied it.
   RefreshBody body_{};
   BearerHeader header_{};

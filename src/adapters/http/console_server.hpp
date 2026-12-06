@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "core/command.hpp"
+#include "core/command_queue.hpp"
 #include "core/playback_model.hpp"
 #include "core/poller.hpp"
 #include "mongoose.h"
@@ -12,11 +14,14 @@
 namespace picoloco::adapters::http {
 
 // The console's HTTP server (AD-5, AD-9). GET /api/state answers from the
-// cached model and tells the poller a browser is reading; it never sends
-// anything upstream. Every other request is served from the packed console
-// files. Every response says "Connection: close" and the connection closes
-// once it is sent, so idle keep-alive sockets cannot hold the at most 6
-// inbound connections (AD-10); a 7th is closed as soon as it is accepted.
+// cached model and the command queue, and tells the poller a browser is
+// reading. POST /api/play, /api/pause, /api/next and /api/prev check a
+// transport command against the cached model and queue it with a 202, or
+// answer the AD-5 error; the dispatcher alone sends it later. Neither ever
+// sends anything upstream. Every other request is served from the packed
+// console files. Every response says "Connection: close" and the connection
+// closes once it is sent, so idle keep-alive sockets cannot hold the at most
+// 6 inbound connections (AD-10); a 7th is closed as soon as it is accepted.
 // Mongoose holds a pointer to it for every connection, so it must outlive
 // the manager's connections.
 class ConsoleServer {
@@ -24,7 +29,7 @@ class ConsoleServer {
   static constexpr std::size_t kMaxConnections = 6;
 
   ConsoleServer(mg_mgr& mgr, const core::PlaybackModel& model, core::Poller& poller,
-                const ports::Clock& clock);
+                core::CommandQueue& commands, const ports::Clock& clock);
   ConsoleServer(const ConsoleServer&) = delete;
   ConsoleServer& operator=(const ConsoleServer&) = delete;
 
@@ -47,6 +52,7 @@ class ConsoleServer {
   static void on_event(mg_connection* c, int ev, void* ev_data);
   void accept(mg_connection* c);
   void answer(mg_connection* c, mg_http_message& request);
+  void queue_transport(mg_connection* c, core::CommandKind kind);
   void close_when_sent(mg_connection* c);
   void closed(mg_connection* c);
   Slot* slot_of(const mg_connection* c);
@@ -54,6 +60,7 @@ class ConsoleServer {
   mg_mgr& mgr_;
   const core::PlaybackModel& model_;
   core::Poller& poller_;
+  core::CommandQueue& commands_;
   const ports::Clock& clock_;
   mg_connection* listener_ = nullptr;
   std::array<Slot, kMaxConnections> slots_{};

@@ -60,6 +60,13 @@ bool Poller::poll_due(std::uint64_t now_ms) const {
          now_ms >= next_poll_ms_;
 }
 
+void Poller::poll_now(std::uint64_t now_ms) {
+  if (in_flight_) {
+    return;
+  }
+  next_poll_ms_ = std::min(next_poll_ms_, std::max(now_ms, retry_until_ms_));
+}
+
 void Poller::poll_sent(std::uint64_t /*now_ms*/) { in_flight_ = true; }
 
 void Poller::poll_finished(const PlayerReply& reply, std::uint64_t now_ms, std::uint32_t random) {
@@ -75,6 +82,7 @@ void Poller::poll_finished(const PlayerReply& reply, std::uint64_t now_ms, std::
       return;
     case Kind::kRateLimited:
       retry_after_s_ = std::clamp(reply.retry_after_s, kMinRetryAfterS, kMaxRetryAfterS);
+      retry_until_ms_ = now_ms + retry_after_s_ * kMsPerS;
       settle(now_ms, std::max(kPollDelayMs, retry_after_s_ * kMsPerS));
       return;
     case Kind::kFailed:

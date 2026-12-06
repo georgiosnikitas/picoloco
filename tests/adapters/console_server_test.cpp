@@ -1,6 +1,7 @@
 // The console server over loopback: the packed assets generated from web/,
-// the connection cap, and an end-to-end state read through a real Poller,
-// model and dispatcher with a fake upstream sender.
+// the connection cap, the transport command endpoints, and end-to-end state
+// reads and commands through a real Poller, model, command queue and
+// dispatcher with a fake upstream sender.
 
 #include "adapters/http/console_server.hpp"
 
@@ -17,8 +18,12 @@
 #include <gtest/gtest.h>
 
 #include "adapters/http/web_files.hpp"
+#include "adapters/spotify/json_text.hpp"
 #include "adapters/spotify/upstream_dispatcher.hpp"
+#include "core/command.hpp"
+#include "core/command_queue.hpp"
 #include "core/playback_model.hpp"
+#include "core/player_reply.hpp"
 #include "core/poller.hpp"
 #include "core/provisioned_config.hpp"
 #include "core/status.hpp"
@@ -148,16 +153,57 @@ class ConsoleServerTest : public ::testing::Test {
   // Sends one request on a new connection and waits for the server to answer
   // and close it.
   std::string request(std::string_view method, std::string_view target,
-                      std::string_view headers = kGzip) {
+                      std::string_view headers = kGzip, std::string_view body = {}) {
     RawClient& client = connect();
     client.send(std::string(method) + " " + std::string(target) +
-                " HTTP/1.1\r\nHost: picoloco.local\r\n" + std::string(headers) + "\r\n");
+                " HTTP/1.1\r\nHost: picoloco.local\r\n" + std::string(headers) + "\r\n" +
+                std::string(body));
     EXPECT_TRUE(poll_until([&] { return client.closed; })) << "the server kept the connection";
     return client.received;
   }
 
   std::string get(std::string_view target, std::string_view headers = kGzip) {
     return request("GET", target, headers);
+  }
+
+  std::string post(std::string_view target, std::string_view body = {}) {
+    return request("POST", target, "Content-Length: " + std::to_string(body.size()) + "\r\n",
+                   body);
+  }
+
+  // Settles one poll whose reply shows a track playing on `device`, or on
+  // no device at all.
+  void poll_with(std::optional<core::PlaybackModel::Device> device, std::uint64_t now_ms = 0) {
+    core::PlayerReply reply;
+    reply.kind = core::PlayerReply::Kind::kPlayback;
+    reply.is_playing = true;
+    core::PlaybackModel::Track& track = reply.track.emplace();
+    EXPECT_TRUE(track.title.assign("Placeholder Track"));
+    track.duration_ms = 713000;
+    reply.device = device;
+    poller_.state_read(now_ms);
+    poller_.poll_sent(now_ms);
+    poller_.poll_finished(reply, now_ms, 0);
+  }
+
+  static core::PlaybackModel::Device speaker(bool active, bool restricted) {
+    core::PlaybackModel::Device device;
+    EXPECT_TRUE(device.id.assign("device-id-1"));
+    EXPECT_TRUE(device.name.assign("Placeholder Speaker"));
+    device.active = active;
+    device.restricted = restricted;
+    return device;
+  }
+
+  // Checks that `response` is an API reply with `status` and `body`.
+  static void expect_api_reply(Response& response, int status, std::string_view body) {
+    ASSERT_TRUE(response.parsed()) << response.text();
+    EXPECT_EQ(response.status(), status);
+    EXPECT_EQ(response.header("Content-Type"), "application/json");
+    EXPECT_EQ(response.header("Cache-Control"), "no-store");
+    EXPECT_EQ(response.header("Connection"), "close");
+    EXPECT_EQ(response.header("Content-Length"), std::to_string(response.body().size()));
+    EXPECT_EQ(response.body(), body);
   }
 
   // Checks that `response` is a complete asset response for `path`.
@@ -176,7 +222,8 @@ class ConsoleServerTest : public ::testing::Test {
   tests::FakeClock clock_;
   core::PlaybackModel model_;
   core::Poller poller_{model_, core::Status::kStarting};
-  ConsoleServer server_{mgr_, model_, poller_, clock_};
+  core::CommandQueue commands_;
+  ConsoleServer server_{mgr_, model_, poller_, commands_, clock_};
   bool started_ = false;
   std::deque<RawClient> clients_;
 };
@@ -290,6 +337,135 @@ TEST_F(ConsoleServerTest, ASeventhConnectionIsClosedOnAcceptAndTheOthersCarryOn)
   EXPECT_FALSE(replacement.closed);
 }
 
+// --- Transport commands ------------------------------------------------------
+
+constexpr std::string_view kStarting =
+    R"({"v":1,"error":{"code":"STARTING","message":"PicoLoco is still connecting to Spotify."}})";
+constexpr std::string_view kNoActiveDevice =
+    R"({"v":1,"error":{"code":"NO_ACTIVE_DEVICE","message":"Spotify has no active device."}})";
+
+TEST_F(ConsoleServerTest, ACommandBeforeTheFirstPollIsRefusedAsStarting) {
+  for (const std::string_view target : {"/api/play", "/api/pause", "/api/next", "/api/prev"}) {
+    Response response(post(target));
+    expect_api_reply(response, 503, kStarting);
+  }
+  EXPECT_EQ(commands_.latest(core::CommandClass::kTransport), nullptr);
+  EXPECT_EQ(commands_.revision(), 0U);
+  EXPECT_FALSE(poller_.poll_due(0)) << "a command is not a read";
+}
+
+TEST_F(ConsoleServerTest, ACommandOnceAuthorizationExpiredIsRefused) {
+  poll_with(speaker(true, false));
+  poller_.authorization_expired();
+  Response response(post("/api/play"));
+  expect_api_reply(
+      response, 503,
+      R"({"v":1,"error":{"code":"AUTH_EXPIRED","message":"Spotify needs re-authorizing."}})");
+  EXPECT_EQ(commands_.latest(core::CommandClass::kTransport), nullptr);
+}
+
+TEST_F(ConsoleServerTest, ACommandWithoutAnActiveDeviceIsRefused) {
+  poll_with(speaker(false, false));
+  Response inactive(post("/api/pause"));
+  expect_api_reply(inactive, 404, kNoActiveDevice);
+  poll_with(std::nullopt, 2500);
+  Response none(post("/api/prev"));
+  expect_api_reply(none, 404, kNoActiveDevice);
+  EXPECT_EQ(commands_.latest(core::CommandClass::kTransport), nullptr);
+}
+
+TEST_F(ConsoleServerTest, ACommandForARestrictedDeviceIsRefused) {
+  poll_with(speaker(true, true));
+  Response response(post("/api/next"));
+  expect_api_reply(response, 409,
+                   R"({"v":1,"error":{"code":"RESTRICTED_DEVICE",)"
+                   R"("message":"Spotify won't let PicoLoco control this device."}})");
+  EXPECT_EQ(commands_.latest(core::CommandClass::kTransport), nullptr);
+}
+
+TEST_F(ConsoleServerTest, AcceptedCommandsAreQueuedWithIdsCountingUp) {
+  poll_with(speaker(true, false));
+  clock_.set(1000);
+  Response first(post("/api/next"));
+  expect_api_reply(first, 202, R"({"v":1,"command_id":1})");
+
+  // The query and the body are ignored.
+  clock_.set(1100);
+  Response second(post("/api/prev?device_id=elsewhere", R"({"kind":"play"})"));
+  expect_api_reply(second, 202, R"({"v":1,"command_id":2})");
+  const core::CommandQueue::Command* latest = commands_.latest(core::CommandClass::kTransport);
+  ASSERT_NE(latest, nullptr);
+  EXPECT_EQ(latest->id, 2U);
+  EXPECT_EQ(latest->kind, core::CommandKind::kPrev);
+  EXPECT_EQ(latest->state, core::CommandState::kQueued);
+  EXPECT_EQ(latest->accepted_ms, 1100U);
+  EXPECT_FALSE(commands_.in_flight()) << "the handler never sends";
+
+  // The snapshot shows the latest one, and its seq counts the queue too.
+  Response state(get("/api/state"));
+  ASSERT_EQ(state.status(), 200);
+  EXPECT_EQ(spotify::json_token(state.body(), "$.commands.transport"),
+            R"({"id":2,"kind":"prev","state":"queued","error":null})");
+  EXPECT_EQ(spotify::json_token(state.body(), "$.seq"), "3");
+}
+
+TEST_F(ConsoleServerTest, EachPathQueuesItsOwnKind) {
+  struct Route {
+    std::string_view target;
+    core::CommandKind kind;
+  };
+  poll_with(speaker(true, false));
+  std::uint32_t id = 0;
+  for (const Route& route : {Route{"/api/play", core::CommandKind::kPlay},
+                             Route{"/api/pause", core::CommandKind::kPause},
+                             Route{"/api/next", core::CommandKind::kNext},
+                             Route{"/api/prev", core::CommandKind::kPrev}}) {
+    SCOPED_TRACE(route.target);
+    ++id;
+    Response response(post(route.target));
+    expect_api_reply(response, 202, R"({"v":1,"command_id":)" + std::to_string(id) + "}");
+    const core::CommandQueue::Command* latest = commands_.latest(core::CommandClass::kTransport);
+    ASSERT_NE(latest, nullptr);
+    EXPECT_EQ(latest->id, id);
+    EXPECT_EQ(latest->kind, route.kind);
+    EXPECT_EQ(latest->state, core::CommandState::kQueued);
+  }
+}
+
+TEST_F(ConsoleServerTest, PausedAndIdleAcceptCommandsToo) {
+  core::PlayerReply reply;
+  reply.kind = core::PlayerReply::Kind::kPlayback;
+  reply.device = speaker(true, false);
+  poller_.state_read(0);
+  poller_.poll_sent(0);
+  poller_.poll_finished(reply, 0, 0);  // Nothing loaded: idle.
+  ASSERT_EQ(model_.status(), core::Status::kIdle);
+  Response idle(post("/api/next"));
+  expect_api_reply(idle, 202, R"({"v":1,"command_id":1})");
+
+  reply.track.emplace().duration_ms = 1000;
+  poller_.poll_sent(2500);
+  poller_.poll_finished(reply, 2500, 0);
+  ASSERT_EQ(model_.status(), core::Status::kPaused);
+  Response paused(post("/api/play"));
+  expect_api_reply(paused, 202, R"({"v":1,"command_id":2})");
+}
+
+TEST_F(ConsoleServerTest, OnlyPostQueuesACommand) {
+  poll_with(speaker(true, false));
+  for (const std::string_view method : {"GET", "PUT", "DELETE"}) {
+    Response response(request(method, "/api/play"));
+    ASSERT_TRUE(response.parsed()) << response.text();
+    EXPECT_EQ(response.status(), 404) << method;
+    EXPECT_EQ(response.header("Cache-Control"), "no-cache") << method;
+  }
+  for (const std::string_view target : {"/api/play/", "/api/plays", "/api/previous"}) {
+    Response response(post(target));
+    EXPECT_EQ(response.status(), 404) << target;
+  }
+  EXPECT_EQ(commands_.latest(core::CommandClass::kTransport), nullptr);
+}
+
 // The browser's view of a poll: the state before Spotify answers and after.
 class ConsoleEndToEndTest : public ConsoleServerTest {
  protected:
@@ -302,7 +478,8 @@ class ConsoleEndToEndTest : public ConsoleServerTest {
     store_.set_config(config);
     tokens_.emplace(config);
     scheduler_.emplace(*tokens_);
-    dispatcher_.emplace(sender_, *scheduler_, *tokens_, poller_, store_, writer_, clock_);
+    dispatcher_.emplace(sender_, *scheduler_, *tokens_, poller_, commands_, store_, writer_,
+                        clock_);
   }
 
   // One main-loop pass at `now_ms`; returns what it printed.
@@ -318,6 +495,28 @@ class ConsoleEndToEndTest : public ConsoleServerTest {
     testing::internal::CaptureStdout();
     sender_.respond(status, body);
     return testing::internal::GetCapturedStdout();
+  }
+
+  // A token at 0, then a first read at 1000 whose poll Spotify answers at
+  // 1200 with a track playing on an active device.
+  void start_playing() {
+    ASSERT_EQ(loop(0), "");
+    ASSERT_EQ(respond(0, 200, fixture("token_granted.json")), "picoloco: spotify token renewed\n");
+    clock_.set(1000);
+    Response first(get("/api/state"));
+    ASSERT_EQ(first.status(), 200);
+    ASSERT_EQ(loop(1000), "");
+    ASSERT_EQ(sender_.sends, 2);
+    ASSERT_EQ(respond(1200, 200, fixture("player_playing.json")), "");
+    ASSERT_EQ(model_.status(), core::Status::kPlaying);
+  }
+
+  // The snapshot's value at `path`, read at `now_ms`.
+  std::string state_at(std::uint64_t now_ms, const char* path) {
+    clock_.set(now_ms);
+    Response state(get("/api/state"));
+    EXPECT_EQ(state.status(), 200);
+    return std::string(spotify::json_token(state.body(), path));
   }
 
   tests::FakeUpstreamSender sender_;
@@ -376,6 +575,63 @@ TEST_F(ConsoleEndToEndTest, AReadServesTheCacheAndTheNextLoopPassPolls) {
             R"("commands":{"transport":null,"volume":null,"device":null}})");
   EXPECT_EQ(sender_.sends, sends + 1);
   EXPECT_EQ(second.text().find("marker"), std::string::npos) << "the snapshot carries a token";
+}
+
+// AC 2: a Next is accepted, queued, sent and done while the track is
+// unchanged; the poll that follows at once shows the new track.
+TEST_F(ConsoleEndToEndTest, NextIsAcceptedThenSentThenDoneThenPolledAtOnce) {
+  start_playing();
+  clock_.set(1300);
+  Response accepted(post("/api/next"));
+  expect_api_reply(accepted, 202, R"({"v":1,"command_id":1})");
+  EXPECT_EQ(sender_.sends, 2) << "the handler sent something upstream";
+  EXPECT_EQ(state_at(1400, "$.commands.transport"),
+            R"({"id":1,"kind":"next","state":"queued","error":null})");
+
+  ASSERT_EQ(loop(1500), "");
+  ASSERT_EQ(sender_.sends, 3);
+  EXPECT_EQ(sender_.last_method, "POST");
+  EXPECT_EQ(sender_.last_target, "/v1/me/player/next");
+  EXPECT_EQ(state_at(1600, "$.commands.transport"),
+            R"({"id":1,"kind":"next","state":"sent","error":null})");
+
+  ASSERT_EQ(respond(1700, 204, ""), "") << "a command that succeeds prints nothing";
+  EXPECT_EQ(state_at(1800, "$.commands.transport"),
+            R"({"id":1,"kind":"next","state":"done","error":null})");
+  EXPECT_EQ(state_at(1800, "$.track.title"), R"("Placeholder Track")") << "done is no change yet";
+
+  // The poll goes on the following pass, 0.7 s after the last one settled.
+  ASSERT_EQ(loop(1900), "");
+  ASSERT_EQ(sender_.sends, 4);
+  EXPECT_EQ(sender_.last_method, "GET");
+  EXPECT_EQ(sender_.last_target, "/v1/me/player?market=from_token&additional_types=track");
+  ASSERT_EQ(respond(2000, 200, fixture("player_no_images.json")), "");
+  EXPECT_EQ(state_at(2100, "$.track.title"), R"("Placeholder Track Without Art")");
+  EXPECT_EQ(state_at(2100, "$.commands.transport"),
+            R"({"id":1,"kind":"next","state":"done","error":null})");
+}
+
+TEST_F(ConsoleEndToEndTest, ANewerNextSupersedesAQueuedOneAndOnlyItIsSent) {
+  start_playing();
+  clock_.set(1300);
+  Response first(post("/api/next"));
+  expect_api_reply(first, 202, R"({"v":1,"command_id":1})");
+  Response second(post("/api/next"));
+  expect_api_reply(second, 202, R"({"v":1,"command_id":2})");
+  EXPECT_EQ(state_at(1400, "$.commands.transport"),
+            R"({"id":2,"kind":"next","state":"queued","error":null})");
+
+  ASSERT_EQ(loop(1500), "");
+  ASSERT_EQ(sender_.sends, 3);
+  EXPECT_EQ(sender_.last_target, "/v1/me/player/next");
+  ASSERT_EQ(loop(1600), "");
+  EXPECT_EQ(sender_.sends, 3) << "one request at a time";
+  ASSERT_EQ(respond(1700, 204, ""), "");
+  EXPECT_EQ(state_at(1800, "$.commands.transport"),
+            R"({"id":2,"kind":"next","state":"done","error":null})");
+  ASSERT_EQ(loop(1900), "");
+  ASSERT_EQ(sender_.sends, 4);
+  EXPECT_EQ(sender_.last_method, "GET") << "the superseded next is never sent";
 }
 
 }  // namespace

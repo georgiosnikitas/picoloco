@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include "core/command.hpp"
 #include "core/playback_model.hpp"
 #include "core/player_reply.hpp"
 #include "fakes/fake_upstream_sender.hpp"
@@ -289,6 +290,45 @@ TEST_F(PlayerEndpointTest, EachParseResetsTheReplyInPlace) {
 
   ASSERT_EQ(parse(429, "", "Retry-After: 5\r\n").retry_after_s, 5U);
   EXPECT_EQ(parse(503, "").retry_after_s, 0U);
+}
+
+// --- Player commands ------------------------------------------------------
+
+TEST(PlayerCommandTest, TransportKindsAreSpotifysPlayerCommandsWithoutAQuery) {
+  struct Expected {
+    core::CommandKind kind;
+    std::string_view method;
+    std::string_view target;
+  };
+  using core::CommandKind;
+  const Expected requests[] = {{CommandKind::kPlay, "PUT", "/v1/me/player/play"},
+                               {CommandKind::kPause, "PUT", "/v1/me/player/pause"},
+                               {CommandKind::kNext, "POST", "/v1/me/player/next"},
+                               {CommandKind::kPrev, "POST", "/v1/me/player/previous"}};
+  for (const Expected& expected : requests) {
+    SCOPED_TRACE(core::to_string(expected.kind));
+    const std::optional<TransportRequest> request = transport_request(expected.kind);
+    ASSERT_TRUE(request);
+    EXPECT_EQ(request->method, expected.method);
+    EXPECT_EQ(request->target, expected.target);
+    EXPECT_EQ(request->target.find('?'), std::string_view::npos) << "no query, so no device_id";
+  }
+}
+
+TEST(PlayerCommandTest, VolumeAndDeviceHaveNoRequestYet) {
+  EXPECT_FALSE(transport_request(core::CommandKind::kVolume));
+  EXPECT_FALSE(transport_request(core::CommandKind::kDevice));
+}
+
+TEST(PlayerCommandTest, A2xxAcceptsTheCommandAndAnythingElseFailsIt) {
+  for (const int status : {200, 201, 202, 204, 299}) {
+    EXPECT_EQ(command_reply_error(status), std::nullopt) << status;
+  }
+  EXPECT_EQ(command_reply_error(404), core::ApiError::kNoActiveDevice);
+  EXPECT_EQ(command_reply_error(429), core::ApiError::kRateLimited);
+  for (const int status : {0, 100, 199, 300, 304, 400, 401, 403, 405, 409, 411, 500, 502, 503}) {
+    EXPECT_EQ(command_reply_error(status), core::ApiError::kUpstreamRejected) << status;
+  }
 }
 
 }  // namespace

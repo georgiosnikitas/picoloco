@@ -17,6 +17,8 @@ using Track = core::PlaybackModel::Track;
 
 constexpr int kOk = 200;
 constexpr int kNoContent = 204;
+constexpr int kMultipleChoices = 300;
+constexpr int kNotFound = 404;
 constexpr int kTooManyRequests = 429;
 constexpr std::size_t kAnyDigits = std::numeric_limits<std::size_t>::max();
 constexpr std::size_t kMaxPercentDigits = 3;
@@ -167,6 +169,36 @@ void parse_player_reply(const mg_http_message& response, core::PlayerReply& repl
     parse_device(device, reply.device.emplace());
     reply.volume_percent = percent(json_token(device, "$.volume_percent"));
   }
+}
+
+std::optional<TransportRequest> transport_request(core::CommandKind kind) {
+  switch (kind) {
+    case core::CommandKind::kPlay:
+      return TransportRequest{"PUT", "/v1/me/player/play"};
+    case core::CommandKind::kPause:
+      return TransportRequest{"PUT", "/v1/me/player/pause"};
+    case core::CommandKind::kNext:
+      return TransportRequest{"POST", "/v1/me/player/next"};
+    case core::CommandKind::kPrev:
+      return TransportRequest{"POST", "/v1/me/player/previous"};
+    case core::CommandKind::kVolume:
+    case core::CommandKind::kDevice:
+      break;
+  }
+  return std::nullopt;
+}
+
+std::optional<core::ApiError> command_reply_error(int http_status) {
+  if (http_status >= kOk && http_status < kMultipleChoices) {
+    return std::nullopt;
+  }
+  if (http_status == kNotFound) {
+    return core::ApiError::kNoActiveDevice;
+  }
+  if (http_status == kTooManyRequests) {
+    return core::ApiError::kRateLimited;
+  }
+  return core::ApiError::kUpstreamRejected;
 }
 
 }  // namespace picoloco::adapters::spotify

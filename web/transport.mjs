@@ -1,0 +1,204 @@
+// The transport keys' rules (AD-4, AD-5, EXPERIENCE.md transport keys): what
+// each key sends and when it may, what a press compares later snapshots
+// with, how a snapshot settles a pending command, and the copy for each
+// outcome. Pure apart from sendCommand(), so the rules can be tested without
+// a browser.
+
+import { elapsedMs } from "./progress.mjs";
+import { activeDevice } from "./snapshot.mjs";
+
+// A command POST is abandoned after this long.
+export const COMMAND_TIMEOUT_MS = 5000;
+// A pending command says it is still waiting after this long, and gives up
+// after the second.
+export const STILL_WAITING_MS = 3000;
+export const UNCONFIRMED_MS = 10000;
+// How far before the baseline a snapshot's estimated position must be for
+// Next or Previous to read as a restart of the same track. It absorbs drift
+// between Spotify's progress and the console's extrapolation.
+export const RESTART_MARGIN_MS = 2000;
+
+// The name of each kind's action, as the failure note and toasts say it.
+export const ACTIONS = Object.freeze({ play: "Play", pause: "Pause", next: "Next", prev: "Previous" });
+
+export const TRANSPORT_COPY = Object.freeze({
+  sending: "Sending…",
+  accepted: "Sent — waiting for Spotify…",
+  stillWaiting: "Still waiting for Spotify…",
+  unconfirmed: "Spotify didn't confirm it.",
+  noAnswer: "PicoLoco didn't answer.",
+  playing: "Playing",
+  paused: "Paused",
+});
+
+// The keys a status lets through, before the device is checked.
+const ALL_KEYS = Object.freeze({ prev: true, playPause: true, next: true });
+const PLAY_ONLY = Object.freeze({ prev: false, playPause: true, next: false });
+const NO_KEYS = Object.freeze({ prev: false, playPause: false, next: false });
+// The statuses in which next and prev can show their change.
+const SETTLED = new Set(["playing", "paused", "idle"]);
+const FORM_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
+
+export function commandUrl(kind) {
+  return `/api/${kind}`;
+}
+
+// Which keys are enabled for `snapshot`, the last v1 snapshot or null: all
+// three while playing or paused and only Play/Pause while idle, each only
+// with an active device that is not restricted; none otherwise.
+export function eligibility(snapshot) {
+  const device = activeDevice(snapshot);
+  if (device === null || device.restricted === true) {
+    return NO_KEYS;
+  }
+  switch (snapshot.status) {
+    case "playing":
+    case "paused":
+      return ALL_KEYS;
+    case "idle":
+      return PLAY_ONLY;
+    default:
+      return NO_KEYS;
+  }
+}
+
+// What Play/Pause sends: pause while playing, else play.
+export function playPauseKind(snapshot) {
+  return snapshot?.status === "playing" ? "pause" : "play";
+}
+
+// Play/Pause's icon, label and title, from the confirmed status alone.
+export function playPauseFace(snapshot) {
+  return snapshot?.status === "playing"
+    ? { playing: true, label: "Pause", title: "Pause (Space)" }
+    : { playing: false, label: "Play", title: "Play (Space)" };
+}
+
+// Tells tracks apart, since the snapshot has no track ID; "" without one.
+export function trackKey(track) {
+  return track ? [track.title, track.artist, track.duration_ms, track.cover_url].join("\u0000") : "";
+}
+
+// What a press compares later snapshots with: the track, and where it had
+// got to `sinceResponseMs` after `snapshot` arrived.
+export function baselineOf(snapshot, sinceResponseMs) {
+  return { trackKey: trackKey(snapshot?.track ?? null), progressMs: elapsedMs(snapshot, sinceResponseMs) };
+}
+
+// True when `snapshot` shows the change `pending` asked for. Next and prev
+// show a different track, or the same one restarted, since Spotify may
+// restart the track on Previous: its estimated position more than
+// RESTART_MARGIN_MS before the baseline. Both sides are estimates, so a
+// snapshot whose model predates the press never reads as a jump back.
+export function showsChange(snapshot, pending) {
+  const status = snapshot?.status;
+  switch (pending.kind) {
+    case "play":
+      return status === "playing";
+    case "pause":
+      return status === "paused" || status === "idle";
+    default:
+      return (
+        SETTLED.has(status) &&
+        (trackKey(snapshot.track ?? null) !== pending.baseline.trackKey ||
+          (Number.isFinite(snapshot.progress_ms) &&
+            elapsedMs(snapshot, 0) < pending.baseline.progressMs - RESTART_MARGIN_MS))
+      );
+  }
+}
+
+function messageOf(error) {
+  return typeof error?.message === "string" && error.message !== "" ? error.message : null;
+}
+
+// What `snapshot` means for `pending`, a command the Pico accepted with
+// `pending.id`, checked in this order: "confirmed" when it is done and the
+// change shows; "failed", with the command's message; "superseded" when a
+// newer command took its class; else "waiting".
+export function outcomeOf(snapshot, pending) {
+  const command = snapshot?.commands?.transport;
+  if (pending.id === null || !Number.isInteger(command?.id)) {
+    return { kind: "waiting" };
+  }
+  if (command.id === pending.id && command.state === "done" && showsChange(snapshot, pending)) {
+    return { kind: "confirmed" };
+  }
+  if (command.id === pending.id && command.state === "failed") {
+    return { kind: "failed", message: messageOf(command.error) ?? TRANSPORT_COPY.unconfirmed };
+  }
+  if (command.id > pending.id) {
+    return { kind: "superseded" };
+  }
+  return { kind: "waiting" };
+}
+
+export function failureText(kind, message) {
+  return `${ACTIONS[kind]} didn't go through — ${message}`;
+}
+
+// The toast for a confirmed command; next and prev name the track they
+// reached, when there is one.
+export function confirmedText(kind, snapshot) {
+  switch (kind) {
+    case "play":
+      return TRANSPORT_COPY.playing;
+    case "pause":
+      return TRANSPORT_COPY.paused;
+    default: {
+      const title = snapshot?.track?.title;
+      return typeof title === "string" && title !== "" ? `${ACTIONS[kind]}: ${title}` : ACTIONS[kind];
+    }
+  }
+}
+
+// The key a keydown presses, or null: Space is Play/Pause, ArrowLeft
+// Previous and ArrowRight Next. Ignored with Ctrl, Meta or Alt, on
+// auto-repeat, and while typing in a form field or editable element; Space
+// also while a button has focus, since that button's own click handles it.
+export function shortcutFor(event, focused) {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) {
+    return null;
+  }
+  const tag = typeof focused?.tagName === "string" ? focused.tagName.toUpperCase() : "";
+  if (FORM_TAGS.has(tag) || focused?.isContentEditable === true) {
+    return null;
+  }
+  if (event.code === "Space" || event.key === " ") {
+    return tag === "BUTTON" ? null : "playPause";
+  }
+  if (event.key === "ArrowLeft") {
+    return "prev";
+  }
+  if (event.key === "ArrowRight") {
+    return "next";
+  }
+  return null;
+}
+
+// Sends one command: { id } for a 202 with v:1 and an integer command_id;
+// otherwise { message }, the error envelope's message, or "PicoLoco didn't
+// answer." for anything else, including a failed request or none within
+// 5 s. `env` supplies fetch and the timers.
+export async function sendCommand(env, kind) {
+  const controller = new AbortController();
+  const timer = env.setTimeout(() => controller.abort(), COMMAND_TIMEOUT_MS);
+  try {
+    const response = await env.fetch(commandUrl(kind), {
+      method: "POST",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    const body = await response.json().catch(() => null);
+    if (body?.v !== 1) {
+      return { message: TRANSPORT_COPY.noAnswer };
+    }
+    if (response.status === 202 && Number.isInteger(body.command_id)) {
+      return { id: body.command_id };
+    }
+    return { message: messageOf(body.error) ?? TRANSPORT_COPY.noAnswer };
+  } catch {
+    return { message: TRANSPORT_COPY.noAnswer };
+  } finally {
+    env.clearTimeout(timer);
+  }
+}

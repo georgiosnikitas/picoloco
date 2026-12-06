@@ -450,5 +450,72 @@ TEST_F(PollerTest, OnlySuccessesSetTheSuccessTime) {
   EXPECT_EQ(model_.last_success_ms(), 8500U);
 }
 
+TEST_F(PollerTest, PollNowMakesThePollDueAtOnceAfterASettledPoll) {
+  read_and_poll(1000);
+  EXPECT_FALSE(poller_.poll_due(1100));
+  poller_.poll_now(1100);
+  EXPECT_TRUE(poller_.poll_due(1100));
+  poll(1100);
+  EXPECT_EQ(next_due(1100, 10000), 1100 + kDelayMs) << "the cadence resumes from there";
+
+  // It also cuts a Backoff wait short.
+  of_kind(Kind::kFailed);
+  for (const std::uint64_t now_ms : {std::uint64_t{3600}, std::uint64_t{6100},
+                                     std::uint64_t{8600}, std::uint64_t{11100}}) {
+    poller_.state_read(now_ms);
+    poll(now_ms);
+  }
+  EXPECT_FALSE(poller_.poll_due(11200)) << "the fourth failure waits 4 s";
+  poller_.poll_now(11200);
+  EXPECT_TRUE(poller_.poll_due(11200));
+}
+
+TEST_F(PollerTest, PollNowNeverGoesBeforeAPendingRetryAfter) {
+  poller_.state_read(1000);
+  of_kind(Kind::kRateLimited);
+  reply_.retry_after_s = 10;
+  poll(1000);
+  poller_.poll_now(2000);
+  EXPECT_FALSE(poller_.poll_due(2000));
+  EXPECT_FALSE(poller_.poll_due(10999));
+  EXPECT_TRUE(poller_.poll_due(11000));
+
+  // A Retry-After under 2.5 s holds it back only until the wait ends.
+  reply_.retry_after_s = 1;
+  poll(11000);
+  poller_.poll_now(11200);
+  EXPECT_FALSE(poller_.poll_due(11999));
+  EXPECT_TRUE(poller_.poll_due(12000));
+}
+
+TEST_F(PollerTest, APollInFlightAbsorbsPollNow) {
+  poller_.state_read(1000);
+  poller_.poll_sent(1000);
+  poller_.poll_now(1100);
+  EXPECT_FALSE(poller_.poll_due(1100));
+  poller_.poll_finished(reply_, 1200, 0);
+  EXPECT_EQ(next_due(1200, 10000), 1200 + kDelayMs);
+}
+
+TEST_F(PollerTest, PollNowKeepsTheReaderWindowAndTheBlockedStatuses) {
+  poller_.poll_now(0);
+  EXPECT_FALSE(poller_.poll_due(0)) << "no read yet";
+
+  read_and_poll(1000);
+  poller_.poll_now(1000 + kMinuteMs);
+  EXPECT_FALSE(poller_.poll_due(1000 + kMinuteMs)) << "no read in the last minute";
+
+  poller_.state_read(70000);
+  poller_.authorization_expired();
+  poller_.poll_now(70000);
+  EXPECT_FALSE(poller_.poll_due(70000));
+
+  PlaybackModel model;
+  Poller unprovisioned(model, Status::kUnprovisioned);
+  unprovisioned.state_read(0);
+  unprovisioned.poll_now(0);
+  EXPECT_FALSE(unprovisioned.poll_due(0));
+}
+
 }  // namespace
 }  // namespace picoloco::core

@@ -6,16 +6,18 @@
 
 namespace picoloco::core {
 
-// Orders upstream work (AD-4): at most one request in flight, a due token
-// renewal before anything else, and for an API request whose first attempt
-// gets a 401, one renewal and then one replay of that request.
+// Orders upstream work (AD-4): at most one request in flight; a due token
+// renewal first, then the replay of a held request, then a waiting command,
+// then a due poll. An API request, command or poll, whose first attempt gets
+// a 401 gets one renewal and then one replay.
 class UpstreamScheduler {
  public:
   enum class Next : std::uint8_t {
     kWait,     // Send nothing now.
     kRefresh,  // Send the token renewal.
     kReplay,   // Send the held request again.
-    kRequest,  // Send the waiting request.
+    kCommand,  // Send the oldest waiting command.
+    kPoll,     // Send the playback poll.
   };
 
   enum class Answer : std::uint8_t {
@@ -27,8 +29,11 @@ class UpstreamScheduler {
   UpstreamScheduler(const UpstreamScheduler&) = delete;
   UpstreamScheduler& operator=(const UpstreamScheduler&) = delete;
 
-  // What to send at `now_ms`, given whether an API request is waiting.
-  [[nodiscard]] Next next(std::uint64_t now_ms, bool request_waiting) const;
+  // What to send at `now_ms`, given whether a command waits and whether a
+  // poll is due. The first that applies: kWait while something is in flight
+  // or authorization has expired; kRefresh when a renewal is due; kWait while
+  // not authorized; kReplay while a request is held; kCommand; kPoll; kWait.
+  [[nodiscard]] Next next(std::uint64_t now_ms, bool command_waiting, bool poll_due) const;
 
   // The renewal went out at `now_ms`; it is in flight until refresh_finished().
   void refresh_sent(std::uint64_t now_ms);
@@ -50,6 +55,9 @@ class UpstreamScheduler {
 
   // True while a request that got a 401 waits for its replay.
   bool holding() const { return holding_; }
+
+  // Gives up the held request's replay, e.g. once it is too late to send.
+  void drop_held() { holding_ = false; }
 
  private:
   TokenManager& tokens_;

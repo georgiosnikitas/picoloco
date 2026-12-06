@@ -14,6 +14,8 @@ FetchContent_MakeAvailable(googletest)
 add_executable(host_tests
     core/backoff_test.cpp
     core/boot_status_test.cpp
+    core/command_queue_test.cpp
+    core/command_test.cpp
     core/config_boot_test.cpp
     core/config_record_test.cpp
     core/fixed_string_test.cpp

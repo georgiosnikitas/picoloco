@@ -11,7 +11,8 @@ constexpr int kUnauthorized = 401;
 
 UpstreamScheduler::UpstreamScheduler(TokenManager& tokens) : tokens_(tokens) {}
 
-UpstreamScheduler::Next UpstreamScheduler::next(std::uint64_t now_ms, bool request_waiting) const {
+UpstreamScheduler::Next UpstreamScheduler::next(std::uint64_t now_ms, bool command_waiting,
+                                                bool poll_due) const {
   if (in_flight_ || tokens_.auth_expired()) {
     return Next::kWait;
   }
@@ -24,7 +25,10 @@ UpstreamScheduler::Next UpstreamScheduler::next(std::uint64_t now_ms, bool reque
   if (holding_) {
     return Next::kReplay;
   }
-  return request_waiting ? Next::kRequest : Next::kWait;
+  if (command_waiting) {
+    return Next::kCommand;
+  }
+  return poll_due ? Next::kPoll : Next::kWait;
 }
 
 void UpstreamScheduler::refresh_sent(std::uint64_t now_ms) {

@@ -1,10 +1,26 @@
-// The Now Playing console: polls GET /api/state, renders the stage and the
-// progress card, and advances progress locally every second. Everything it
-// loads comes from the Pico, except track artwork.
+// The PicoLoco console: polls GET /api/state, renders the stage, the
+// progress card and the transport keys, and advances progress locally every
+// second. A press sends one command and stays pending until a later snapshot
+// confirms the change, reports a failure, or 10 s pass. Everything it loads
+// comes from the Pico, except track artwork.
 
 import { DEFAULT_AMBIENT_RGB, coverDataUri, designFor } from "./cover.mjs";
 import { progressView } from "./progress.mjs";
 import { viewOf } from "./snapshot.mjs";
+import {
+  STILL_WAITING_MS,
+  TRANSPORT_COPY,
+  UNCONFIRMED_MS,
+  baselineOf,
+  confirmedText,
+  eligibility,
+  failureText,
+  outcomeOf,
+  playPauseFace,
+  playPauseKind,
+  sendCommand,
+  shortcutFor,
+} from "./transport.mjs";
 
 export const STATE_URL = "/api/state";
 // The next poll goes this long after the previous one settles, so polls
@@ -12,6 +28,8 @@ export const STATE_URL = "/api/state";
 export const POLL_DELAY_MS = 2500;
 export const FETCH_TIMEOUT_MS = 5000;
 export const TICK_MS = 1000;
+// A toast stays up this long unless a newer one replaces it.
+export const TOAST_MS = 2100;
 
 const HTTPS = "https://";
 
@@ -53,11 +71,24 @@ export function createConsole(doc, env) {
     fill: byId("progressFill"),
     elapsed: byId("timeElapsed"),
     total: byId("timeTotal"),
+    failureNote: byId("failureNote"),
+    toast: byId("hwToast"),
+    toastLed: byId("toastLed"),
+    toastText: byId("toastText"),
   };
+  const keys = { prev: byId("btnPrev"), playPause: byId("btnPlayPause"), next: byId("btnNext") };
   // The last snapshot that arrived, and when; until then, null.
   let snapshot = null;
   let receivedAt = 0;
   let artworkKey = null;
+  // Reads never overlap: each one schedules the next once it settles.
+  let reading = false;
+  let readTimer = null;
+  let readSoon = false;
+  let toastTimer = null;
+  // This console's one pending transport command, or null.
+  let pending = null;
+  let presses = 0;
 
   function setAmbient(rgb) {
     doc.documentElement.style.setProperty("--ambient-rgb", rgb);
@@ -112,6 +143,19 @@ export function createConsole(doc, env) {
     el.rail.setAttribute("aria-valuetext", progress.valueText);
   }
 
+  // Which keys are enabled, and Play/Pause's face, come from the confirmed
+  // snapshot alone; a pending command never changes them.
+  function renderControls() {
+    const allowed = eligibility(snapshot);
+    for (const [name, key] of Object.entries(keys)) {
+      key.disabled = !allowed[name];
+    }
+    const face = playPauseFace(snapshot);
+    keys.playPause.classList.toggle("is-playing", face.playing);
+    keys.playPause.setAttribute("aria-label", face.label);
+    keys.playPause.setAttribute("title", face.title);
+  }
+
   function render() {
     const view = viewOf(snapshot);
     el.status.textContent = view.label;
@@ -124,22 +168,168 @@ export function createConsole(doc, env) {
     el.artist.textContent = view.artist;
     renderArtwork(view.track);
     renderProgress();
+    renderControls();
+  }
+
+  // One toast at a time: a newer one replaces the text and tone and restarts
+  // the timer.
+  function showToast(text, tone) {
+    el.toastText.textContent = text;
+    el.toastLed.className = `led led-${tone}`;
+    el.toast.classList.toggle("visible", true);
+    env.clearTimeout(toastTimer);
+    toastTimer = env.setTimeout(() => el.toast.classList.toggle("visible", false), TOAST_MS);
+  }
+
+  // Stops the pending command's timers and clears its key's pending mark.
+  function clearPending() {
+    if (pending === null) {
+      return;
+    }
+    for (const timer of pending.timers) {
+      env.clearTimeout(timer);
+    }
+    keys[pending.key].removeAttribute("aria-busy");
+    pending = null;
+  }
+
+  // The pending command didn't go through. The red toast announces it; the
+  // note keeps it on screen until this console's next confirmed command.
+  function fail(message) {
+    const text = failureText(pending.kind, message);
+    clearPending();
+    el.failureNote.textContent = text;
+    el.failureNote.hidden = false;
+    showToast(text, "red");
+  }
+
+  // Settles the pending command against the snapshot that just arrived.
+  function settle() {
+    if (pending === null) {
+      return;
+    }
+    const outcome = outcomeOf(snapshot, pending);
+    switch (outcome.kind) {
+      case "confirmed": {
+        const text = confirmedText(pending.kind, snapshot);
+        clearPending();
+        el.failureNote.hidden = true;
+        el.failureNote.textContent = "";
+        showToast(text, "green");
+        break;
+      }
+      case "failed":
+        fail(outcome.message);
+        break;
+      case "superseded":
+        clearPending();
+        break;
+      default:
+        break;
+    }
+  }
+
+  // Sends the command for the key `name`, which replaces any pending one; a
+  // late reply to an older press is ignored.
+  async function press(name) {
+    const key = keys[name];
+    if (key.disabled) {
+      return;
+    }
+    const kind = name === "playPause" ? playPauseKind(snapshot) : name;
+    const now = env.now();
+    clearPending();
+    presses += 1;
+    const token = presses;
+    const isCurrent = () => pending?.token === token;
+    pending = {
+      kind,
+      key: name,
+      id: null,
+      token,
+      pressedAt: now,
+      baseline: baselineOf(snapshot, now - receivedAt),
+      timers: [],
+    };
+    key.setAttribute("aria-busy", "true");
+    showToast(TRANSPORT_COPY.sending, "peach");
+    pending.timers.push(
+      env.setTimeout(() => {
+        if (isCurrent()) {
+          showToast(TRANSPORT_COPY.stillWaiting, "peach");
+        }
+      }, STILL_WAITING_MS),
+      env.setTimeout(() => {
+        if (isCurrent()) {
+          fail(TRANSPORT_COPY.unconfirmed);
+        }
+      }, UNCONFIRMED_MS),
+    );
+    const reply = await sendCommand(env, kind);
+    if (!isCurrent()) {
+      return;
+    }
+    if (reply.id === undefined) {
+      fail(reply.message);
+      return;
+    }
+    pending.id = reply.id;
+    showToast(TRANSPORT_COPY.accepted, "peach");
+    requestPoll();
   }
 
   // A failed read keeps the last render; either way the next read goes
-  // 2.5 s after this one settles.
+  // 2.5 s after this one settles, or at once when one was requested.
   async function poll() {
+    readTimer = null;
+    reading = true;
     const next = await fetchSnapshot(env);
+    reading = false;
     if (next !== null) {
       snapshot = next;
       receivedAt = env.now();
       render();
+      settle();
     }
-    env.setTimeout(poll, POLL_DELAY_MS);
+    readTimer = env.setTimeout(poll, readSoon ? 0 : POLL_DELAY_MS);
+    readSoon = false;
+  }
+
+  // Reads the state as soon as possible, still never two at once: a read in
+  // flight is followed at once instead of 2.5 s later.
+  function requestPoll() {
+    if (reading) {
+      readSoon = true;
+      return;
+    }
+    env.clearTimeout(readTimer);
+    readTimer = env.setTimeout(poll, 0);
+  }
+
+  // A shortcut for a disabled key is left to the browser, so Space and the
+  // arrows still scroll the page.
+  function onKeydown(event) {
+    const name = shortcutFor(event, doc.activeElement);
+    if (name === null || keys[name].disabled) {
+      return;
+    }
+    event.preventDefault();
+    press(name);
   }
 
   return {
     start() {
+      for (const [name, key] of Object.entries(keys)) {
+        key.addEventListener("click", (event) => {
+          // A pointer click (detail > 0) may focus the key, which would then
+          // keep Space for itself; a keyboard click (detail 0) keeps focus.
+          if (event.detail > 0) {
+            key.blur();
+          }
+          press(name);
+        });
+      }
+      doc.addEventListener("keydown", onKeydown);
       render();
       env.setInterval(renderProgress, TICK_MS);
       return poll();
