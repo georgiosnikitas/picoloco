@@ -5,9 +5,14 @@
    ported from mockups/picoloco_rp2350_spotify_connect_console.html. Two
    themes: Catppuccin Macchiato on :root, the default, and Latte on
    :root[data-theme="latte"], which redefines every theme token; nothing else
-   changes per theme but the theme pill's icon and name. One 440px column
-   below 840px, two bays side by side from there. System fonts and inline SVG
-   only; nothing loads from outside the Pico but track artwork. */
+   changes per theme but the theme pill's icon and name. Text in a status
+   color and secondary text take the --*-text and --secondary-text tokens,
+   which Latte darkens until small text reads well, while LEDs, borders,
+   glows and gradients keep the palette. Keyboard focus rings every control
+   in the theme's focus color, and with reduced motion nothing moves. One
+   440px column below 840px, two bays side by side from there. System fonts
+   and inline SVG only; nothing loads from outside the Pico but track
+   artwork. */
 
 /* Registered so that changes of the ambient color fade (html, below); where
    @property is unsupported they apply at once. */
@@ -35,6 +40,16 @@
   --red: #ed8796;
   --mauve: #c6a0f6;
   --pink: #f5bde6;
+
+  /* Text in a status color, secondary text and the focus ring. Macchiato's
+     palette is readable on its own surfaces, so each is its palette color. */
+  --green-text: #a6da95;
+  --peach-text: #f5a97f;
+  --teal-text: #8bd5ca;
+  --mauve-text: #c6a0f6;
+  --red-text: #ed8796;
+  --secondary-text: #a5adcb;
+  --focus-ring: #b7bdf8;
 
   /* Ambient backdrop, and the color that tints it, the stage glow and the
      progress glow; the console sets the color for each track. */
@@ -147,6 +162,18 @@
   --mauve: #8839ef;
   --pink: #ea76cb;
 
+  /* Text in a status color, secondary text and the focus ring: DESIGN.md's
+     darker variants, since Latte's palette is too light for small text (at
+     least 4.5:1 on crust, mantle and base) and lavender too faint for the
+     ring (at least 3:1). */
+  --green-text: #2d711e;
+  --peach-text: #aa4207;
+  --teal-text: #116e74;
+  --mauve-text: #7f35e0;
+  --red-text: #c50e35;
+  --secondary-text: #5c5f77;
+  --focus-ring: #6476de;
+
   /* Ambient backdrop: lighter, and a weaker tint */
   --ambient-filter: blur(64px) saturate(145%) brightness(1.04);
   --ambient-opacity: 0.16;
@@ -206,6 +233,22 @@
   margin: 0;
   padding: 0;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* Keyboard focus: one ring in the theme's focus color, 2px outside every
+   control, the solid play key included. A pointer click shows none, and no
+   box around a control clips it. */
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Opacity dims a control's ring with it, so a dimmed control that has
+   keyboard focus, a restricted device card or a fader whose volume went away,
+   shows at full strength while it keeps it. */
+.device-card[aria-disabled="true"]:focus-visible,
+.fader-housing.is-disabled:focus-within {
+  opacity: 1;
 }
 
 /* A theme switch fades the page's colors, as it does the chassis's. */
@@ -389,7 +432,7 @@ body {
   display: grid;
   place-items: center;
   box-shadow: var(--well-shadow);
-  color: var(--mauve);
+  color: var(--mauve-text);
 }
 
 .brand-dot {
@@ -482,7 +525,7 @@ body {
   font-size: 9.5px;
   font-weight: 700;
   line-height: 1.5;
-  color: var(--subtext0);
+  color: var(--secondary-text);
 }
 
 /* ==========================================================================
@@ -527,16 +570,16 @@ body {
   gap: 8px;
   font-size: 11.5px;
   font-weight: 700;
-  color: var(--subtext0);
+  color: var(--secondary-text);
   margin-bottom: 14px;
 }
 
 .playback-status {
-  color: var(--peach);
+  color: var(--peach-text);
 }
 
 .playback-status.is-playing {
-  color: var(--green);
+  color: var(--green-text);
 }
 
 /* The status label, and in Simulator a green tag beside it, kept on one line
@@ -556,7 +599,7 @@ body {
   border: 1px solid var(--green);
   border-radius: var(--radius-full);
   padding: 1px 8px;
-  color: var(--green);
+  color: var(--green-text);
   font-size: 10px;
   font-weight: 700;
 }
@@ -573,7 +616,7 @@ body {
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-full);
   padding: 3px 10px;
-  color: var(--teal);
+  color: var(--teal-text);
   font-size: 11px;
   font-weight: 600;
   max-width: 210px;
@@ -877,7 +920,7 @@ body {
   min-height: 1.45em;
   font-size: 14px;
   font-weight: 600;
-  color: var(--subtext0);
+  color: var(--secondary-text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -885,7 +928,7 @@ body {
 
 /* A blocking condition's message: the title says what, the artist line in red */
 .track-artist.is-error {
-  color: var(--red);
+  color: var(--red-text);
 }
 
 /* ==========================================================================
@@ -963,7 +1006,7 @@ body {
 .card-sub-meta {
   font-size: 11px;
   font-weight: 600;
-  color: var(--subtext0);
+  color: var(--secondary-text);
 }
 
 .progress-well {
@@ -1064,7 +1107,7 @@ body {
   border-radius: var(--radius-xs);
   background: var(--well-bg);
   border: 1px solid var(--glass-border);
-  color: var(--subtext0);
+  color: var(--secondary-text);
 }
 
 /* Primary Play/Pause key: solid mauve with a specular rim and mauve glow */
@@ -1141,7 +1184,7 @@ body {
   padding: 0 4px;
   font-size: 11px;
   font-weight: 600;
-  color: var(--red);
+  color: var(--red-text);
 }
 
 .failure-note[hidden] {
@@ -1202,7 +1245,7 @@ body {
 
 /* Muted: a red border, and the muted icon in place of the speaker. */
 .vol-mute-btn[aria-pressed="true"] {
-  color: var(--red);
+  color: var(--red-text);
   border-color: var(--red);
 }
 
@@ -1229,7 +1272,7 @@ body {
   font-family: var(--font-mono);
   font-size: 8.5px;
   font-weight: 700;
-  color: var(--subtext0);
+  color: var(--secondary-text);
   line-height: 1;
 }
 
@@ -1334,7 +1377,7 @@ body {
   font-size: 11.5px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  color: var(--mauve);
+  color: var(--mauve-text);
   background: var(--well-bg);
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-sm);
@@ -1344,12 +1387,16 @@ body {
 }
 
 .vol-readout.is-muted {
-  color: var(--red);
+  color: var(--red-text);
 }
 
-/* Pending wins: the level under the hand stays peach until a poll confirms it. */
+/* Pending wins: the level under the hand stays peach, and underlined with
+   dots so the color is not its only sign, until a poll confirms it. */
 .vol-readout.is-pending {
-  color: var(--peach);
+  color: var(--peach-text);
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 3px;
 }
 
 /* Disabled: 40% opacity, no hover or press, not-allowed cursor; the cap
@@ -1382,7 +1429,7 @@ body {
   margin-top: var(--space-2);
   font-size: 11px;
   font-weight: 600;
-  color: var(--subtext0);
+  color: var(--secondary-text);
 }
 
 .vol-helper[hidden] {
@@ -1456,12 +1503,12 @@ body {
   border: 1px solid var(--glass-border);
   display: grid;
   place-items: center;
-  color: var(--subtext0);
+  color: var(--secondary-text);
   flex-shrink: 0;
 }
 
 .device-card[aria-pressed="true"] .device-icon-box {
-  color: var(--mauve);
+  color: var(--mauve-text);
   border-color: var(--mauve);
 }
 
@@ -1484,7 +1531,7 @@ body {
   display: block;
   font-size: 10px;
   font-weight: 600;
-  color: var(--subtext0);
+  color: var(--secondary-text);
   margin-top: 1px;
   white-space: nowrap;
   overflow: hidden;
@@ -1492,14 +1539,14 @@ body {
 }
 
 .device-card[aria-pressed="true"] .device-meta {
-  color: var(--green);
+  color: var(--green-text);
   font-weight: 700;
 }
 
 /* Restricted: the lock glyph in place of the LED. */
 .device-lock {
   display: inline-flex;
-  color: var(--subtext0);
+  color: var(--secondary-text);
   flex-shrink: 0;
 }
 
@@ -1534,7 +1581,7 @@ body {
   padding: 14px 12px;
   text-align: center;
   font-size: 12px;
-  color: var(--subtext0);
+  color: var(--secondary-text);
 }
 
 /* ==========================================================================
@@ -1543,7 +1590,9 @@ body {
    turns when the drawer opens. The drawer unfolds under it: the mode switch,
    whose pressed button is green, or mauve for Live, and Sync, with the status
    banner under them, then Last Payload, beside them from 840px. It is inert
-   while closed.
+   while closed. The well around them clips nothing, so the bar's focus ring
+   shows whole: the bar takes the well's inner radius instead, its bottom
+   corners square while the drawer is open under it.
    ========================================================================== */
 .sys-dock-wrapper {
   margin-top: 14px;
@@ -1551,7 +1600,6 @@ body {
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-dock);
   box-shadow: var(--well-shadow);
-  overflow: hidden;
 }
 
 @media (min-width: 840px) {
@@ -1569,6 +1617,7 @@ body {
   gap: 10px;
   background: var(--glass-control-bg);
   border: none;
+  border-radius: calc(var(--radius-dock) - 1px);
   box-shadow: var(--specular-rim);
   padding: 10px 14px;
   min-height: 44px;
@@ -1585,6 +1634,8 @@ body {
 
 .sys-dock-bar[aria-expanded="true"] {
   border-bottom: 1px solid var(--glass-border);
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
 }
 
 .sys-dock-left {
@@ -1597,7 +1648,7 @@ body {
 }
 
 .sys-prompt-icon {
-  color: var(--mauve);
+  color: var(--mauve-text);
   flex-shrink: 0;
 }
 
@@ -1619,11 +1670,11 @@ body {
   padding: 2px 9px;
   font-size: 10.5px;
   font-weight: 700;
-  color: var(--green);
+  color: var(--green-text);
 }
 
 .dock-mode-pill.live {
-  color: var(--mauve);
+  color: var(--mauve-text);
   border-color: var(--mauve);
 }
 
@@ -1638,22 +1689,22 @@ body {
 }
 
 .dock-status-pill.warn {
-  color: var(--peach);
+  color: var(--peach-text);
 }
 
 .dock-status-pill.err {
-  color: var(--red);
+  color: var(--red-text);
 }
 
 .dock-chevron {
-  color: var(--subtext0);
+  color: var(--secondary-text);
   transition: transform 0.28s var(--ease-tactile);
   flex-shrink: 0;
 }
 
 .sys-dock-bar[aria-expanded="true"] .dock-chevron {
   transform: rotate(180deg);
-  color: var(--mauve);
+  color: var(--mauve-text);
 }
 
 .telemetry-drawer {
@@ -1666,6 +1717,8 @@ body {
   grid-template-rows: 1fr;
 }
 
+/* Clipped while it unfolds; the split's padding leaves the focus rings of
+   the controls inside it room. */
 .telemetry-drawer-inner {
   overflow: hidden;
 }
@@ -1718,7 +1771,7 @@ body {
 .mode-btn {
   border: none;
   background: transparent;
-  color: var(--subtext0);
+  color: var(--secondary-text);
   font-family: inherit;
   font-size: 11px;
   font-weight: 700;
@@ -1731,12 +1784,12 @@ body {
 
 .mode-btn[aria-pressed="true"] {
   background: var(--glass-control-bg);
-  color: var(--green);
+  color: var(--green-text);
   box-shadow: var(--control-shadow);
 }
 
 .mode-btn-live[aria-pressed="true"] {
-  color: var(--mauve);
+  color: var(--mauve-text);
 }
 
 .sync-btn {
@@ -1786,7 +1839,7 @@ body {
 
 .api-status-banner.err {
   border-left-color: var(--red);
-  color: var(--red);
+  color: var(--red-text);
 }
 
 .banner-text {
@@ -1795,7 +1848,7 @@ body {
 
 .banner-last-error {
   margin: 6px 0 0;
-  color: var(--red);
+  color: var(--red-text);
   font-weight: 600;
 }
 
@@ -1813,7 +1866,7 @@ body {
   gap: 4px 8px;
   font-size: 11px;
   font-weight: 700;
-  color: var(--subtext0);
+  color: var(--secondary-text);
 }
 
 .json-route-tag {
@@ -1847,20 +1900,20 @@ body {
 }
 
 .json-str {
-  color: var(--green);
+  color: var(--green-text);
 }
 
 .json-num {
-  color: var(--peach);
+  color: var(--peach-text);
 }
 
 .json-bool {
-  color: var(--mauve);
+  color: var(--mauve-text);
   font-weight: 700;
 }
 
 .json-null {
-  color: var(--mauve);
+  color: var(--mauve-text);
 }
 
 /* ==========================================================================
@@ -1896,33 +1949,14 @@ body {
 }
 
 /* ==========================================================================
-   Reduced motion: state changes appear at once
+   Reduced motion: state changes appear at once, since no element or
+   pseudo-element animates or transitions
    ========================================================================== */
 @media (prefers-reduced-motion: reduce) {
-  .vinyl-disc,
-  .viz-bar,
-  .led-green {
+  *,
+  *::before,
+  *::after {
     animation: none !important;
-  }
-
-  html,
-  body,
-  .ambient-backdrop,
-  .console-chassis,
-  .theme-pill-btn,
-  .vinyl-carriage,
-  .stage-glow,
-  .progress-fill,
-  .hw-toast,
-  .hw-key,
-  .vol-mute-btn,
-  .device-card,
-  .led,
-  .telemetry-drawer,
-  .dock-chevron,
-  .sys-dock-bar,
-  .mode-btn,
-  .sync-btn {
     transition: none !important;
   }
 }

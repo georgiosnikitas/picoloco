@@ -1,8 +1,9 @@
 // The transport keys' rules (AD-4, AD-5, EXPERIENCE.md transport keys): what
 // each key sends and when it may, what a press compares later snapshots
-// with, how a snapshot settles a pending command, and the copy for each
-// outcome. Pure apart from postCommand() and sendCommand(), so the rules can
-// be tested without a browser.
+// with, how a snapshot settles a pending command, the copy for each outcome,
+// and the announcement of a track changed elsewhere. Pure apart from
+// postCommand() and sendCommand(), so the rules can be tested without a
+// browser.
 
 import { elapsedMs } from "./progress.mjs";
 import { activeDevice } from "./snapshot.mjs";
@@ -151,6 +152,26 @@ export function confirmedText(kind, snapshot) {
   }
 }
 
+// What the toast announces for a track changed elsewhere: "Now playing
+// <title> by <artist>", or "Now playing <title>" without an artist, when
+// `next`, playing or paused, has a track with a title whose trackKey()
+// differs from that of `previous`, the snapshot before it in this mode,
+// which may have had no track. Null otherwise, and when `previous` is null,
+// as for a mode's first snapshot.
+export function nowPlayingText(previous, next) {
+  const status = next?.status;
+  const track = next?.track ?? null;
+  const title = track?.title;
+  if (previous === null || (status !== "playing" && status !== "paused") || typeof title !== "string" || title === "") {
+    return null;
+  }
+  if (trackKey(track) === trackKey(previous.track ?? null)) {
+    return null;
+  }
+  const artist = typeof track.artist === "string" ? track.artist : "";
+  return artist === "" ? `Now playing ${title}` : `Now playing ${title} by ${artist}`;
+}
+
 // The Latin letter a keydown types, lower-cased: its key when that is a–z,
 // else, when it types a letter of another script, as on a Greek or Cyrillic
 // layout, the letter of the physical key its code names; otherwise "".
@@ -169,8 +190,9 @@ function letterOf(event) {
 // auto-repeat, and while typing in a form field or editable element; Space
 // also while a button has focus, since that button's own click handles it,
 // and the arrows while an element with role="slider" has focus, since the
-// focused fader owns them. M and T still work while a button or the fader
-// has focus.
+// focused fader owns them, unless it is aria-disabled="true": a fader that
+// can't be used leaves them to Previous and Next. M and T still work while a
+// button or the fader has focus.
 export function shortcutFor(event, focused) {
   if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) {
     return null;
@@ -182,7 +204,7 @@ export function shortcutFor(event, focused) {
   if (event.code === "Space" || event.key === " ") {
     return tag === "BUTTON" ? null : "playPause";
   }
-  const slider = focused?.getAttribute?.("role") === "slider";
+  const slider = focused?.getAttribute?.("role") === "slider" && focused.getAttribute("aria-disabled") !== "true";
   if (event.key === "ArrowLeft") {
     return slider ? null : "prev";
   }

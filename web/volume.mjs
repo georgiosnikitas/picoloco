@@ -9,6 +9,8 @@ import { TRANSPORT_COPY } from "./transport.mjs";
 
 export const VOLUME_COPY = Object.freeze({
   unavailable: "—",
+  // The slider's value text while volume is unavailable.
+  notAvailable: "Not available",
   muted: "Muted",
   helper: "Volume not available on this device.",
   level: (percent) => `Volume ${percent}%`,
@@ -99,8 +101,12 @@ export function readoutText(level) {
   return level === 0 ? VOLUME_COPY.muted : `${level}%`;
 }
 
-// The slider's aria-valuetext for `level`.
+// The slider's aria-valuetext for `level`, or for null while volume is
+// unavailable, so a screen reader never hears a number then.
 export function valueText(level) {
+  if (level === null) {
+    return VOLUME_COPY.notAvailable;
+  }
   return level === 0 ? VOLUME_COPY.muted : `${level} percent`;
 }
 

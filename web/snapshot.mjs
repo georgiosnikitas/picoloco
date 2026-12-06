@@ -1,6 +1,7 @@
 // What the Now Playing stage and the header's LED show for a v1 /api/state
-// snapshot (AD-5, EXPERIENCE.md state patterns). Pure, so the copy and status
-// rules can be tested without a browser.
+// snapshot (AD-5, EXPERIENCE.md state patterns), and what the toast
+// announces as the stage begins to show a failure. Pure, so the copy and
+// status rules can be tested without a browser.
 
 export const COPY = Object.freeze({
   nowPlaying: "Now Playing",
@@ -110,4 +111,17 @@ export function activeDevice(snapshot) {
 // What a restricted device's artist line and a tap on its card say.
 export function restrictedText(name) {
   return `${name} can't be controlled from here.`;
+}
+
+// What the toast announces as the stage begins to show a failure, from
+// `before`, the view the stage showed, to `after`, the one it shows now,
+// both viewOf() results: "<title>. <artist>" when `after` shows failure
+// lines that `before` did not, else null. So the same lines are announced
+// once, however many reads repeat them, and a failure that turns into
+// another is announced again.
+export function blockingText(before, after) {
+  if (!after.error || (before.error && before.title === after.title && before.artist === after.artist)) {
+    return null;
+  }
+  return `${after.title}. ${after.artist}`;
 }

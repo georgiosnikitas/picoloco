@@ -414,10 +414,20 @@ says `Paused`.
   device cards included, is disabled. The console asks again 2.5 seconds
   later, then waits twice as long after each further failure, 5, 10 and 20
   seconds, up to 30; `↻ Sync`, or showing the tab again, asks at once. The
-  first state that arrives says `Back online` at the bottom of the page.
+  first state that arrives says `Back online` at the bottom of the page,
+  unless it is one of the other two failures, which the message names
+  instead (see below).
 - When the active output is one Spotify won't let PicoLoco control, the
   artist line says `<name> can't be controlled from here.` under the usual
   title, and the transport keys, mute and the fader are disabled.
+
+As the lines turn to one of the three failures in red, the message at the
+bottom of the page says them too, in one sentence, such as `Can't reach
+picoloco. Check the Wi-Fi. Retrying…` or `Spotify needs re-authorizing.
+George has to update the Pico.`, even as the first state after a load, in
+place of `Connected to Live Pico API`. It says it once: reads that show the
+same lines again add nothing, while a failure that turns into another of
+the three is said again.
 
 When Spotify asks the Pico to slow down (`rate_limited`), the track stays
 on screen, the message at the bottom says `Spotify asked us to slow down —
@@ -463,7 +473,9 @@ Below the controls, the Volume card shows the active output's volume, such
 as `74%`, or `Muted` at 0, with a mute key and a fader. Drag the fader, or
 focus it with Tab and press `←` or `↓` for 5% less, `→` or `↑` for 5% more,
 `Home` for 0 and `End` for 100; while the fader has focus, the arrows move it
-instead of pressing Previous or Next, and a drag leaves it unfocused. Click
+instead of pressing Previous or Next, and a drag leaves it unfocused. Once
+the volume can't be set, a fader that still has focus leaves `←` and `→`
+to Previous and Next again, as it can't be moved then. Click
 the mute key, or press `M`, to mute: muting sets the volume to 0, and
 unmuting goes back to the level before, or to 50% when the console knows
 none, as when it was opened on a muted output. `M` works wherever focus is,
@@ -471,7 +483,8 @@ except in a form field, with Ctrl, Cmd or Alt held, or when it repeats, and
 it does nothing in the middle of a drag. The fader and the number follow
 your hand or the keys at once, and the console sends the level to the Pico
 120 milliseconds after you stop, and at once when you let go or mute. The
-number stays peach, and a mute key you pressed keeps a peach border, until a
+number stays peach and underlined with dots, and a mute key you pressed
+keeps a peach border, until a
 later poll shows Spotify at that level; then the number turns mauve, or red
 for `Muted`, and a mute or unmute is confirmed at the bottom of the page with
 `Muted` or `Volume <n>%`. A newer change on the same console replaces the
@@ -481,7 +494,8 @@ reports and the message at the bottom says why, as in `Volume change didn't
 go through — Spotify can't set this device's volume.`, or begins `Mute
 didn't go through` or `Unmute didn't go through`; a volume failure leaves the
 note under the controls alone. Whenever the volume can't be set, the number
-reads `—`, the fader and the mute key are disabled, and a line under them
+reads `—`, the fader and the mute key are disabled, a screen reader hears
+the fader's value as `Not available`, and a line under them
 says `Volume not available on this device.`: before the first state arrives,
 with no active output or a restricted one, when the active output can't have
 its volume set or reports none, whenever the state's `status` is anything
@@ -516,7 +530,8 @@ was, and the output that was playing stays `Active`. A click on the active
 card, or on the one already connecting, does nothing, and one on another
 card replaces the switch in progress. A restricted card shows a lock instead
 of a light, and a click on it only says `<name> can't be controlled from
-here.` The cards can't be used while the Pico is offline, rate limited or
+here.` A screen reader hears it as unavailable, described by that same
+sentence. The cards can't be used while the Pico is offline, rate limited or
 not authorized, or while the console can't reach it. While the Pico is not
 authorized or not provisioned, the card shows no line and no count: it lists
 nothing then, and opening Spotify somewhere would not help.
@@ -536,13 +551,15 @@ and `Last Payload` (see below). Every load
 starts in Live, where the console shows the Pico's state and its controls
 act on Spotify through the Pico: the dock's pill says `Live` in mauve, and
 once the first state arrives the message at the bottom says `Connected to
-Live Pico API`. Simulator is a demo that runs inside the page: the console
-talks to a pretend Pico with four demo tracks and six demo outputs, starting
-on `Pneuma` by `Tool`, playing on `MacBook Pro M4` at 74%. Every control
-works as in Live, with the same pending and confirmation steps, but nothing
-reaches the Pico or Spotify. In Simulator the dock's pill says `Simulator`
-in green, a `Simulator` tag sits beside the status label so nobody mistakes
-it for real playback, and the message says `Simulator mode active`.
+Live Pico API`, unless that state is one of the three failures, which the
+message names instead. Simulator is a demo that runs inside the page: the
+console talks to a pretend Pico with four demo tracks and six demo outputs,
+starting on `Pneuma` by `Tool`, playing on `MacBook Pro M4` at 74%. Every
+control works as in Live, with the same pending and confirmation steps, but
+nothing reaches the Pico or Spotify. In Simulator the dock's pill says
+`Simulator` in green, a `Simulator` tag sits beside the status label so
+nobody mistakes it for real playback, and the message says `Simulator mode
+active`.
 Switching either way quietly drops whatever the old mode had in progress, a
 state request, a command, a switch of output, a volume change or a drag, and
 clears the failure note, the message at the bottom and the drawer's last
@@ -555,10 +572,11 @@ Spotify straight away (`POST /api/sync`), then reads the state; in Simulator
 it asks the pretend Pico the same way. When a read is already on its way,
 Sync waits for that one instead, and pressing it again while it waits does
 nothing more. Once the state arrives the message says `Synced with
-picoloco.local`, or in Simulator `State refreshed`; without it, `Sync didn't
-go through — <reason>`, such as `PicoLoco didn't answer.` A Sync's own read
-usually shows the Pico's state from just before its polls finish; what they
-fetched shows on the next read, about 2.5 seconds later.
+picoloco.local`, or in Simulator `State refreshed`, unless that state begins
+one of the three failures, which the message names instead; without it,
+`Sync didn't go through — <reason>`, such as `PicoLoco didn't answer.` A
+Sync's own read usually shows the Pico's state from just before its polls
+finish; what they fetched shows on the next read, about 2.5 seconds later.
 
 Beside the mode pill, the dock's status pill shows the console's last
 exchange with the Pico, of any kind: `Connecting…` before the first, then
@@ -585,8 +603,11 @@ preset and flash the new UF2. In Simulator it says that nothing is sent to
 picoloco.local. Below it, `Last error: <text>` keeps the last thing that went
 wrong after its message at the bottom has gone: the text of any red message,
 the first of a run of failed reads, as `GET /api/state failed: no answer.`,
-or `The Pico reported <status>.` when one of those four statuses begins. A
-success never clears it; only switching modes does.
+or `The Pico reported <status>.` when one of those four statuses begins. The
+red message that names a failure on the main surface as it begins, such as
+`Can't reach picoloco. Check the Wi-Fi. Retrying…`, is not kept there: the
+drawer keeps the detail behind it instead. A success never clears it; only
+switching modes does.
 
 `Last Payload`, beside the banner on screens 840 pixels wide or wider and
 under it on narrower ones, shows the last body the console read from the
@@ -596,7 +617,39 @@ in green, numbers in peach, and `true`, `false` and `null` in mauve, and
 scrolls inside its box. Only a body the console reads appears there, so a
 read of the state that gets an error status, or no answer, leaves the last
 one. Screen readers skip the status pill, and announce none of the drawer's
-changes: the banner and `Last Payload` change quietly.
+changes: the banner and `Last Payload` change quietly. They know the box as
+the `Last Payload` region, which Tab reaches while the drawer is open, so it
+scrolls from the keyboard too.
+
+The console can be used from the keyboard alone. Tab goes through the
+controls in reading order: the theme button; the transport keys and the mute
+key while they work, the fader while the volume can be set, and the device
+cards while an output can be picked, restricted ones included; then the
+`Debug` dock and, while the drawer is open, `Live Pico API`, `Simulator`,
+`↻ Sync` and `Last Payload`. Whatever has keyboard focus shows a 2-pixel
+ring around it in the theme's focus color, lavender in Macchiato and a
+darker blue in Latte; a click or a tap shows none. Screen readers hear each
+control's name and state, such as whether Play/Pause plays or pauses, a key
+is waiting for Spotify, or mute is on, and the message at the bottom of the
+page is the one part of the page they announce as it changes. Besides what
+it says of this console's own actions and mode, it says a failure on the
+main surface as it begins and `Back online` as it ends (see above), and
+`Now playing <title> by <artist>`, or `Now playing <title>` without an
+artist, when the track changes without this console asking, as when someone
+skips on their own phone or a track ends. That last message waits its turn:
+it is not said with the first state after a load or a switch of modes, nor
+when the message already says something else for the same state, nor while
+one of this console's commands or switches of output is still waiting. Once
+a message has gone, it is emptied, so a screen reader finds nothing stale
+there and hears the same message again the next time it comes. When the
+system asks for reduced motion, nothing on the page moves: the vinyl neither
+slides nor spins, the bars and lights stay still, and the keys, the drawer,
+the message, the progress bar and theme switches change at once. Latte draws
+text in a status color, and secondary text, darker than the palette's own
+hues, so they read well on its light glass, while the lights, borders and
+glows keep the palette; the drawer's JSON keys and route tag keep their
+lavender and pink. Everything you can tap or click is at least 44
+pixels each way, except the drawer's mode buttons and `↻ Sync`.
 
 Each open console asks the Pico for the current state about every 2.5
 seconds, each time after the previous answer arrived, and once more straight

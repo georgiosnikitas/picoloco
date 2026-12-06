@@ -1,4 +1,4 @@
-// The console's browser rows (stories 1.6 to 1.13), run by ctest as
+// The console's browser rows (stories 1.6 to 1.14), run by ctest as
 // `web_console` with `node --test`. The console runs against a small fake
 // DOM, fake timers and a fake fetch, so no browser is needed.
 
@@ -8,7 +8,16 @@ import test from "node:test";
 import vm from "node:vm";
 
 import { SAMPLE_SIZE, ambientOf, backdropImage, sampleArtwork } from "../../web/ambient.mjs";
-import { FETCH_TIMEOUT_MS, POLL_DELAY_MS, STATE_URL, TICK_MS, TOAST_MS, createConsole, fetchSnapshot } from "../../web/app.mjs";
+import {
+  FETCH_TIMEOUT_MS,
+  POLL_DELAY_MS,
+  STATE_URL,
+  TICK_MS,
+  TOAST_MS,
+  TOAST_SLIDE_OUT_MS,
+  createConsole,
+  fetchSnapshot,
+} from "../../web/app.mjs";
 import { DESIGNS, PALETTES, accentRgb, coverDataUri, coverKey, coverSvg, designFor, fnv1a32 } from "../../web/cover.mjs";
 import {
   DIAG_COPY,
@@ -50,7 +59,7 @@ import {
   unreachableSnapshot,
 } from "../../web/recovery.mjs";
 import { createSimulator } from "../../web/simulator.mjs";
-import { COPY, activeDevice, restrictedText as stageRestrictedText, viewOf } from "../../web/snapshot.mjs";
+import { COPY, activeDevice, blockingText, restrictedText as stageRestrictedText, viewOf } from "../../web/snapshot.mjs";
 import { THEME_STORAGE_KEY, loadTheme, otherTheme, saveTheme, themeLabel, themeOf } from "../../web/theme.mjs";
 import {
   COMMAND_TIMEOUT_MS,
@@ -62,6 +71,7 @@ import {
   confirmedText,
   eligibility,
   failureText,
+  nowPlayingText,
   outcomeOf,
   playPauseFace,
   playPauseKind,
@@ -327,6 +337,7 @@ function fakeDocument() {
     ["aria-label", "Volume level"],
     ["aria-valuemin", "0"],
     ["aria-valuemax", "100"],
+    ["aria-valuetext", "Not available"],
     ["aria-disabled", "true"],
     ["aria-describedby", "volHelper"],
   ]) {
@@ -554,6 +565,24 @@ function dismissToast(el) {
   el.toastText.textContent = "";
   el.toastLed.className = "";
   el.hwToast.classes.delete("visible");
+}
+
+// Each text written to the toast from now on, in order; emptying it adds
+// none. Of several written in one turn, a screen reader hears only the last.
+function toastsShown(el) {
+  const shown = [];
+  let text = el.toastText.textContent;
+  Object.defineProperty(el.toastText, "textContent", {
+    configurable: true,
+    get: () => text,
+    set: (value) => {
+      text = value;
+      if (value !== "") {
+        shown.push(value);
+      }
+    },
+  });
+  return shown;
 }
 
 function shows(el) {
@@ -1543,16 +1572,31 @@ test("app.mjs's own bootstrap keeps the theme in the window's storage, survives 
   });
 });
 
-test("Latte redefines every theme token, and every var() without a fallback names a defined or registered property", () => {
-  const css = readFileSync(new URL("console.css", WEB_DIR), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+// console.css without its comments.
+function stylesheet() {
+  return readFileSync(new URL("console.css", WEB_DIR), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+}
+
+// The custom properties each theme's block of console.css declares, by name.
+function themeBlocks(css = stylesheet()) {
   const block = (selector) => {
     const start = css.indexOf(`\n${selector} {`);
     assert.ok(start >= 0, selector);
     return css.slice(start, css.indexOf("\n}", start));
   };
   const declared = (source) => new Map([...source.matchAll(/(--[\w-]+)\s*:\s*([^;]*);/g)].map(([, name, value]) => [name, value.trim()]));
-  const macchiato = declared(block(":root"));
-  const latte = declared(block(':root[data-theme="latte"]'));
+  return { macchiato: declared(block(":root")), latte: declared(block(':root[data-theme="latte"]')) };
+}
+
+// DESIGN.md's colors, by name.
+function designColors() {
+  const design = readFileSync(new URL("../../docs/planning-artifacts/ux-designs/ux-picoloco-2026-11-29/DESIGN.md", import.meta.url), "utf8");
+  return new Map([...design.matchAll(/^  ([\w-]+): '(#[0-9a-f]{6})'$/gm)].map(([, name, value]) => [name, value]));
+}
+
+test("Latte redefines every theme token, and every var() without a fallback names a defined or registered property", () => {
+  const css = stylesheet();
+  const { macchiato, latte } = themeBlocks(css);
   const themeIndependent = /^--(radius|space|motion)-|^--(chassis-max|chassis-max-wide|sleeve-size|font-sans|font-mono|ease-tactile)$/;
   const themeTokens = [...macchiato.keys()].filter((name) => !themeIndependent.test(name));
   assert.deepEqual([...latte.keys()].sort(), themeTokens.sort());
@@ -1562,8 +1606,7 @@ test("Latte redefines every theme token, and every var() without a fallback name
   }
 
   // DESIGN.md's palette, crust to pink and play-hover, and each -latte sibling.
-  const design = readFileSync(new URL("../../docs/planning-artifacts/ux-designs/ux-picoloco-2026-11-29/DESIGN.md", import.meta.url), "utf8");
-  const colors = new Map([...design.matchAll(/^  ([\w-]+): '(#[0-9a-f]{6})'$/gm)].map(([, name, value]) => [name, value]));
+  const colors = designColors();
   const palette = ["crust", "mantle", "base", "surface1", "surface2", "overlay0", "subtext0", "subtext1", "text",
     "lavender", "teal", "green", "peach", "red", "mauve", "pink", "play-hover"];
   for (const name of palette) {
@@ -1582,6 +1625,94 @@ test("Latte redefines every theme token, and every var() without a fallback name
   for (const name of used) {
     assert.ok(defined.has(name) || registered.has(name), name);
   }
+});
+
+// WCAG's contrast ratio of two #rrggbb colors.
+function contrast(first, second) {
+  const luminance = (hex) => {
+    const [r, g, b] = [1, 3, 5]
+      .map((at) => Number.parseInt(hex.slice(at, at + 2), 16) / 255)
+      .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [lighter, darker] = [luminance(first), luminance(second)].sort((a, b) => b - a);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+test("each theme's text and focus-ring tokens are DESIGN.md's, and read on its crust, mantle and base", () => {
+  const { macchiato, latte } = themeBlocks();
+  const colors = designColors();
+  // Each token's Macchiato and Latte color in DESIGN.md.
+  const tokens = {
+    "--green-text": ["green", "green-text-latte"],
+    "--peach-text": ["peach", "peach-text-latte"],
+    "--teal-text": ["teal", "teal-text-latte"],
+    "--mauve-text": ["mauve", "mauve-text-latte"],
+    "--red-text": ["red", "red-text-latte"],
+    "--secondary-text": ["subtext0", "subtext1-latte"],
+    "--focus-ring": ["lavender", "focus-ring-latte"],
+  };
+  for (const [token, [dark, light]] of Object.entries(tokens)) {
+    assert.ok(colors.has(dark) && colors.has(light), token);
+    assert.equal(macchiato.get(token), colors.get(dark), token);
+    assert.equal(latte.get(token), colors.get(light), token);
+  }
+  // Text needs 4.5:1, the ring 3:1.
+  for (const [theme, tokensOf] of [["macchiato", macchiato], ["latte", latte]]) {
+    for (const token of Object.keys(tokens)) {
+      const minimum = token === "--focus-ring" ? 3 : 4.5;
+      for (const surface of ["--crust", "--mantle", "--base"]) {
+        const ratio = contrast(tokensOf.get(token), tokensOf.get(surface));
+        assert.ok(ratio >= minimum, `${theme} ${token} on ${surface}: ${ratio.toFixed(2)}:1`);
+      }
+    }
+  }
+});
+
+test("text is colored only by the text tokens, which nothing else takes", () => {
+  const declarations = [...stylesheet().matchAll(/([-\w]+)\s*:\s*([^;{}]*);/g)].map(([, property, value]) => [property, value.trim()]);
+  const colors = declarations.filter(([property]) => property === "color").map(([, value]) => value);
+  assert.ok(colors.length > 40);
+  for (const value of colors) {
+    assert.doesNotMatch(value, /var\(--(green|peach|teal|mauve|red|subtext0)\)/, `color: ${value}`);
+  }
+  // Backgrounds, borders, shadows, fills, LEDs and gradients keep the palette.
+  const textToken = /var\(--((green|peach|teal|mauve|red)-text|secondary-text)\)/;
+  for (const [property, value] of declarations) {
+    if (textToken.test(value)) {
+      assert.equal(property, "color", `${property}: ${value}`);
+    }
+  }
+});
+
+test("one themed ring shows keyboard focus, nothing removes or clips it, and reduced motion stops everything", () => {
+  const css = stylesheet();
+  const rule = (selector) => {
+    const start = css.indexOf(`\n${selector} {`);
+    assert.ok(start >= 0, selector);
+    return css.slice(start, css.indexOf("\n}", start));
+  };
+  assert.match(css, /\n:focus-visible \{\s*outline: 2px solid var\(--focus-ring\);\s*outline-offset: 2px;\s*\}/);
+  assert.equal(css.match(/outline:/g).length, 1, "the one ring");
+  // Opacity would dim the ring too, so a dimmed control shows at full strength while it has focus.
+  assert.match(
+    css,
+    /\n\.device-card\[aria-disabled="true"\]:focus-visible,\s*\.fader-housing\.is-disabled:focus-within \{\s*opacity: 1;\s*\}/,
+  );
+  assert.doesNotMatch(css, /outline(-style|-width)?\s*:\s*(none|0)\b/);
+  // The dock's well no longer clips the bar's ring; the bar keeps the look.
+  assert.doesNotMatch(rule(".sys-dock-wrapper"), /overflow/);
+  assert.match(rule(".sys-dock-bar"), /\n  border-radius: calc\(var\(--radius-dock\) - 1px\);/);
+  assert.match(rule('.sys-dock-bar[aria-expanded="true"]'), /border-bottom-left-radius: 0;\s*border-bottom-right-radius: 0;/);
+  // A pending readout is dotted as well as peach.
+  assert.match(rule(".vol-readout.is-pending"), /text-decoration-line: underline;\s*text-decoration-style: dotted;\s*text-underline-offset: 3px;/);
+  assert.match(
+    css,
+    /@media \(prefers-reduced-motion: reduce\) \{\s*\*,\s*\*::before,\s*\*::after \{\s*animation: none !important;\s*transition: none !important;\s*\}\s*\}/,
+  );
+  assert.equal(css.match(/prefers-reduced-motion/g).length, 1);
+  // The toast empties once its slide-out is over.
+  assert.equal(themeBlocks(css).macchiato.get("--motion-toast"), `${TOAST_SLIDE_OUT_MS / 1000}s`);
 });
 
 // --- Transport keys -----------------------------------------------------------
@@ -2303,22 +2434,46 @@ test("each device gets a card in snapshot order with its icon, name, meta and LE
   assert.equal(info.children[1].className, "device-meta");
 });
 
-test("a restricted card is aria-disabled and described by its Restricted meta line", async () => {
-  const { el } = await started(LISTED);
+test("a restricted card is aria-disabled and described by a hidden line saying it can't be controlled from here", async () => {
+  const kitchenOnly = { ...KITCHEN, name: "Kitchen" };
+  const { el, env } = await started(snapshot({ devices: [SPEAKER, PHONE, kitchenOnly] }));
   const kitchen = cards(el)[2];
+  const described = (card) => {
+    const id = card.getAttribute("aria-describedby");
+    const parts = [...card.walk()].filter((part) => id !== null && part.id === id);
+    assert.ok(parts.length <= 1);
+    return parts.length === 0 ? null : { text: parts[0].textContent, hidden: parts[0].hidden };
+  };
   assert.equal(kitchen.getAttribute("aria-disabled"), "true");
-  const describedBy = kitchen.getAttribute("aria-describedby");
-  assert.ok(describedBy, "the card has a description");
-  const description = [...kitchen.walk()].filter((part) => part.id === describedBy);
-  assert.equal(description.length, 1);
-  assert.equal(description[0].textContent, "Restricted");
+  assert.deepEqual(described(kitchen), { text: "Kitchen can't be controlled from here.", hidden: true });
+  // The card shows and is named as before: its name and Restricted.
+  assert.deepEqual(face(kitchen), {
+    icon: DEVICE_ICONS.speaker,
+    name: "Kitchen",
+    meta: "Restricted",
+    led: null,
+    lock: true,
+    pressed: "false",
+    busy: null,
+    disabled: false,
+  });
+  assert.equal(kitchen.children[1].children.length, 2, "the line is no part of the name");
   // Ids are unique, and only a restricted card has the two attributes.
-  const ids = cards(el).map((card) => card.children[1].children[1].id);
+  const ids = cards(el).map((card) => card.children[4].id);
   assert.equal(new Set(ids).size, ids.length);
   for (const card of cards(el).slice(0, 2)) {
     assert.equal(card.hasAttribute("aria-disabled"), false);
-    assert.equal(card.hasAttribute("aria-describedby"), false);
+    assert.equal(described(card), null);
   }
+
+  // The line follows the name, and goes with the restriction.
+  env.replies.push(answers(snapshot({ devices: [SPEAKER, PHONE, { ...kitchenOnly, name: "Kitchen Radio" }] })));
+  await nextPoll(env);
+  assert.deepEqual(described(kitchen), { text: "Kitchen Radio can't be controlled from here.", hidden: true });
+  env.replies.push(answers(snapshot({ devices: [SPEAKER, PHONE, { ...kitchenOnly, restricted: false }] })));
+  await nextPoll(env);
+  assert.equal(kitchen.hasAttribute("aria-disabled"), false);
+  assert.equal(described(kitchen), null);
 });
 
 test("each type gets its icon, in any case, and anything else is a speaker", () => {
@@ -2759,7 +2914,7 @@ const UNAVAILABLE = Object.freeze({
   tone: "mauve",
   fill: "0%",
   disabled: true,
-  slider: { tabindex: "-1", disabled: "true", describedBy: "volHelper", now: null, text: null },
+  slider: { tabindex: "-1", disabled: "true", describedBy: "volHelper", now: null, text: "Not available" },
   helper: true,
   mute: { disabled: true, pressed: "false", busy: null },
 });
@@ -2872,15 +3027,41 @@ test("while volume is unavailable no input sends anything", async () => {
   pointer(el, "pointermove", 30);
   pointer(el, "pointerup", 30);
   el.volFader.focus();
-  for (const key of ["ArrowLeft", "ArrowRight", "ArrowUp", "Home", "End"]) {
+  for (const key of ["ArrowUp", "ArrowDown", "Home", "End"]) {
     assert.equal(doc.keydown({ key, code: key }).defaultPrevented, false, key);
   }
   assert.equal(doc.keydown({ key: "m", code: "KeyM" }).defaultPrevented, false);
   el.btnMute.click(1);
   assert.deepEqual(el.volFader.captureLog, []);
-  assert.deepEqual(commandRequests(env), [], "no volume, and no Previous or Next from the focused fader");
+  assert.deepEqual(commandRequests(env), [], "no volume, and no other command");
   assert.equal(liveTimers(env, SEND_DEBOUNCE_MS).length, 0);
   assert.deepEqual(volumeCard(el), UNAVAILABLE);
+});
+
+test("a focused fader whose volume goes away reads Not available and leaves ← and → to Previous and Next", async () => {
+  const { doc, el, env } = await startedVolume(atVolume(59));
+  el.volFader.focus();
+  env.replies.push(answers(atVolume(null)));
+  await nextPoll(env);
+  assert.equal(doc.activeElement, el.volFader, "focus stays on the fader");
+  assert.deepEqual(volumeCard(el), UNAVAILABLE);
+  assert.equal(el.volFader.hasAttribute("aria-valuenow"), false);
+  assert.deepEqual(KEY_IDS.map((id) => el[id].disabled), [false, false, false]);
+  for (const [key, url] of [["ArrowLeft", "/api/prev"], ["ArrowRight", "/api/next"]]) {
+    env.repliesTo(url).push(hangs());
+    assert.ok(doc.keydown({ key, code: key }).defaultPrevented, key);
+    assert.equal(env.requests.at(-1).url, url, key);
+  }
+  assert.deepEqual(volumeRequests(env), []);
+
+  // With the keys disabled as well, the arrows are left to the browser.
+  const idle = await startedVolume(atVolume(59));
+  idle.el.volFader.focus();
+  idle.env.replies.push(answers(snapshot({ status: "no_active_device", track: null, devices: [], volume: { supported: false, percent: null } })));
+  await nextPoll(idle.env);
+  assert.equal(idle.doc.activeElement, idle.el.volFader);
+  assert.equal(idle.doc.keydown({ key: "ArrowLeft", code: "ArrowLeft" }).defaultPrevented, false);
+  assert.deepEqual(commandRequests(idle.env), []);
 });
 
 test("a drag follows the pointer at once in peach, sends 120 ms after a pause and at release, and ends unfocused", async () => {
@@ -3421,7 +3602,7 @@ test("a send accepted during a drag keeps its command ID, so a drag that volume 
   assert.equal(liveTimers(env, UNCONFIRMED_MS).length, 0);
 });
 
-test("shortcutFor names mute for m or M and theme for t or T, and leaves the arrows to a focused slider", () => {
+test("shortcutFor names mute for m or M and theme for t or T, and leaves the arrows to a focused slider unless it is aria-disabled", () => {
   const body = { tagName: "BODY" };
   const slider = new FakeElement([], "DIV");
   slider.setAttribute("role", "slider");
@@ -3449,6 +3630,13 @@ test("shortcutFor names mute for m or M and theme for t or T, and leaves the arr
   assert.equal(shortcutFor({ key: "ArrowLeft" }, slider), null);
   assert.equal(shortcutFor({ key: "ArrowRight" }, slider), null);
   assert.equal(shortcutFor({ key: " ", code: "Space" }, slider), "playPause");
+  // A slider that can't be used leaves the arrows to Previous and Next.
+  slider.setAttribute("aria-disabled", "true");
+  assert.equal(shortcutFor({ key: "ArrowLeft" }, slider), "prev");
+  assert.equal(shortcutFor({ key: "ArrowRight" }, slider), "next");
+  assert.equal(shortcutFor({ key: "ArrowLeft", altKey: true }, slider), null);
+  slider.setAttribute("aria-disabled", "false");
+  assert.equal(shortcutFor({ key: "ArrowLeft" }, slider), null);
   const bar = new FakeElement([], "DIV");
   bar.setAttribute("role", "progressbar");
   assert.equal(shortcutFor({ key: "ArrowLeft" }, bar), "prev");
@@ -3477,7 +3665,7 @@ test("the volume rules", () => {
     assert.equal(keyLevel({ key }, 40), null, key);
   }
   assert.deepEqual([readoutText(null), readoutText(0), readoutText(74)], ["—", "Muted", "74%"]);
-  assert.deepEqual([valueText(0), valueText(74)], ["Muted", "74 percent"]);
+  assert.deepEqual([valueText(0), valueText(74), valueText(null)], ["Muted", "74 percent", "Not available"]);
   assert.deepEqual([muteTarget(40, null), muteTarget(40, 70), muteTarget(0, 40), muteTarget(0, null), muteTarget(0, 0)], [0, 0, 40, 50, 50]);
   assert.equal(volumeFailedText("volume", "x"), "Volume change didn't go through — x");
   assert.equal(volumeFailedText("mute", "x"), "Mute didn't go through — x");
@@ -3746,6 +3934,14 @@ const LIVE_VIEW = Object.freeze({ pill: "Live", mauvePill: true, live: "true", s
 const SIMULATOR_VIEW = Object.freeze({ pill: "Simulator", mauvePill: false, live: "false", simulator: "true", tag: true });
 const CONNECTED = Object.freeze({ text: "Connected to Live Pico API", led: "led led-mauve", visible: true });
 const BACK_ONLINE = Object.freeze({ text: "Back online", led: "led led-green", visible: true });
+// The announcements of a failure: the stage's lines, in a red toast.
+const UNREACHABLE_TOAST = Object.freeze({ text: "Can't reach picoloco. Check the Wi-Fi. Retrying…", led: "led led-red", visible: true });
+const NOT_RESPONDING_TOAST = Object.freeze({ text: "Spotify isn't responding. Retrying…", led: "led led-red", visible: true });
+const REAUTHORIZE_TOAST = Object.freeze({
+  text: "Spotify needs re-authorizing. George has to update the Pico.",
+  led: "led led-red",
+  visible: true,
+});
 const SIMULATOR_ACTIVE = Object.freeze({ text: "Simulator mode active", led: "led led-green", visible: true });
 const SIM_NAMES = ["MacBook Pro M4", "Living Room Sonos", "iPhone 15", "Desk Audio", "Lounge TV", "Kitchen Speaker"];
 
@@ -3780,13 +3976,15 @@ test("every load starts in Live and says Connected to Live Pico API once, after 
   assert.equal(el.btnSyncState.disabled, false);
 });
 
-test("a failed first read toasts nothing and shows the first load unreachable, and the snapshot after it says Back online instead of Connected", async () => {
+test("a failed first read announces the Pico unreachable and shows the first load unreachable, and the snapshot after it says Back online instead of Connected", async () => {
   const doc = fakeDocument();
   const env = fakeEnv();
+  const shown = toastsShown(doc.el);
   env.replies.push(rejects());
   await createConsole(doc, env).start();
   const { el } = doc;
-  assert.equal(toast(el).text, "");
+  assert.deepEqual(toast(el), UNREACHABLE_TOAST);
+  assert.equal(el.bannerLastError.textContent, "Last error: GET /api/state failed: no answer.", "not the announcement");
   assert.deepEqual(shows(el), {
     label: "Paused",
     playing: false,
@@ -3814,6 +4012,7 @@ test("a failed first read toasts nothing and shows the first load unreachable, a
   env.replies.push(answers(snapshot()));
   await nextPoll(env);
   assert.equal(toast(el).text, "", "it was connected all the same");
+  assert.deepEqual(shown, [UNREACHABLE_TOAST.text, BACK_ONLINE.text]);
 });
 
 test("switching to Simulator aborts the Live read, ignores the late Live replies and shows the Simulator at once", async () => {
@@ -4852,7 +5051,27 @@ test("Back online comes after the settle toasts of its snapshot", async () => {
   assert.deepEqual(toast(el), BACK_ONLINE);
 });
 
-test("Spotify failing shows Spotify isn't responding in red, with keys, mute and fader disabled, then Back online", async () => {
+test("a failure's announcement comes after the settle toasts of the snapshot that begins it", async () => {
+  const { el, env } = await accepted("btnNext", 1);
+  const shown = toastsShown(el);
+  const failed = "Next didn't go through — Spotify couldn't be reached in time.";
+  env.replies.push(
+    answers(
+      withCommand({ status: "spotify_unavailable" }, 1, "next", "failed", {
+        code: "UPSTREAM_TIMEOUT",
+        message: "Spotify couldn't be reached in time.",
+      }),
+    ),
+  );
+  await fire(env, 0);
+  assert.deepEqual(busy(el), [], "Next failed");
+  assert.deepEqual(shown, [failed, NOT_RESPONDING_TOAST.text]);
+  assert.deepEqual(toast(el), NOT_RESPONDING_TOAST);
+  assert.equal(note(el), failed);
+  assert.equal(drawer(el).lastError, `Last error: ${failed}`, "not the announcement");
+});
+
+test("Spotify failing shows Spotify isn't responding in red, with keys, mute and fader disabled, announces it, then Back online", async () => {
   for (const status of ["spotify_unavailable", "offline"]) {
     const { el, env } = await startedVolume(snapshot());
     env.replies.push(answers(snapshot({ status })));
@@ -4862,7 +5081,8 @@ test("Spotify failing shows Spotify isn't responding in red, with keys, mute and
     assert.equal(el.playbackStatusLabel.textContent, "Paused", status);
     assert.deepEqual(KEY_IDS.map((id) => el[id].disabled), [true, true, true], status);
     assert.deepEqual(volumeCard(el), UNAVAILABLE, status);
-    assert.equal(toast(el).text, "", `${status}: no toast as it begins`);
+    assert.deepEqual(toast(el), NOT_RESPONDING_TOAST, `${status}: announced as it begins`);
+    assert.equal(drawer(el).lastError, `Last error: The Pico reported ${status}.`, status);
     assert.deepEqual(readDelays(env), [POLL_DELAY_MS], `${status}: the Pico answered, so no backoff`);
 
     env.replies.push(answers(snapshot()));
@@ -4872,8 +5092,9 @@ test("Spotify failing shows Spotify isn't responding in red, with keys, mute and
   }
 });
 
-test("auth_expired asks for re-authorizing in red, disables every control, shows no Devices line, and reads on every 2.5 s", async () => {
+test("auth_expired asks for re-authorizing in red, disables every control, shows no Devices line, announces it once, and reads on every 2.5 s", async () => {
   const { el, env } = await startedVolume(snapshot());
+  const shown = toastsShown(el);
   const expired = snapshot({
     status: "auth_expired",
     track: null,
@@ -4890,12 +5111,14 @@ test("auth_expired asks for re-authorizing in red, disables every control, shows
   assert.deepEqual(volumeCard(el), UNAVAILABLE);
   assert.equal(cards(el).length, 0);
   assert.deepEqual([el.deviceState.hidden, el.deviceState.textContent, el.deviceCountBadge.textContent], [true, "", ""]);
-  assert.equal(toast(el).text, "");
+  assert.deepEqual(toast(el), REAUTHORIZE_TOAST);
   for (let i = 0; i < 3; i += 1) {
     assert.deepEqual(readDelays(env), [POLL_DELAY_MS]);
     env.replies.push(answers(expired));
     await nextPoll(env);
   }
+  assert.deepEqual(shown, [REAUTHORIZE_TOAST.text], "the same lines are announced once");
+  assert.equal(drawer(el).lastError, "Last error: The Pico reported auth_expired.");
 });
 
 test("a rate limit that begins brings the peach slow-down toast once, and disables keys, mute, fader and cards", async () => {
@@ -5098,6 +5321,257 @@ test("recoveryToast: Back online, then the slow-down toast, else none", () => {
   assert.equal(RECOVERY_COPY.backOnline, "Back online");
 });
 
+// --- Announcements ----------------------------------------------------------
+
+const NOW_PLAYING_OTHER = Object.freeze({ text: "Now playing Another Track by Another Artist", led: "led led-mauve", visible: true });
+
+test("a Pico that drops is announced once, in red, and the last error stays the failed read", async () => {
+  const { el, env } = await started();
+  const shown = toastsShown(el);
+  env.replies.push(rejects());
+  await nextRead(env);
+  assert.deepEqual(toast(el), UNREACHABLE_TOAST);
+  env.replies.push(rejects());
+  await nextRead(env);
+  assert.deepEqual(shown, [UNREACHABLE_TOAST.text], "the second read shows no toast");
+  assert.equal(drawer(el).lastError, "Last error: GET /api/state failed: no answer.");
+});
+
+test("a first Live snapshot in a failure announces it instead of Connected to Live Pico API", async () => {
+  for (const [status, announced] of [
+    ["auth_expired", REAUTHORIZE_TOAST],
+    ["unprovisioned", REAUTHORIZE_TOAST],
+    ["offline", NOT_RESPONDING_TOAST],
+    ["spotify_unavailable", NOT_RESPONDING_TOAST],
+  ]) {
+    const doc = fakeDocument();
+    const env = fakeEnv();
+    const shown = toastsShown(doc.el);
+    env.replies.push(answers(snapshot({ status, track: null, devices: [] })));
+    await createConsole(doc, env).start();
+    assert.deepEqual(shown, [announced.text], status);
+    assert.deepEqual(toast(doc.el), announced, status);
+    assert.equal(drawer(doc.el).lastError, `Last error: The Pico reported ${status}.`, status);
+  }
+});
+
+test("a failure that turns into another is announced again", async () => {
+  const expired = await started(snapshot({ status: "auth_expired", track: null, devices: [] }));
+  const shown = toastsShown(expired.el);
+  expired.env.replies.push(answers(snapshot({ status: "offline" })));
+  await nextPoll(expired.env);
+  assert.deepEqual(shown, [NOT_RESPONDING_TOAST.text]);
+  assert.deepEqual(toast(expired.el), NOT_RESPONDING_TOAST);
+  assert.equal(drawer(expired.el).lastError, "Last error: The Pico reported offline.");
+
+  // Unreachable, then Spotify isn't responding: no Back online in between.
+  const { el, env } = await started();
+  env.replies.push(rejects());
+  await nextRead(env);
+  const after = toastsShown(el);
+  env.replies.push(answers(snapshot({ status: "spotify_unavailable" })));
+  await nextRead(env);
+  assert.deepEqual(after, [NOT_RESPONDING_TOAST.text]);
+
+  // And the other way round.
+  const offline = await started(snapshot({ status: "offline" }));
+  const dropped = toastsShown(offline.el);
+  offline.env.replies.push(rejects());
+  await nextRead(offline.env);
+  assert.deepEqual(dropped, [UNREACHABLE_TOAST.text]);
+});
+
+test("a failure that keeps its lines announces nothing new", async () => {
+  for (const [first, second] of [["offline", "spotify_unavailable"], ["unprovisioned", "auth_expired"]]) {
+    const { el, env } = await started(snapshot({ status: first }));
+    const shown = toastsShown(el);
+    env.replies.push(answers(snapshot({ status: second })));
+    await nextPoll(env);
+    assert.deepEqual(shown, [], `${first}, then ${second}`);
+  }
+});
+
+test("a Sync whose read begins a failure announces it instead of Synced, and a failed read's announcement comes before the Sync's red toast", async () => {
+  const { el, env } = await started();
+  const shown = toastsShown(el);
+  env.repliesTo(SYNC_URL).push(syncs());
+  env.replies.push(answers(snapshot({ status: "offline" })));
+  el.btnSyncState.click(1);
+  await fire(env, 0);
+  assert.deepEqual(shown, [NOT_RESPONDING_TOAST.text]);
+  assert.deepEqual(toast(el), NOT_RESPONDING_TOAST);
+
+  const failing = await started();
+  const order = toastsShown(failing.el);
+  failing.env.repliesTo(SYNC_URL).push(syncs());
+  failing.env.replies.push(rejects());
+  failing.el.btnSyncState.click(1);
+  await fire(failing.env, 0);
+  assert.deepEqual(order, [UNREACHABLE_TOAST.text, "Sync didn't go through — PicoLoco didn't answer."]);
+  assert.equal(drawer(failing.el).lastError, "Last error: Sync didn't go through — PicoLoco didn't answer.");
+});
+
+test("a track changed elsewhere is announced once, in mauve, with its artist when it has one", async () => {
+  const { el, env } = await started();
+  const shown = toastsShown(el);
+  env.replies.push(answers(snapshot({ track: OTHER_TRACK })));
+  await nextPoll(env);
+  assert.deepEqual(toast(el), NOW_PLAYING_OTHER);
+  env.replies.push(answers(snapshot({ track: OTHER_TRACK, progress_ms: 3000 })));
+  await nextPoll(env);
+  assert.deepEqual(shown, [NOW_PLAYING_OTHER.text], "the same track again announces nothing");
+
+  env.replies.push(answers(snapshot({ status: "paused", track: { ...OTHER_TRACK, title: "Untitled Demo", artist: "" } })));
+  await nextPoll(env);
+  assert.deepEqual(toast(el), { ...NOW_PLAYING_OTHER, text: "Now playing Untitled Demo" });
+});
+
+test("this console's own Next says Next: <title> only", async () => {
+  const { el, env } = await accepted("btnNext", 1);
+  const shown = toastsShown(el);
+  env.replies.push(answers(withCommand({ track: OTHER_TRACK, progress_ms: 0 }, 1, "next", "done")));
+  await fire(env, 0);
+  assert.deepEqual(shown, ["Next: Another Track"]);
+});
+
+test("a track started elsewhere after none is announced", async () => {
+  const { el, env } = await started(IDLE);
+  const shown = toastsShown(el);
+  env.replies.push(answers(snapshot({ track: OTHER_TRACK })));
+  await nextPoll(env);
+  assert.deepEqual(shown, [NOW_PLAYING_OTHER.text]);
+  assert.deepEqual(toast(el), NOW_PLAYING_OTHER);
+});
+
+test("a recovery onto a new track says Back online only", async () => {
+  const { el, env } = await started();
+  env.replies.push(rejects());
+  await nextRead(env);
+  const shown = toastsShown(el);
+  env.replies.push(answers(snapshot({ track: OTHER_TRACK })));
+  await nextRead(env);
+  assert.deepEqual(shown, [BACK_ONLINE.text]);
+
+  const offline = await started(snapshot({ status: "offline" }));
+  const after = toastsShown(offline.el);
+  offline.env.replies.push(answers(snapshot({ track: OTHER_TRACK })));
+  await nextPoll(offline.env);
+  assert.deepEqual(after, [BACK_ONLINE.text]);
+});
+
+test("no track is announced on a mode's first snapshot, while this console's command or switch is pending, or without a title", async () => {
+  // Each mode's first snapshot says only that the mode started.
+  const doc = fakeDocument();
+  const env = fakeEnv();
+  const shown = toastsShown(doc.el);
+  env.replies.push(answers(snapshot({ track: OTHER_TRACK })));
+  await createConsole(doc, env).start();
+  doc.el.btnSimMode.click(1);
+  await fire(env, 0);
+  assert.deepEqual(shown, [CONNECTED.text, SIMULATOR_ACTIVE.text]);
+
+  const pausing = await accepted("btnPlayPause", 1);
+  const whilePausing = toastsShown(pausing.el);
+  pausing.env.replies.push(answers(withCommand({ track: OTHER_TRACK }, 1, "pause", "sent")));
+  await fire(pausing.env, 0);
+  assert.deepEqual(busy(pausing.el), ["btnPlayPause"], "the command is still pending");
+  assert.deepEqual(whilePausing, []);
+
+  const switching = await transferring(1);
+  const whileSwitching = toastsShown(switching.el);
+  switching.env.replies.push(answers(withTransfer({ track: OTHER_TRACK }, 1, "sent")));
+  await fire(switching.env, 0);
+  assert.equal(metaOf(cards(switching.el)[1]), "Connecting…", "the switch is still pending");
+  assert.deepEqual(whileSwitching, []);
+
+  const untitled = await started();
+  const withoutTitle = toastsShown(untitled.el);
+  untitled.env.replies.push(answers(snapshot({ track: { ...OTHER_TRACK, title: "" } })));
+  await nextPoll(untitled.env);
+  assert.deepEqual(withoutTitle, []);
+});
+
+test("a toast shows for 2.1 s and empties once it has slid away, unless a newer one shows meanwhile", async () => {
+  assert.equal(TOAST_MS + TOAST_SLIDE_OUT_MS, 2350);
+  const { el, env } = await started();
+  el.btnThemeToggle.click(1);
+  assert.deepEqual(toast(el), { text: "Catppuccin Latte", led: "led led-mauve", visible: true });
+  await fire(env, TOAST_MS);
+  assert.deepEqual(toast(el), { text: "Catppuccin Latte", led: "led led-mauve", visible: false }, "it slides away as it was");
+  await fire(env, TOAST_SLIDE_OUT_MS);
+  assert.equal(el.toastText.textContent, "", "nothing is left for a screen reader");
+
+  // A toast shown while the last one slides away keeps its own text.
+  el.btnThemeToggle.click(1);
+  await fire(env, TOAST_MS);
+  el.btnThemeToggle.click(1);
+  assert.equal(liveTimers(env, TOAST_SLIDE_OUT_MS).length, 0);
+  assert.deepEqual(toast(el), { text: "Catppuccin Latte", led: "led led-mauve", visible: true });
+
+  // A switch hides the toast, which empties the same way.
+  el.btnSimMode.click(1);
+  assert.deepEqual(toast(el), { text: "Catppuccin Latte", led: "led led-mauve", visible: false });
+  assert.equal(liveTimers(env, TOAST_MS).length, 0);
+  await fire(env, TOAST_SLIDE_OUT_MS);
+  assert.equal(el.toastText.textContent, "");
+});
+
+test("blockingText announces failure lines the stage did not show, as <title>. <artist>", () => {
+  const playing = viewOf(snapshot());
+  const unreachable = viewOf(snapshot(), true);
+  const notResponding = viewOf(snapshot({ status: "offline" }));
+  const reauthorize = viewOf(snapshot({ status: "auth_expired", track: null }));
+  assert.equal(blockingText(playing, unreachable), UNREACHABLE_TOAST.text);
+  assert.equal(blockingText(viewOf(null), unreachable), UNREACHABLE_TOAST.text, "on first load");
+  assert.equal(blockingText(viewOf(null), reauthorize), REAUTHORIZE_TOAST.text);
+  assert.equal(blockingText(playing, notResponding), NOT_RESPONDING_TOAST.text);
+  assert.equal(blockingText(reauthorize, notResponding), NOT_RESPONDING_TOAST.text, "one failure turning into another");
+  assert.equal(blockingText(notResponding, unreachable), UNREACHABLE_TOAST.text);
+  // The same lines again, whatever the status behind them.
+  assert.equal(blockingText(unreachable, viewOf(snapshot({ status: "auth_expired" }), true)), null);
+  assert.equal(blockingText(notResponding, viewOf(snapshot({ status: "spotify_unavailable" }))), null);
+  assert.equal(blockingText(viewOf(snapshot({ status: "unprovisioned" })), reauthorize), null);
+  // Nothing for what is not a failure, a recovery included.
+  const kitchen = { id: "k", name: "Kitchen", type: "Speaker", active: true, restricted: true, supports_volume: false };
+  const others = [
+    snapshot(),
+    snapshot({ status: "idle", track: null }),
+    snapshot({ status: "no_active_device", track: null }),
+    snapshot({ status: "rate_limited" }),
+    snapshot({ status: "starting" }),
+    snapshot({ devices: [kitchen] }),
+  ];
+  for (const other of others) {
+    assert.equal(blockingText(notResponding, viewOf(other)), null, other.status);
+    assert.equal(blockingText(playing, viewOf(other)), null, other.status);
+  }
+});
+
+test("nowPlayingText names a new titled track while playing or paused, after any earlier snapshot of the mode", () => {
+  const playing = snapshot();
+  const other = snapshot({ track: OTHER_TRACK });
+  const announced = "Now playing Another Track by Another Artist";
+  assert.equal(nowPlayingText(playing, other), announced);
+  assert.equal(nowPlayingText(playing, snapshot({ status: "paused", track: OTHER_TRACK })), announced);
+  assert.equal(nowPlayingText(IDLE, other), announced, "after no track");
+  assert.equal(nowPlayingText(playing, snapshot({ track: { ...OTHER_TRACK, artist: "" } })), "Now playing Another Track");
+  assert.equal(nowPlayingText(playing, snapshot({ track: { ...OTHER_TRACK, artist: undefined } })), "Now playing Another Track");
+  // As for Next, another duration or cover makes another track.
+  assert.equal(
+    nowPlayingText(playing, snapshot({ track: { ...playing.track, cover_url: COVER_URL } })),
+    "Now playing Placeholder Track by Placeholder Artist One, Placeholder Artist Two",
+  );
+  assert.equal(nowPlayingText(null, other), null, "a mode's first snapshot");
+  assert.equal(nowPlayingText(playing, snapshot({ progress_ms: 0 })), null, "the same track");
+  assert.equal(nowPlayingText(playing, snapshot({ status: "paused" })), null);
+  for (const status of ["idle", "starting", "rate_limited", "no_active_device", "offline", "auth_expired"]) {
+    assert.equal(nowPlayingText(playing, snapshot({ status, track: OTHER_TRACK })), null, status);
+  }
+  assert.equal(nowPlayingText(playing, snapshot({ track: null })), null, "an episode");
+  assert.equal(nowPlayingText(playing, snapshot({ track: { ...OTHER_TRACK, title: "" } })), null, "no title");
+  assert.equal(nowPlayingText(playing, snapshot({ track: { ...OTHER_TRACK, title: 7 } })), null);
+});
+
 // --- Local only and page structure -------------------------------------------
 
 test("the console loads nothing from outside the Pico", () => {
@@ -5208,7 +5682,7 @@ test("the controls bay holds the three keys, disabled until a snapshot, with the
 test("the Volume card follows the failure note, unavailable until a snapshot says otherwise", () => {
   const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
   const note = html.indexOf('<p class="failure-note" id="failureNote" hidden></p>');
-  const devices = html.indexOf("<span>Devices</span>");
+  const devices = html.indexOf('<span id="devicesLabel">Devices</span>');
   assert.ok(note > 0 && devices > note);
   const card = html.slice(note, devices);
   assert.match(
@@ -5238,12 +5712,13 @@ test("the Volume card follows the failure note, unavailable until a snapshot say
     'aria-label="Volume level"',
     'aria-valuemin="0"',
     'aria-valuemax="100"',
+    'aria-valuetext="Not available"',
     'aria-disabled="true"',
     'aria-describedby="volHelper"',
   ]) {
     assert.ok(fader.includes(attribute), attribute);
   }
-  assert.doesNotMatch(fader, /aria-valuenow|aria-valuetext/);
+  assert.doesNotMatch(fader, /aria-valuenow/);
   assert.match(card, /<div class="fader-slot">\s*<div class="fader-active-bar"><\/div>\s*<div class="fader-cap"><\/div>\s*<\/div>/);
   const ticks = card.match(/<div class="fader-ticks" aria-hidden="true">([^<]*(?:<span><\/span>[^<]*)*)<\/div>/);
   assert.ok(ticks, "the ticks are decorative");
@@ -5262,10 +5737,10 @@ test("the Devices card follows the Volume card at the end of the controls bay", 
         "</div>",
         '<div class="control-card">',
         '<div class="card-label-row">',
-        "<span>Devices</span>",
+        '<span id="devicesLabel">Devices</span>',
         '<span class="card-sub-meta" id="deviceCountBadge"></span>',
         "</div>",
-        '<div class="devices-grid" id="deviceGrid"></div>',
+        '<div class="devices-grid" id="deviceGrid" role="group" aria-labelledby="devicesLabel"></div>',
         '<p class="devices-empty-state" id="deviceState">Looking for devices…</p>',
         "</div>",
         "</div>",
@@ -5275,10 +5750,55 @@ test("the Devices card follows the Volume card at the end of the controls bay", 
   );
 });
 
-test("the toast is a polite status region outside main", () => {
+test("the toast is the page's one live region: a polite status outside main", () => {
   const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
   assert.match(html, /<\/main>\s*<div class="hw-toast" id="hwToast" role="status" aria-live="polite">/);
   assert.match(html, /<span class="led led-mauve" id="toastLed" aria-hidden="true"><\/span>/);
+  assert.equal(html.match(/aria-live=/g).length, 1);
+  assert.equal(html.match(/role="status"/g).length, 1);
+  assert.doesNotMatch(html, /role="(alert|log|marquee|timer)"/);
+  for (const name of readdirSync(WEB_DIR).filter((file) => /\.m?js$/.test(file))) {
+    assert.doesNotMatch(readFileSync(new URL(name, WEB_DIR), "utf8"), /aria-live|setAttribute\(\s*"role"/, name);
+  }
+});
+
+test("the controls come in index.html in reading order, with no positive tabindex", () => {
+  const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
+  const focusable = [...html.matchAll(/<([a-z]+)\b([^>]*)>/g)]
+    .filter(([, name, attributes]) => ["a", "button", "input", "select", "textarea"].includes(name) || /\stabindex="/.test(attributes))
+    .map(([, , attributes]) => attributes.match(/\sid="([^"]+)"/)?.[1]);
+  assert.deepEqual(focusable, [
+    "btnThemeToggle",
+    "btnPrev",
+    "btnPlayPause",
+    "btnNext",
+    "btnMute",
+    "volFader",
+    "sysDockToggleBtn",
+    "btnLiveMode",
+    "btnSimMode",
+    "btnSyncState",
+    "jsonPayloadInspector",
+  ]);
+  // The device cards, built in the grid, come between the fader and the dock,
+  // and the drawer's controls are inert until it opens.
+  const at = (text) => html.indexOf(text);
+  assert.ok(at('id="volFader"') < at('id="deviceGrid"') && at('id="deviceGrid"') < at('id="sysDockToggleBtn"'));
+  assert.ok(at('<div class="telemetry-drawer" id="telemetryDrawer" inert>') < at('id="btnLiveMode"'));
+  for (const [, value] of html.matchAll(/\stabindex="([^"]*)"/g)) {
+    assert.ok(Number(value) <= 0, `tabindex="${value}"`);
+  }
+});
+
+test("every section is labelled, and the device grid and Last Payload are named by their labels", () => {
+  const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
+  const sections = [...html.matchAll(/<section\b([^>]*)>/g)].map(([, attributes]) => attributes.match(/\saria-label="([^"]+)"/)?.[1]);
+  assert.deepEqual(sections, ["Now Playing Stage", "Playback Controls", "Debug Diagnostics"]);
+  const tag = (id) => html.match(new RegExp(`<[a-z]+ [^>]*id="${id}"[^>]*>`))?.[0] ?? "";
+  assert.match(tag("deviceGrid"), /\srole="group" aria-labelledby="devicesLabel"/);
+  assert.match(html, /<span id="devicesLabel">Devices<\/span>/);
+  assert.match(tag("jsonPayloadInspector"), /\srole="region"[^>]*\saria-labelledby="lastPayloadLabel"/);
+  assert.match(html, /<span id="lastPayloadLabel">Last Payload<\/span>/);
 });
 
 test("the status label sits with the Simulator tag, which is hidden until Simulator", () => {
@@ -5354,7 +5874,7 @@ test("the drawer's first pane ends with the status banner, its second is Last Pa
         '<span id="lastPayloadLabel">Last Payload</span>',
         '<span class="json-route-tag" id="lastRouteTag">No reply yet</span>',
         "</div>",
-        '<pre class="json-code-box" id="jsonPayloadInspector" tabindex="0" aria-labelledby="lastPayloadLabel"></pre>',
+        '<pre class="json-code-box" id="jsonPayloadInspector" role="region" tabindex="0" aria-labelledby="lastPayloadLabel"></pre>',
         "</div>",
         "</div>",
         "</div>",

@@ -11,7 +11,10 @@
 // until one does: the stage says so in red, every control is disabled,
 // progress freezes, and the reads back off from 2.5 s to 30 s; the first
 // snapshot after it, or after an error status, says Back online, and one
-// that begins a rate limit says how long Spotify asked to wait. The header's
+// that begins a rate limit says how long Spotify asked to wait. The toast,
+// the page's one live region, also announces each failure as the stage
+// begins to show it, and a track changed elsewhere, and empties once it has
+// slid away, so a screen reader finds nothing stale in it. The header's
 // LED follows the stage's lines, so its color is always in words too. The
 // theme pill and T switch between Catppuccin Macchiato, the default, and
 // Latte, which this browser remembers; nothing about it reaches the Pico. The
@@ -57,7 +60,7 @@ import { MODE_COPY, postSync, syncFailedText } from "./modes.mjs";
 import { progressView } from "./progress.mjs";
 import { readDelay, recoveryToast, unreachableSnapshot } from "./recovery.mjs";
 import { createSimulator } from "./simulator.mjs";
-import { viewOf } from "./snapshot.mjs";
+import { blockingText, viewOf } from "./snapshot.mjs";
 import { DEFAULT_THEME, THEME_COPY, loadTheme, otherTheme, saveTheme, themeLabel } from "./theme.mjs";
 import {
   STILL_WAITING_MS,
@@ -67,6 +70,7 @@ import {
   confirmedText,
   eligibility,
   failureText,
+  nowPlayingText,
   outcomeOf,
   playPauseFace,
   playPauseKind,
@@ -97,6 +101,9 @@ export const FETCH_TIMEOUT_MS = 5000;
 export const TICK_MS = 1000;
 // A toast stays up this long unless a newer one replaces it.
 export const TOAST_MS = 2100;
+// A hidden toast keeps its text this long, while it slides away
+// (--motion-toast in console.css), then empties.
+export const TOAST_SLIDE_OUT_MS = 250;
 
 const HTTPS = "https://";
 // The line that describes the fader while volume is unavailable.
@@ -225,7 +232,10 @@ export function createConsole(doc, env) {
   // The Sync waiting for a read, or null; `post` while that read still has
   // to post /api/sync.
   let sync = null;
+  // The timer that hides the toast, or once it is hidden, empties it; and
+  // how many toasts have shown, so a read can tell whether it showed one.
   let toastTimer = null;
+  let toastCount = 0;
   // This console's one pending transport command, or null.
   let pending = null;
   let presses = 0;
@@ -485,7 +495,8 @@ export function createConsole(doc, env) {
   }
 
   // A card for the device with `id`: an icon box, the name and meta lines,
-  // and an LED or a lock. Snapshot text only ever goes in as text.
+  // an LED or a lock, and the hidden line that describes a restricted card
+  // to a screen reader. Snapshot text only ever goes in as text.
   function buildCard(id, index) {
     const button = doc.createElement("button");
     button.type = "button";
@@ -495,7 +506,6 @@ export function createConsole(doc, env) {
     const info = span("device-info");
     const name = span("device-name");
     const meta = span("device-meta");
-    meta.id = `deviceMeta${index}`;
     info.append(name, meta);
     const led = span("led led-off");
     led.setAttribute("aria-hidden", "true");
@@ -503,7 +513,10 @@ export function createConsole(doc, env) {
     lock.setAttribute("aria-hidden", "true");
     lock.hidden = true;
     lock.innerHTML = LOCK_ICON;
-    button.append(icon, info, led, lock);
+    const description = span("device-description");
+    description.id = `deviceDescription${index}`;
+    description.hidden = true;
+    button.append(icon, info, led, lock, description);
     button.addEventListener("click", (event) => {
       // As for the transport keys: a pointer click leaves no card focused.
       if (event.detail > 0) {
@@ -511,7 +524,7 @@ export function createConsole(doc, env) {
       }
       tap(id);
     });
-    return { id, button, icon, iconKey: null, name, meta, led, lock };
+    return { id, button, icon, iconKey: null, name, meta, led, lock, description };
   }
 
   function updateCard(card, device) {
@@ -522,12 +535,13 @@ export function createConsole(doc, env) {
     }
     card.name.textContent = view.name;
     card.meta.textContent = view.meta;
+    card.description.textContent = view.restricted ? restrictedText(view.name) : "";
     card.led.className = `led led-${view.led}`;
     card.led.hidden = view.restricted;
     card.lock.hidden = !view.restricted;
     card.button.setAttribute("aria-pressed", String(view.pressed));
     setOptionalAttribute(card.button, "aria-disabled", view.restricted ? "true" : null);
-    setOptionalAttribute(card.button, "aria-describedby", view.restricted ? card.meta.id : null);
+    setOptionalAttribute(card.button, "aria-describedby", view.restricted ? card.description.id : null);
     setOptionalAttribute(card.button, "aria-busy", view.busy ? "true" : null);
     card.button.disabled = view.disabled;
   }
@@ -557,17 +571,30 @@ export function createConsole(doc, env) {
   }
 
   // One toast at a time: a newer one replaces the text and tone and restarts
-  // the timer. A red one's text stays in the drawer as the last error.
-  function showToast(text, tone) {
-    if (tone === "red") {
+  // the timer. A red one's text stays in the drawer as the last error,
+  // except a failure's `announcement`: the drawer already keeps its detail.
+  function showToast(text, tone, { announcement = false } = {}) {
+    if (tone === "red" && !announcement) {
       lastError = text;
       renderStatus();
     }
+    toastCount += 1;
     el.toastText.textContent = text;
     el.toastLed.className = `led led-${tone}`;
     el.toast.classList.toggle("visible", true);
     env.clearTimeout(toastTimer);
-    toastTimer = env.setTimeout(() => el.toast.classList.toggle("visible", false), TOAST_MS);
+    toastTimer = env.setTimeout(hideToast, TOAST_MS);
+  }
+
+  // Hides the toast, and once it has slid away empties it, so a screen
+  // reader finds nothing stale in it and a later identical message is
+  // announced again; a toast shown meanwhile cancels that.
+  function hideToast() {
+    env.clearTimeout(toastTimer);
+    el.toast.classList.toggle("visible", false);
+    toastTimer = env.setTimeout(() => {
+      el.toastText.textContent = "";
+    }, TOAST_SLIDE_OUT_MS);
   }
 
   // Stops the pending command's timers and clears its key's pending mark.
@@ -778,7 +805,7 @@ export function createConsole(doc, env) {
     setOptionalAttribute(el.volFader, "aria-disabled", available ? null : "true");
     setOptionalAttribute(el.volFader, "aria-describedby", available ? null : VOLUME_HELPER_ID);
     setOptionalAttribute(el.volFader, "aria-valuenow", available ? String(level) : null);
-    setOptionalAttribute(el.volFader, "aria-valuetext", available ? valueText(level) : null);
+    el.volFader.setAttribute("aria-valuetext", valueText(level));
     el.volHelper.hidden = available;
     el.btnMute.disabled = !available;
     el.btnMute.setAttribute("aria-pressed", String(level === 0));
@@ -1009,13 +1036,19 @@ export function createConsole(doc, env) {
   // Pico unreachable, with the last snapshot kept as unreachableSnapshot()
   // freezes it, and is the read failure until a read succeeds; the first of
   // a run is also the last error, as is a snapshot that turns to an error
-  // status. A snapshot's own toast comes after its settle toasts: Back
-  // online, the slow-down toast, or the mode's started toast, of which a
-  // Sync's own toast gives way to the first two. The next read goes 2.5 s
-  // after this one settles, or longer after failed reads (readDelay()), or
-  // at once when one was requested, except that no read starts while the tab
-  // is hidden, and one that settles then schedules none. After every await,
-  // a switch since the read began leaves everything alone.
+  // status. A snapshot's toasts come in this order: its settle toasts; its
+  // own toast, the first that applies of Back online, the announcement of a
+  // failure the stage begins to show, the slow-down toast and the mode's
+  // started toast; a Sync's own toast, unless one of the first three
+  // showed; and, only when none of these showed and this console has no
+  // command or transfer pending, the announcement of a track changed
+  // elsewhere. A failed read announces a failure the stage begins to show,
+  // and a Sync's red toast follows. An announcement is never the last error.
+  // The next read goes 2.5 s after this one settles, or longer after failed
+  // reads (readDelay()), or at once when one was requested, except that no
+  // read starts while the tab is hidden, and one that settles then schedules
+  // none. After every await, a switch since the read began leaves everything
+  // alone.
   async function poll() {
     readTimer = null;
     if (doc.hidden) {
@@ -1038,7 +1071,13 @@ export function createConsole(doc, env) {
       return;
     }
     reading = null;
+    // What the stage showed, and from which snapshot, before this read, and
+    // how many toasts had shown, so the read can tell what it changed.
+    const before = viewOf(snapshot, readFailure !== null);
+    const previous = snapshot;
+    const shown = toastCount;
     let recovery = null;
+    let failure = null;
     if (next !== null) {
       recovery = recoveryToast(readFailure !== null, snapshot, next);
       readFailures = 0;
@@ -1055,8 +1094,13 @@ export function createConsole(doc, env) {
       settleVolume();
       const first = !connected;
       connected = true;
+      failure = blockingText(before, viewOf(snapshot, false));
+      // Back online and the slow-down toast never come with a failure to
+      // announce, so this keeps the order above.
       if (recovery !== null) {
         showToast(recovery.text, recovery.tone);
+      } else if (failure !== null) {
+        showToast(failure, "red", { announcement: true });
       } else if (first) {
         showToast(MODE_COPY[mode].started.text, MODE_COPY[mode].started.tone);
       }
@@ -1075,13 +1119,23 @@ export function createConsole(doc, env) {
       readFailure = detail;
       render();
       renderStatus();
+      failure = blockingText(before, viewOf(snapshot, true));
+      if (failure !== null) {
+        showToast(failure, "red", { announcement: true });
+      }
     }
     if (sync !== null) {
       sync = null;
       if (next === null) {
         showToast(syncFailedText(refusal ?? TRANSPORT_COPY.noAnswer), "red");
-      } else if (recovery === null) {
+      } else if (recovery === null && failure === null) {
         showToast(MODE_COPY[mode].synced, "green");
+      }
+    }
+    if (next !== null && toastCount === shown && pending === null && transfer === null) {
+      const text = nowPlayingText(previous, snapshot);
+      if (text !== null) {
+        showToast(text, "mauve");
       }
     }
     if (!doc.hidden) {
@@ -1129,9 +1183,9 @@ export function createConsole(doc, env) {
   // of failed reads and a waiting Sync; the pending command, transfer and
   // volume change with their timers, a drag without a send; the failure
   // note, the level unmute goes back to, and the toast on screen, which no
-  // new one replaces; and the drawer's exchange, payload, read failure and
-  // last error. The first-load state shows until the new mode, read at once,
-  // answers.
+  // new one replaces and which empties as it would at the end of its time;
+  // and the drawer's exchange, payload, read failure and last error. The
+  // first-load state shows until the new mode, read at once, answers.
   function setMode(next) {
     if (next === mode) {
       return;
@@ -1161,8 +1215,7 @@ export function createConsole(doc, env) {
     remembered = null;
     el.failureNote.hidden = true;
     el.failureNote.textContent = "";
-    env.clearTimeout(toastTimer);
-    el.toast.classList.toggle("visible", false);
+    hideToast();
     snapshot = null;
     receivedAt = 0;
     exchange = null;

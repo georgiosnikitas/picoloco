@@ -173,7 +173,7 @@
 
               <div class="fader-housing is-disabled" id="volHousing">
                 <div class="fader-hit-area" id="volFader" role="slider" tabindex="-1" aria-label="Volume level"
-                     aria-valuemin="0" aria-valuemax="100" aria-disabled="true" aria-describedby="volHelper">
+                     aria-valuemin="0" aria-valuemax="100" aria-valuetext="Not available" aria-disabled="true" aria-describedby="volHelper">
                   <div class="fader-slot">
                     <div class="fader-active-bar"></div>
                     <div class="fader-cap"></div>
@@ -193,10 +193,10 @@
 
           <div class="control-card">
             <div class="card-label-row">
-              <span>Devices</span>
+              <span id="devicesLabel">Devices</span>
               <span class="card-sub-meta" id="deviceCountBadge"></span>
             </div>
-            <div class="devices-grid" id="deviceGrid"></div>
+            <div class="devices-grid" id="deviceGrid" role="group" aria-labelledby="devicesLabel"></div>
             <p class="devices-empty-state" id="deviceState">Looking for devices…</p>
           </div>
         </div>
@@ -250,7 +250,7 @@
                 <span id="lastPayloadLabel">Last Payload</span>
                 <span class="json-route-tag" id="lastRouteTag">No reply yet</span>
               </div>
-              <pre class="json-code-box" id="jsonPayloadInspector" tabindex="0" aria-labelledby="lastPayloadLabel"></pre>
+              <pre class="json-code-box" id="jsonPayloadInspector" role="region" tabindex="0" aria-labelledby="lastPayloadLabel"></pre>
             </div>
           </div>
         </div>
