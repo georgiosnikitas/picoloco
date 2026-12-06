@@ -1,4 +1,4 @@
-// The console's browser rows (stories 1.6, 1.7 and 1.8), run by ctest as
+// The console's browser rows (stories 1.6 to 1.9), run by ctest as
 // `web_console` with `node --test`. The console runs against a small fake
 // DOM, fake timers and a fake fetch, so no browser is needed.
 
@@ -46,6 +46,22 @@ import {
   showsChange,
   trackKey,
 } from "../../web/transport.mjs";
+import {
+  SEND_DEBOUNCE_MS,
+  UNMUTE_DEFAULT,
+  VOLUME_COPY,
+  VOLUME_STEP,
+  availableLevel,
+  keyLevel,
+  levelAt,
+  muteTarget,
+  readoutText,
+  valueText,
+  volumeConfirmedText,
+  volumeFailedText,
+  volumeOutcomeOf,
+  volumeUrl,
+} from "../../web/volume.mjs";
 
 const WEB_DIR = new URL("../../web/", import.meta.url);
 
@@ -67,6 +83,11 @@ const ELEMENT_IDS = [
   "btnPlayPause",
   "btnNext",
   "failureNote",
+  "volReadout",
+  "btnMute",
+  "volHousing",
+  "volFader",
+  "volHelper",
   "deviceCountBadge",
   "deviceGrid",
   "deviceState",
@@ -75,6 +96,7 @@ const ELEMENT_IDS = [
   "toastText",
 ];
 const KEY_IDS = ["btnPrev", "btnPlayPause", "btnNext"];
+const BUTTON_IDS = [...KEY_IDS, "btnMute"];
 
 class FakeElement {
   constructor(classes = [], tagName = "DIV") {
@@ -109,6 +131,33 @@ class FakeElement {
     this.src = undefined;
     this.onerror = null;
     this.ownerDocument = null;
+    // The box getBoundingClientRect() answers, which a test may set.
+    this.rect = { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
+    // The pointers this element has captured, and every capture and release.
+    this.captures = new Set();
+    this.captureLog = [];
+  }
+
+  getBoundingClientRect() {
+    return { ...this.rect };
+  }
+
+  setPointerCapture(pointerId) {
+    this.captures.add(pointerId);
+    this.captureLog.push(["set", pointerId]);
+  }
+
+  // As in a browser, a released capture fires lostpointercapture; this one
+  // fires it before returning.
+  releasePointerCapture(pointerId) {
+    if (this.captures.delete(pointerId)) {
+      this.captureLog.push(["release", pointerId]);
+      this.dispatch("lostpointercapture", { type: "lostpointercapture", pointerId });
+    }
+  }
+
+  hasPointerCapture(pointerId) {
+    return this.captures.has(pointerId);
   }
 
   setAttribute(name, value) {
@@ -198,7 +247,7 @@ class FakeElement {
 
 function fakeDocument() {
   const elements = new Map(
-    ELEMENT_IDS.map((id) => [id, new FakeElement([], KEY_IDS.includes(id) ? "BUTTON" : "DIV")]),
+    ELEMENT_IDS.map((id) => [id, new FakeElement([], BUTTON_IDS.includes(id) ? "BUTTON" : "DIV")]),
   );
   // As in index.html before the console runs.
   elements.get("vinylDisc").classes.add("paused");
@@ -208,6 +257,28 @@ function fakeDocument() {
   }
   elements.get("failureNote").hidden = true;
   elements.get("deviceState").textContent = "Looking for devices…";
+  elements.get("volReadout").textContent = "—";
+  elements.get("volReadout").setAttribute("aria-hidden", "true");
+  const mute = elements.get("btnMute");
+  mute.disabled = true;
+  for (const [name, value] of [["aria-label", "Mute"], ["aria-pressed", "false"], ["title", "Mute (M)"], ["aria-keyshortcuts", "M"]]) {
+    mute.setAttribute(name, value);
+  }
+  elements.get("volHousing").classes.add("is-disabled");
+  const fader = elements.get("volFader");
+  for (const [name, value] of [
+    ["role", "slider"],
+    ["tabindex", "-1"],
+    ["aria-label", "Volume level"],
+    ["aria-valuemin", "0"],
+    ["aria-valuemax", "100"],
+    ["aria-disabled", "true"],
+    ["aria-describedby", "volHelper"],
+  ]) {
+    fader.setAttribute(name, value);
+  }
+  elements.get("volHelper").id = "volHelper";
+  elements.get("volHelper").textContent = "Volume not available on this device.";
   const root = new FakeElement([], "HTML");
   const body = new FakeElement([], "BODY");
   const doc = {
@@ -1820,6 +1891,797 @@ test("postCommand answers as sendCommand does, for any URL", async () => {
   assert.ok(env.requests.every((request) => request.options.method === "POST" && request.options.cache === "no-store"));
 });
 
+// --- Volume -------------------------------------------------------------------
+
+// The fader's box: x from 100 to 300, so each percent is 2 px.
+const FADER = { left: 100, top: 0, width: 200, height: 44, right: 300, bottom: 44 };
+const UNCONFIRMED = "Spotify didn't confirm it.";
+const NO_ANSWER = "PicoLoco didn't answer.";
+const CANT_SET = "Spotify can't set this device's volume.";
+
+function atVolume(percent, overrides = {}) {
+  return snapshot({ volume: { supported: true, percent }, ...overrides });
+}
+
+// A snapshot at `percent` whose volume command is `id` in `state`.
+function withVolume(percent, id, state, error = null, overrides = {}) {
+  return snapshot({
+    volume: { supported: true, percent },
+    ...overrides,
+    commands: { transport: null, volume: { id, kind: "volume", state, error }, device: null },
+  });
+}
+
+// What the Volume card shows and says about itself. The readout's tone
+// follows the CSS: pending is peach over Muted's red, else mauve.
+function volumeCard(el) {
+  let tone = "mauve";
+  if (el.volReadout.classes.has("is-pending")) {
+    tone = "peach";
+  } else if (el.volReadout.classes.has("is-muted")) {
+    tone = "red";
+  }
+  return {
+    readout: el.volReadout.textContent,
+    tone,
+    fill: el.volHousing.properties.get("--volume"),
+    disabled: el.volHousing.classes.has("is-disabled"),
+    slider: {
+      tabindex: el.volFader.getAttribute("tabindex"),
+      disabled: el.volFader.getAttribute("aria-disabled"),
+      describedBy: el.volFader.getAttribute("aria-describedby"),
+      now: el.volFader.getAttribute("aria-valuenow"),
+      text: el.volFader.getAttribute("aria-valuetext"),
+    },
+    helper: !el.volHelper.hidden,
+    mute: { disabled: el.btnMute.disabled, pressed: el.btnMute.getAttribute("aria-pressed"), busy: el.btnMute.getAttribute("aria-busy") },
+  };
+}
+
+// The readout, its tone and the fill.
+function level(el) {
+  const view = volumeCard(el);
+  return [view.readout, view.tone, view.fill];
+}
+
+const UNAVAILABLE = Object.freeze({
+  readout: "—",
+  tone: "mauve",
+  fill: "0%",
+  disabled: true,
+  slider: { tabindex: "-1", disabled: "true", describedBy: "volHelper", now: null, text: null },
+  helper: true,
+  mute: { disabled: true, pressed: "false", busy: null },
+});
+
+function volumeRequests(env) {
+  return env.requests.filter((request) => request.url.startsWith("/api/volume")).map((request) => request.url);
+}
+
+// Dispatches a pointer event of `type` at `percent` across the fader, and
+// returns it to check whether its default was prevented.
+function pointer(el, type, percent, init = {}) {
+  const event = { type, pointerId: 1, button: 0, clientX: FADER.left + (FADER.width * percent) / 100, ...init };
+  event.defaultPrevented = false;
+  event.preventDefault = () => {
+    event.defaultPrevented = true;
+  };
+  el.volFader.dispatch(type, event);
+  return event;
+}
+
+// A started console showing `first`, with the fader laid out.
+async function startedVolume(first) {
+  const console = await started(first);
+  console.el.volFader.rect = { ...FADER };
+  return console;
+}
+
+// A started console at `from` whose mute key was clicked and accepted as
+// command `id`.
+async function muted(from, id = 1) {
+  const console = await startedVolume(atVolume(from));
+  console.env.repliesTo(volumeUrl(0)).push(accepts(id));
+  console.el.btnMute.click(1);
+  await flush();
+  return console;
+}
+
+test("before the first snapshot the Volume card is unavailable", () => {
+  const doc = fakeDocument();
+  const env = fakeEnv();
+  env.replies.push(hangs());
+  createConsole(doc, env).start();
+  assert.deepEqual(volumeCard(doc.el), UNAVAILABLE);
+});
+
+test("volume is available only while playing, paused or idle on an unrestricted active device with a known level", async () => {
+  const device = snapshot().devices[0];
+  const unavailable = {
+    starting: snapshot({ status: "starting" }),
+    offline: snapshot({ status: "offline" }),
+    rate_limited: snapshot({ status: "rate_limited" }),
+    spotify_unavailable: snapshot({ status: "spotify_unavailable" }),
+    no_active_device: snapshot({ status: "no_active_device" }),
+    auth_expired: snapshot({ status: "auth_expired" }),
+    "no active device": snapshot({ devices: [{ ...device, active: false }] }),
+    "no devices": snapshot({ devices: [] }),
+    restricted: snapshot({ devices: [{ ...device, restricted: true }] }),
+    "supported false": atVolume(59, { volume: { supported: false, percent: 59 } }),
+    "percent null": atVolume(null),
+    "no volume": snapshot({ volume: undefined }),
+    "percent 101": atVolume(101),
+    "percent -1": atVolume(-1),
+    "percent 59.5": atVolume(59.5),
+    'percent "59"': atVolume("59"),
+  };
+  for (const [label, state] of Object.entries(unavailable)) {
+    const { el } = await startedVolume(state);
+    assert.deepEqual(volumeCard(el), UNAVAILABLE, label);
+    assert.equal(availableLevel(state), null, label);
+  }
+  assert.equal(availableLevel(null), null);
+  for (const status of ["playing", "paused", "idle"]) {
+    assert.equal(availableLevel(atVolume(59, { status })), 59, status);
+  }
+  assert.equal(availableLevel(atVolume(0)), 0);
+  assert.equal(availableLevel(atVolume(100)), 100);
+});
+
+test("an available level reads N% in mauve with the fader at N and the mute key enabled", async () => {
+  const { el } = await startedVolume(atVolume(74));
+  assert.deepEqual(volumeCard(el), {
+    readout: "74%",
+    tone: "mauve",
+    fill: "74%",
+    disabled: false,
+    slider: { tabindex: "0", disabled: null, describedBy: null, now: "74", text: "74 percent" },
+    helper: false,
+    mute: { disabled: false, pressed: "false", busy: null },
+  });
+  const idle = await startedVolume(atVolume(74, { status: "idle", track: null, progress_ms: 0 }));
+  assert.deepEqual(level(idle.el), ["74%", "mauve", "74%"]);
+});
+
+test("level 0 reads Muted in red with the mute key pressed", async () => {
+  const { el } = await startedVolume(atVolume(0));
+  assert.deepEqual(volumeCard(el), {
+    readout: "Muted",
+    tone: "red",
+    fill: "0%",
+    disabled: false,
+    slider: { tabindex: "0", disabled: null, describedBy: null, now: "0", text: "Muted" },
+    helper: false,
+    mute: { disabled: false, pressed: "true", busy: null },
+  });
+});
+
+test("while volume is unavailable no input sends anything", async () => {
+  const { doc, el, env } = await startedVolume(atVolume(59, { volume: { supported: false, percent: 59 } }));
+  assert.ok(pointer(el, "pointerdown", 70).defaultPrevented, "a press on the disabled fader takes no focus");
+  pointer(el, "pointermove", 30);
+  pointer(el, "pointerup", 30);
+  el.volFader.focus();
+  for (const key of ["ArrowLeft", "ArrowRight", "ArrowUp", "Home", "End"]) {
+    assert.equal(doc.keydown({ key, code: key }).defaultPrevented, false, key);
+  }
+  assert.equal(doc.keydown({ key: "m", code: "KeyM" }).defaultPrevented, false);
+  el.btnMute.click(1);
+  assert.deepEqual(el.volFader.captureLog, []);
+  assert.deepEqual(commandRequests(env), [], "no volume, and no Previous or Next from the focused fader");
+  assert.equal(liveTimers(env, SEND_DEBOUNCE_MS).length, 0);
+  assert.deepEqual(volumeCard(el), UNAVAILABLE);
+});
+
+test("a drag follows the pointer at once in peach, sends 120 ms after a pause and at release, and ends unfocused", async () => {
+  const { doc, el, env } = await startedVolume(atVolume(59));
+  el.volFader.focus(); // From the keyboard: a press itself takes no focus.
+  assert.ok(pointer(el, "pointerdown", 70).defaultPrevented, "the press takes no focus");
+  assert.deepEqual(el.volFader.captureLog, [["set", 1]]);
+  assert.deepEqual(level(el), ["70%", "peach", "70%"]);
+  assert.equal(el.volFader.getAttribute("aria-valuenow"), "70");
+  assert.equal(volumeCard(el).mute.busy, null, "a fader change leaves the mute key alone");
+  pointer(el, "pointermove", 64.6);
+  assert.deepEqual(level(el), ["65%", "peach", "65%"]);
+  pointer(el, "pointermove", 50);
+  assert.deepEqual(volumeRequests(env), [], "nothing goes while the pointer moves");
+  assert.equal(liveTimers(env, SEND_DEBOUNCE_MS).length, 1, "each movement restarts the wait");
+
+  env.repliesTo(volumeUrl(50)).push(accepts(1));
+  await fire(env, SEND_DEBOUNCE_MS);
+  assert.deepEqual(volumeRequests(env), ["/api/volume?percent=50"]);
+  const request = env.requests.find((candidate) => candidate.url === volumeUrl(50));
+  assert.equal(request.options.method, "POST");
+  assert.equal(request.options.cache, "no-store");
+  pointer(el, "pointermove", 10, { pointerId: 2 });
+  assert.deepEqual(level(el), ["50%", "peach", "50%"], "another pointer moves nothing");
+  pointer(el, "pointermove", -20);
+  assert.deepEqual(level(el), ["Muted", "peach", "0%"], "clamped at 0");
+  pointer(el, "pointermove", 130);
+  assert.deepEqual(level(el), ["100%", "peach", "100%"], "clamped at 100");
+
+  pointer(el, "pointermove", 30);
+  env.repliesTo(volumeUrl(30)).push(accepts(2));
+  pointer(el, "pointerup", 30);
+  assert.deepEqual(volumeRequests(env), ["/api/volume?percent=50", "/api/volume?percent=30"], "the release sends at once");
+  assert.deepEqual(el.volFader.captureLog, [["set", 1], ["release", 1]]);
+  assert.equal(doc.activeElement, doc.body, "the fader is left unfocused");
+  assert.equal(liveTimers(env, SEND_DEBOUNCE_MS).length, 0);
+  await flush();
+  assert.deepEqual(level(el), ["30%", "peach", "30%"], "accepted is not confirmed");
+
+  // A later snapshot confirms it, with no toast for a plain volume change.
+  env.replies.push(answers(withVolume(30, 2, "done")));
+  await fire(env, 0);
+  assert.deepEqual(level(el), ["30%", "mauve", "30%"]);
+  assert.equal(toast(el).text, "");
+  assert.equal(liveTimers(env, UNCONFIRMED_MS).length, 0);
+});
+
+test("only a primary-button press starts a drag, and pointercancel or a lost capture ends one", async () => {
+  const { el, env } = await startedVolume(atVolume(59));
+  pointer(el, "pointerdown", 70, { button: 2 });
+  pointer(el, "pointermove", 20);
+  assert.deepEqual(el.volFader.captureLog, []);
+  assert.deepEqual(level(el), ["59%", "mauve", "59%"]);
+  assert.equal(liveTimers(env, SEND_DEBOUNCE_MS).length, 0);
+
+  for (const end of ["pointercancel", "lostpointercapture"]) {
+    pointer(el, "pointerdown", 40);
+    env.repliesTo(volumeUrl(40)).push(hangs());
+    pointer(el, end, 90);
+    assert.equal(volumeRequests(env).at(-1), "/api/volume?percent=40", end);
+    assert.equal(el.volFader.hasPointerCapture(1), false, end);
+    pointer(el, "pointermove", 90);
+    assert.equal(level(el)[0], "40%", `${end}: the drag is over`);
+  }
+});
+
+test("a snapshot during a drag never moves the fader", async () => {
+  const { el, env } = await startedVolume(atVolume(59));
+  pointer(el, "pointerdown", 70);
+  env.replies.push(answers(atVolume(20)));
+  await nextPoll(env);
+  assert.deepEqual(level(el), ["70%", "peach", "70%"]);
+  assert.equal(el.volFader.getAttribute("aria-valuenow"), "70");
+});
+
+test("the focused fader's keys step from the shown level at once and send 120 ms after the last", async () => {
+  const { doc, el, env } = await startedVolume(atVolume(50));
+  el.volFader.focus();
+  const shown = [];
+  for (const key of ["ArrowRight", "ArrowUp", "ArrowLeft", "ArrowDown", "Home", "End"]) {
+    const event = doc.keydown({ key, code: key });
+    assert.ok(event.defaultPrevented, key);
+    shown.push(el.volFader.getAttribute("aria-valuenow"));
+  }
+  assert.deepEqual(shown, ["55", "60", "55", "50", "0", "100"]);
+  assert.deepEqual(level(el), ["100%", "peach", "100%"]);
+  assert.equal(volumeCard(el).mute.busy, null, "a fader change leaves the mute key alone");
+  assert.deepEqual(commandRequests(env), [], "no Next, no Previous, and nothing sent yet");
+  assert.equal(liveTimers(env, SEND_DEBOUNCE_MS).length, 1);
+  env.repliesTo(volumeUrl(100)).push(accepts(1));
+  await fire(env, SEND_DEBOUNCE_MS);
+  assert.deepEqual(commandRequests(env).map((request) => request.url), ["/api/volume?percent=100"]);
+});
+
+test("fader keys count repeats, leave modifiers to the browser, and send nothing when the level stays", async () => {
+  const { doc, el, env } = await startedVolume(atVolume(100));
+  el.volFader.focus();
+  assert.ok(doc.keydown({ key: "ArrowRight", code: "ArrowRight" }).defaultPrevented, "Right at 100 is still the fader's");
+  assert.equal(liveTimers(env, SEND_DEBOUNCE_MS).length, 0);
+  assert.deepEqual(level(el), ["100%", "mauve", "100%"], "no change began");
+  for (const modifier of ["ctrlKey", "metaKey", "altKey"]) {
+    assert.equal(doc.keydown({ key: "ArrowLeft", code: "ArrowLeft", [modifier]: true }).defaultPrevented, false, modifier);
+  }
+  assert.equal(el.volFader.getAttribute("aria-valuenow"), "100");
+  doc.keydown({ key: "ArrowDown", code: "ArrowDown", repeat: true });
+  doc.keydown({ key: "ArrowDown", code: "ArrowDown", repeat: true });
+  assert.equal(el.volFader.getAttribute("aria-valuenow"), "90");
+  assert.deepEqual(commandRequests(env), []);
+});
+
+test("Space on the focused fader still presses Play/Pause, and M still mutes", async () => {
+  const { doc, el, env } = await startedVolume(atVolume(50));
+  el.volFader.focus();
+  env.repliesTo("/api/pause").push(hangs());
+  assert.ok(doc.keydown({ key: " ", code: "Space" }).defaultPrevented);
+  assert.equal(env.requests.at(-1).url, "/api/pause");
+  env.repliesTo(volumeUrl(0)).push(hangs());
+  assert.ok(doc.keydown({ key: "m", code: "KeyM" }).defaultPrevented);
+  assert.equal(env.requests.at(-1).url, "/api/volume?percent=0");
+});
+
+test("Mute, by click or M, sends 0 at once and shows a peach Muted on a busy, pressed key", async () => {
+  for (const how of ["click", "m", "M"]) {
+    const { doc, el, env } = await startedVolume(atVolume(40));
+    env.repliesTo(volumeUrl(0)).push(hangs());
+    if (how === "click") {
+      el.btnMute.click(1);
+    } else {
+      assert.ok(doc.keydown({ key: how, code: "KeyM", shiftKey: how === "M" }).defaultPrevented, how);
+    }
+    assert.deepEqual(volumeRequests(env), ["/api/volume?percent=0"], how);
+    assert.deepEqual(
+      volumeCard(el),
+      {
+        readout: "Muted",
+        tone: "peach",
+        fill: "0%",
+        disabled: false,
+        slider: { tabindex: "0", disabled: null, describedBy: null, now: "0", text: "Muted" },
+        helper: false,
+        mute: { disabled: false, pressed: "true", busy: "true" },
+      },
+      how,
+    );
+    assert.equal(toast(el).text, "", "no toast until Spotify confirms it");
+  }
+});
+
+test("a pointer click blurs the mute key, so Space then presses Play/Pause", async () => {
+  const { doc, el, env } = await startedVolume(atVolume(40));
+  // As in Chromium, the pointer focuses the key before its click.
+  env.repliesTo(volumeUrl(0)).push(hangs());
+  el.btnMute.focus();
+  el.btnMute.click(1);
+  assert.deepEqual(volumeRequests(env), ["/api/volume?percent=0"]);
+  assert.equal(doc.activeElement, doc.body);
+  env.repliesTo("/api/pause").push(hangs());
+  assert.ok(doc.keydown({ key: " ", code: "Space" }).defaultPrevented);
+  assert.equal(env.requests.at(-1).url, "/api/pause");
+});
+
+test("M does nothing with a modifier, on repeat, in a form field or during a drag, but works while a button has focus", async () => {
+  const { doc, el, env } = await startedVolume(atVolume(40));
+  for (const init of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { repeat: true }]) {
+    assert.equal(doc.keydown({ key: "m", code: "KeyM", ...init }).defaultPrevented, false, JSON.stringify(init));
+  }
+  for (const tag of ["INPUT", "TEXTAREA", "SELECT"]) {
+    doc.activeElement = new FakeElement([], tag);
+    assert.equal(doc.keydown({ key: "M", code: "KeyM" }).defaultPrevented, false, tag);
+  }
+  doc.activeElement = doc.body;
+  pointer(el, "pointerdown", 70);
+  assert.equal(doc.keydown({ key: "m", code: "KeyM" }).defaultPrevented, false, "during a drag");
+  el.btnMute.click(1);
+  assert.deepEqual(volumeRequests(env), []);
+  assert.deepEqual(level(el), ["70%", "peach", "70%"]);
+  env.repliesTo(volumeUrl(70)).push(hangs());
+  pointer(el, "pointerup", 70);
+
+  el.btnNext.focus();
+  env.repliesTo(volumeUrl(0)).push(hangs());
+  assert.ok(doc.keydown({ key: "m", code: "KeyM" }).defaultPrevented, "a focused button keeps only Space");
+  assert.deepEqual(volumeRequests(env), ["/api/volume?percent=70", "/api/volume?percent=0"]);
+  assert.deepEqual(busy(el), [], "the transport keys are left alone");
+});
+
+test("unmute goes back to the level muted from, or to 50 with none known", async () => {
+  const { doc, el, env } = await muted(40);
+  env.replies.push(answers(withVolume(0, 1, "done")));
+  await fire(env, 0);
+  assert.deepEqual(level(el), ["Muted", "red", "0%"]);
+  env.repliesTo(volumeUrl(40)).push(hangs());
+  assert.ok(doc.keydown({ key: "M", code: "KeyM" }).defaultPrevented);
+  assert.deepEqual(volumeRequests(env), ["/api/volume?percent=0", "/api/volume?percent=40"]);
+  assert.deepEqual(level(el), ["40%", "peach", "40%"]);
+  assert.deepEqual(volumeCard(el).mute, { disabled: false, pressed: "false", busy: "true" });
+
+  // A console opened on a muted device knows no earlier level.
+  const fresh = await startedVolume(atVolume(0));
+  fresh.env.repliesTo(volumeUrl(UNMUTE_DEFAULT)).push(hangs());
+  fresh.el.btnMute.click(1);
+  assert.deepEqual(volumeRequests(fresh.env), ["/api/volume?percent=50"]);
+});
+
+test("a drag from 40 down to 0 unmutes back to 40", async () => {
+  const { el, env } = await startedVolume(atVolume(40));
+  pointer(el, "pointerdown", 40);
+  for (const percent of [30, 20, 10, 1, 0]) {
+    pointer(el, "pointermove", percent);
+  }
+  env.repliesTo(volumeUrl(0)).push(accepts(1));
+  pointer(el, "pointerup", 0);
+  await flush();
+  env.replies.push(answers(withVolume(0, 1, "done")));
+  await fire(env, 0);
+  assert.deepEqual(level(el), ["Muted", "red", "0%"]);
+  assert.equal(toast(el).text, "", "a drag to 0 is a volume change, not a mute");
+  env.repliesTo(volumeUrl(40)).push(hangs());
+  el.btnMute.click(1);
+  assert.deepEqual(volumeRequests(env), ["/api/volume?percent=0", "/api/volume?percent=40"]);
+});
+
+test("a confirmed mute or unmute says Muted or Volume N% in green", async () => {
+  const { doc, el, env } = await muted(40);
+  assert.equal(liveTimers(env, 0).length, 1, "the 202 asks for a read at once");
+  env.replies.push(answers(withVolume(0, 1, "sent")));
+  await fire(env, 0);
+  assert.deepEqual(level(el), ["Muted", "peach", "0%"], "sent is not done");
+  env.replies.push(answers(withVolume(0, 1, "done")));
+  await nextPoll(env);
+  assert.deepEqual(toast(el), { text: "Muted", led: "led led-green", visible: true });
+  assert.deepEqual(volumeCard(el).mute, { disabled: false, pressed: "true", busy: null });
+  assert.equal(liveTimers(env, UNCONFIRMED_MS).length, 0);
+
+  env.repliesTo(volumeUrl(40)).push(accepts(2));
+  doc.keydown({ key: "m", code: "KeyM" });
+  await flush();
+  env.replies.push(answers(withVolume(40, 2, "done")));
+  await fire(env, 0);
+  assert.deepEqual(toast(el), { text: "Volume 40%", led: "led led-green", visible: true });
+  assert.deepEqual(level(el), ["40%", "mauve", "40%"]);
+});
+
+test("a done command whose level left the baseline confirms the level Spotify reports", async () => {
+  // A device that rounds 70 to 69.
+  const { el, env } = await startedVolume(atVolume(59));
+  pointer(el, "pointerdown", 70);
+  env.repliesTo(volumeUrl(70)).push(accepts(1));
+  pointer(el, "pointerup", 70);
+  await flush();
+  env.replies.push(answers(withVolume(69, 1, "done")));
+  await fire(env, 0);
+  assert.deepEqual(level(el), ["69%", "mauve", "69%"]);
+  assert.equal(liveTimers(env, UNCONFIRMED_MS).length, 0);
+});
+
+test("done while the level is still the baseline keeps waiting, then fails after 10 s", async () => {
+  const { el, env } = await startedVolume(atVolume(59));
+  pointer(el, "pointerdown", 70);
+  env.repliesTo(volumeUrl(70)).push(accepts(1));
+  pointer(el, "pointerup", 70);
+  await flush();
+  env.replies.push(answers(withVolume(59, 1, "done")));
+  await fire(env, 0);
+  assert.deepEqual(level(el), ["70%", "peach", "70%"]);
+  await fire(env, UNCONFIRMED_MS);
+  assert.deepEqual(toast(el), { text: `Volume change didn't go through — ${UNCONFIRMED}`, led: "led led-red", visible: true });
+  assert.deepEqual(level(el), ["59%", "mauve", "59%"]);
+  assert.equal(note(el), null, "the transport failure note is left alone");
+});
+
+test("a failed command ends the change with a red toast, and the card goes back to the snapshot's level", async () => {
+  const mute = await muted(40, 4);
+  mute.env.replies.push(answers(withVolume(40, 4, "failed", { code: "RESTRICTED_DEVICE", message: RESTRICTED })));
+  await fire(mute.env, 0);
+  assert.deepEqual(toast(mute.el), { text: `Mute didn't go through — ${RESTRICTED}`, led: "led led-red", visible: true });
+  assert.deepEqual(level(mute.el), ["40%", "mauve", "40%"]);
+  assert.deepEqual(volumeCard(mute.el).mute, { disabled: false, pressed: "false", busy: null });
+  assert.equal(note(mute.el), null);
+  assert.equal(liveTimers(mute.env, UNCONFIRMED_MS).length, 0);
+
+  // An unmute whose failure has no message.
+  const { el, env } = await startedVolume(atVolume(0));
+  env.repliesTo(volumeUrl(50)).push(accepts(2));
+  el.btnMute.click(1);
+  await flush();
+  env.replies.push(answers(withVolume(0, 2, "failed")));
+  await fire(env, 0);
+  assert.deepEqual(toast(el), { text: `Unmute didn't go through — ${NO_ANSWER}`, led: "led led-red", visible: true });
+  assert.deepEqual(level(el), ["Muted", "red", "0%"]);
+});
+
+test("a refused POST fails at once with the envelope's message, else PicoLoco didn't answer", async () => {
+  for (const [reply, message] of [
+    [refuses(409, "VOLUME_UNSUPPORTED", CANT_SET), CANT_SET],
+    [rejects(), NO_ANSWER],
+    [failsWith(500), NO_ANSWER],
+    [() => Promise.resolve({ status: 200, json: () => Promise.resolve({ v: 1, command_id: 3 }) }), NO_ANSWER],
+  ]) {
+    const { doc, el, env } = await startedVolume(atVolume(50));
+    el.volFader.focus();
+    doc.keydown({ key: "ArrowUp", code: "ArrowUp" });
+    env.repliesTo(volumeUrl(55)).push(reply);
+    await fire(env, SEND_DEBOUNCE_MS);
+    assert.deepEqual(toast(el), { text: `Volume change didn't go through — ${message}`, led: "led led-red", visible: true });
+    assert.deepEqual(level(el), ["50%", "mauve", "50%"]);
+    assert.equal(liveTimers(env, 0).length, 0, "no read is requested");
+    assert.equal(liveTimers(env, UNCONFIRMED_MS).length, 0);
+  }
+
+  // A POST with no answer within 5 s is abandoned.
+  const { el, env } = await startedVolume(atVolume(50));
+  env.repliesTo(volumeUrl(0)).push(hangs());
+  el.btnMute.click(1);
+  await fire(env, COMMAND_TIMEOUT_MS);
+  assert.ok(env.requests.at(-1).options.signal.aborted);
+  assert.equal(toast(el).text, `Mute didn't go through — ${NO_ANSWER}`);
+});
+
+test("a higher volume command ID ends the change silently and the card follows the snapshot", async () => {
+  const { el, env } = await muted(40, 4);
+  env.replies.push(answers(withVolume(25, 5, "queued")));
+  await fire(env, 0);
+  assert.deepEqual(level(el), ["25%", "mauve", "25%"]);
+  assert.deepEqual(volumeCard(el).mute, { disabled: false, pressed: "false", busy: null });
+  assert.equal(toast(el).text, "");
+  assert.equal(liveTimers(env, UNCONFIRMED_MS).length, 0);
+});
+
+test("a refusal, deadline or snapshot while a send waits changes nothing; the waiting send decides", async () => {
+  const { doc, el, env } = await startedVolume(atVolume(50));
+  const failed = { code: "NO_ACTIVE_DEVICE", message: NO_ACTIVE_DEVICE };
+  el.volFader.focus();
+  doc.keydown({ key: "ArrowUp", code: "ArrowUp" });
+  env.repliesTo(volumeUrl(55)).push(accepts(1));
+  await fire(env, SEND_DEBOUNCE_MS);
+
+  doc.keydown({ key: "ArrowUp", code: "ArrowUp" });
+  env.replies.push(answers(withVolume(50, 1, "failed", failed)));
+  await fire(env, 0);
+  await fire(env, UNCONFIRMED_MS);
+  const refusal = gated(refuses(409, "VOLUME_UNSUPPORTED", CANT_SET));
+  env.repliesTo(volumeUrl(60)).push(refusal.reply);
+  await fire(env, SEND_DEBOUNCE_MS);
+  doc.keydown({ key: "ArrowUp", code: "ArrowUp" });
+  refusal.open();
+  await flush();
+  assert.deepEqual(level(el), ["65%", "peach", "65%"]);
+  assert.equal(toast(el).text, "");
+
+  env.repliesTo(volumeUrl(65)).push(accepts(3));
+  await fire(env, SEND_DEBOUNCE_MS);
+  env.replies.push(answers(withVolume(65, 3, "done")));
+  await fire(env, 0);
+  assert.deepEqual(level(el), ["65%", "mauve", "65%"]);
+  assert.equal(toast(el).text, "");
+});
+
+test("a refusal, deadline or snapshot during a drag changes nothing; the release sends and decides", async () => {
+  const { doc, el, env } = await startedVolume(atVolume(50));
+  const failed = { code: "NO_ACTIVE_DEVICE", message: NO_ACTIVE_DEVICE };
+  el.volFader.focus();
+  doc.keydown({ key: "ArrowUp", code: "ArrowUp" });
+  env.repliesTo(volumeUrl(55)).push(accepts(1));
+  await fire(env, SEND_DEBOUNCE_MS);
+
+  pointer(el, "pointerdown", 80);
+  env.replies.push(answers(withVolume(50, 1, "failed", failed)));
+  await fire(env, 0);
+  await fire(env, UNCONFIRMED_MS);
+  const refusal = gated(refuses(409, "VOLUME_UNSUPPORTED", CANT_SET));
+  env.repliesTo(volumeUrl(80)).push(refusal.reply);
+  await fire(env, SEND_DEBOUNCE_MS);
+  refusal.open();
+  await flush();
+  assert.deepEqual(level(el), ["80%", "peach", "80%"]);
+  assert.equal(toast(el).text, "");
+
+  env.repliesTo(volumeUrl(80)).push(accepts(3));
+  pointer(el, "pointerup", 80);
+  await flush();
+  env.replies.push(answers(withVolume(80, 3, "done")));
+  await fire(env, 0);
+  assert.deepEqual(level(el), ["80%", "mauve", "80%"]);
+  assert.equal(toast(el).text, "");
+});
+
+test("a reply or deadline of a replaced send is ignored", async () => {
+  const { el, env } = await startedVolume(atVolume(40));
+  const older = gated(refuses(409, "VOLUME_UNSUPPORTED", CANT_SET));
+  pointer(el, "pointerdown", 70);
+  env.repliesTo(volumeUrl(70)).push(older.reply);
+  pointer(el, "pointerup", 70);
+  env.repliesTo(volumeUrl(0)).push(accepts(2));
+  el.btnMute.click(1);
+  await flush();
+  assert.equal(liveTimers(env, UNCONFIRMED_MS).length, 1, "the replaced send's deadline stopped");
+  older.open();
+  await flush();
+  assert.equal(toast(el).text, "");
+  assert.deepEqual(level(el), ["Muted", "peach", "0%"]);
+  env.replies.push(answers(withVolume(0, 2, "done")));
+  await fire(env, 0);
+  assert.deepEqual(toast(el), { text: "Muted", led: "led led-green", visible: true });
+  // Unmute goes back to the level shown when Mute was pressed.
+  env.repliesTo(volumeUrl(70)).push(hangs());
+  el.btnMute.click(1);
+  assert.equal(volumeRequests(env).at(-1), "/api/volume?percent=70");
+});
+
+test("a snapshot of the replaced send's command leaves the newer send waiting", async () => {
+  const { el, env } = await muted(40, 1);
+  const unmute = gated(accepts(2));
+  env.repliesTo(volumeUrl(40)).push(unmute.reply);
+  el.btnMute.click(1);
+  // The mute is done at 0, but the unmute that replaced it has no ID yet.
+  env.replies.push(answers(withVolume(0, 1, "done")));
+  await fire(env, 0);
+  assert.equal(toast(el).text, "");
+  assert.deepEqual(level(el), ["40%", "peach", "40%"]);
+  unmute.open();
+  await flush();
+  env.replies.push(answers(withVolume(40, 2, "done")));
+  await fire(env, 0);
+  assert.deepEqual(toast(el), { text: "Volume 40%", led: "led led-green", visible: true });
+  assert.deepEqual(level(el), ["40%", "mauve", "40%"]);
+});
+
+test("with no change unsettled the card follows each snapshot and remembers a level above 0", async () => {
+  const { doc, el, env } = await startedVolume(atVolume(59));
+  env.replies.push(answers(atVolume(35)));
+  await nextPoll(env);
+  assert.deepEqual(level(el), ["35%", "mauve", "35%"]);
+  assert.equal(el.volFader.getAttribute("aria-valuetext"), "35 percent");
+  env.replies.push(answers(atVolume(0)));
+  await nextPoll(env);
+  assert.deepEqual(level(el), ["Muted", "red", "0%"]);
+  // A stretch without volume forgets nothing.
+  env.replies.push(answers(atVolume(0, { status: "starting" })));
+  await nextPoll(env);
+  assert.deepEqual(volumeCard(el), UNAVAILABLE);
+  env.replies.push(answers(atVolume(0)));
+  await nextPoll(env);
+  env.repliesTo(volumeUrl(35)).push(hangs());
+  doc.keydown({ key: "m", code: "KeyM" });
+  assert.deepEqual(volumeRequests(env), ["/api/volume?percent=35"]);
+});
+
+test("when volume becomes unavailable a waiting send is dropped and a drag ends without a send", async () => {
+  const waiting = await startedVolume(atVolume(50));
+  waiting.el.volFader.focus();
+  waiting.doc.keydown({ key: "ArrowUp", code: "ArrowUp" });
+  waiting.env.replies.push(answers(atVolume(50, { volume: { supported: false, percent: 50 } })));
+  await nextPoll(waiting.env);
+  assert.equal(liveTimers(waiting.env, SEND_DEBOUNCE_MS).length, 0, "the waiting send was dropped");
+  assert.deepEqual(volumeCard(waiting.el), UNAVAILABLE);
+  // Back again, the card shows the snapshot: the change ended silently.
+  waiting.env.replies.push(answers(atVolume(50)));
+  await nextPoll(waiting.env);
+  assert.deepEqual(level(waiting.el), ["50%", "mauve", "50%"]);
+  assert.deepEqual(volumeRequests(waiting.env), []);
+  assert.equal(toast(waiting.el).text, "");
+
+  const { doc, el, env } = await startedVolume(atVolume(50));
+  el.volFader.focus();
+  pointer(el, "pointerdown", 80);
+  env.replies.push(answers(snapshot({ devices: [] })));
+  await nextPoll(env);
+  assert.deepEqual(el.volFader.captureLog, [["set", 1], ["release", 1]]);
+  assert.equal(doc.activeElement, doc.body);
+  pointer(el, "pointermove", 20);
+  pointer(el, "pointerup", 20);
+  assert.deepEqual(volumeRequests(env), []);
+  assert.equal(liveTimers(env, SEND_DEBOUNCE_MS).length, 0);
+  assert.deepEqual(volumeCard(el), UNAVAILABLE);
+  assert.equal(toast(el).text, "");
+});
+
+test("a change that already sent settles as usual while volume is unavailable", async () => {
+  const mute = await muted(50, 3);
+  const failed = { code: "NO_ACTIVE_DEVICE", message: NO_ACTIVE_DEVICE };
+  mute.env.replies.push(answers(withVolume(50, 3, "failed", failed, { devices: [] })));
+  await fire(mute.env, 0);
+  assert.deepEqual(toast(mute.el), { text: `Mute didn't go through — ${NO_ACTIVE_DEVICE}`, led: "led led-red", visible: true });
+  assert.deepEqual(volumeCard(mute.el), UNAVAILABLE);
+
+  // A drag outlives its earlier send's deadline, then volume goes away: that
+  // send fails as unconfirmed.
+  const { el, env } = await startedVolume(atVolume(50));
+  pointer(el, "pointerdown", 60);
+  env.repliesTo(volumeUrl(60)).push(accepts(1));
+  await fire(env, SEND_DEBOUNCE_MS);
+  await fire(env, UNCONFIRMED_MS);
+  assert.equal(toast(el).text, "", "ignored during the drag");
+  // The accepted reply asked for a read, which brings the snapshot.
+  env.replies.push(answers(atVolume(60, { volume: { supported: false, percent: 60 } })));
+  await fire(env, 0);
+  assert.deepEqual(toast(el), { text: `Volume change didn't go through — ${UNCONFIRMED}`, led: "led led-red", visible: true });
+  assert.deepEqual(volumeCard(el), UNAVAILABLE);
+
+  // The release sends again after that deadline: the new send waits, and a
+  // snapshot without volume no longer fails it at once.
+  const resent = await startedVolume(atVolume(50));
+  pointer(resent.el, "pointerdown", 60);
+  resent.env.repliesTo(volumeUrl(60)).push(accepts(1));
+  await fire(resent.env, SEND_DEBOUNCE_MS);
+  await fire(resent.env, UNCONFIRMED_MS);
+  resent.env.repliesTo(volumeUrl(70)).push(accepts(2));
+  pointer(resent.el, "pointermove", 70);
+  pointer(resent.el, "pointerup", 70);
+  await flush();
+  resent.env.replies.push(answers(atVolume(70, { volume: { supported: false, percent: 70 } })));
+  await fire(resent.env, 0);
+  assert.equal(toast(resent.el).text, "");
+  assert.deepEqual(volumeCard(resent.el), UNAVAILABLE);
+  resent.env.replies.push(answers(withVolume(70, 2, "done")));
+  await nextPoll(resent.env);
+  assert.deepEqual(level(resent.el), ["70%", "mauve", "70%"]);
+  assert.equal(toast(resent.el).text, "");
+});
+
+test("a send accepted during a drag keeps its command ID, so a drag that volume ends can still be confirmed", async () => {
+  const { el, env } = await startedVolume(atVolume(50));
+  pointer(el, "pointerdown", 70);
+  env.repliesTo(volumeUrl(70)).push(accepts(1));
+  await fire(env, SEND_DEBOUNCE_MS);
+  assert.equal(liveTimers(env, 0).length, 1, "the accepted reply asks for a read at once, even during the drag");
+  // Volume goes away: the drag ends without a send, and the change waits.
+  env.replies.push(answers(atVolume(50, { volume: { supported: false, percent: 50 } })));
+  await fire(env, 0);
+  assert.deepEqual(el.volFader.captureLog, [["set", 1], ["release", 1]]);
+  assert.deepEqual(volumeRequests(env), ["/api/volume?percent=70"]);
+  // Back again with the drag's level: its send is confirmed, with no failure.
+  env.replies.push(answers(withVolume(70, 1, "done")));
+  await nextPoll(env);
+  assert.deepEqual(level(el), ["70%", "mauve", "70%"]);
+  assert.equal(toast(el).text, "");
+  assert.equal(liveTimers(env, UNCONFIRMED_MS).length, 0);
+});
+
+test("shortcutFor names mute for m or M, and leaves the arrows to a focused slider", () => {
+  const body = { tagName: "BODY" };
+  const slider = new FakeElement([], "DIV");
+  slider.setAttribute("role", "slider");
+  assert.equal(shortcutFor({ key: "m" }, body), "mute");
+  assert.equal(shortcutFor({ key: "M", shiftKey: true }, body), "mute");
+  assert.equal(shortcutFor({ key: "m" }, { tagName: "BUTTON" }), "mute");
+  assert.equal(shortcutFor({ key: "m" }, slider), "mute");
+  for (const modifier of ["ctrlKey", "metaKey", "altKey", "repeat"]) {
+    assert.equal(shortcutFor({ key: "m", [modifier]: true }, body), null, modifier);
+  }
+  assert.equal(shortcutFor({ key: "m" }, { tagName: "INPUT" }), null);
+  assert.equal(shortcutFor({ key: "ArrowLeft" }, slider), null);
+  assert.equal(shortcutFor({ key: "ArrowRight" }, slider), null);
+  assert.equal(shortcutFor({ key: " ", code: "Space" }, slider), "playPause");
+  const bar = new FakeElement([], "DIV");
+  bar.setAttribute("role", "progressbar");
+  assert.equal(shortcutFor({ key: "ArrowLeft" }, bar), "prev");
+});
+
+test("the volume rules", () => {
+  assert.equal(volumeUrl(30), "/api/volume?percent=30");
+  assert.equal(VOLUME_STEP, 5);
+  assert.equal(SEND_DEBOUNCE_MS, 120);
+  assert.equal(levelAt(100, FADER), 0);
+  assert.equal(levelAt(300, FADER), 100);
+  assert.equal(levelAt(201, FADER), 51, "rounded");
+  assert.equal(levelAt(50, FADER), 0, "clamped");
+  assert.equal(levelAt(400, FADER), 100, "clamped");
+  assert.equal(levelAt(150, { ...FADER, width: 0 }), 0);
+  assert.equal(keyLevel({ key: "ArrowLeft" }, 3), 0);
+  assert.equal(keyLevel({ key: "ArrowDown" }, 40), 35);
+  assert.equal(keyLevel({ key: "ArrowRight", shiftKey: true, repeat: true }, 40), 45);
+  assert.equal(keyLevel({ key: "ArrowUp" }, 98), 100);
+  assert.equal(keyLevel({ key: "Home" }, 40), 0);
+  assert.equal(keyLevel({ key: "End" }, 40), 100);
+  for (const modifier of ["ctrlKey", "metaKey", "altKey"]) {
+    assert.equal(keyLevel({ key: "ArrowRight", [modifier]: true }, 40), null, modifier);
+  }
+  for (const key of ["m", "PageUp", " ", "Enter"]) {
+    assert.equal(keyLevel({ key }, 40), null, key);
+  }
+  assert.deepEqual([readoutText(null), readoutText(0), readoutText(74)], ["—", "Muted", "74%"]);
+  assert.deepEqual([valueText(0), valueText(74)], ["Muted", "74 percent"]);
+  assert.deepEqual([muteTarget(40, null), muteTarget(40, 70), muteTarget(0, 40), muteTarget(0, null), muteTarget(0, 0)], [0, 0, 40, 50, 50]);
+  assert.equal(volumeFailedText("volume", "x"), "Volume change didn't go through — x");
+  assert.equal(volumeFailedText("mute", "x"), "Mute didn't go through — x");
+  assert.equal(volumeFailedText("unmute", "x"), "Unmute didn't go through — x");
+  assert.deepEqual([volumeConfirmedText(0), volumeConfirmedText(40)], ["Muted", "Volume 40%"]);
+  assert.equal(VOLUME_COPY.helper, "Volume not available on this device.");
+});
+
+test("a volume change settles by its command and the snapshot's level, in the spec's order", () => {
+  const change = (id = 3) => ({ id, level: 70, baseline: 59 });
+  assert.deepEqual(volumeOutcomeOf(withVolume(70, 3, "done"), change()), { kind: "confirmed", level: 70 });
+  assert.deepEqual(volumeOutcomeOf(withVolume(69, 3, "done"), change()), { kind: "confirmed", level: 69 }, "left the baseline");
+  assert.deepEqual(volumeOutcomeOf(withVolume(59, 3, "done"), change()), { kind: "waiting" }, "still the baseline");
+  assert.deepEqual(volumeOutcomeOf(withVolume(59, 3, "done"), { id: 3, level: 59, baseline: 59 }), { kind: "confirmed", level: 59 });
+  assert.deepEqual(volumeOutcomeOf(withVolume(70, 3, "done", null, { devices: [] }), change()), { kind: "waiting" }, "no level");
+  assert.deepEqual(volumeOutcomeOf(withVolume(70, 3, "sent"), change()), { kind: "waiting" });
+  assert.deepEqual(volumeOutcomeOf(withVolume(59, 3, "failed", { code: "OFFLINE", message: "PicoLoco can't reach the internet." }), change()), {
+    kind: "failed",
+    message: "PicoLoco can't reach the internet.",
+  });
+  assert.deepEqual(volumeOutcomeOf(withVolume(59, 3, "failed"), change()), { kind: "failed", message: NO_ANSWER });
+  assert.deepEqual(volumeOutcomeOf(withVolume(70, 4, "done"), change()), { kind: "superseded" });
+  assert.deepEqual(volumeOutcomeOf(withVolume(70, 2, "done"), change()), { kind: "waiting" });
+  assert.deepEqual(volumeOutcomeOf(atVolume(70), change()), { kind: "waiting" });
+  assert.deepEqual(volumeOutcomeOf(withVolume(70, 3, "done"), change(null)), { kind: "waiting" }, "not accepted yet");
+});
+
 // --- Local only and page structure -------------------------------------------
 
 test("the console loads nothing from outside the Pico", () => {
@@ -1834,6 +2696,7 @@ test("the console loads nothing from outside the Pico", () => {
     "progress.mjs",
     "snapshot.mjs",
     "transport.mjs",
+    "volume.mjs",
   ]);
   for (const name of files) {
     const text = readFileSync(new URL(name, WEB_DIR), "utf8");
@@ -1864,13 +2727,61 @@ test("the controls bay holds the three keys, disabled until a snapshot, with the
   assert.match(html, /<p class="failure-note" id="failureNote" hidden><\/p>/);
 });
 
-test("the Devices card follows the failure note at the end of the controls bay", () => {
+test("the Volume card follows the failure note, unavailable until a snapshot says otherwise", () => {
+  const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
+  const note = html.indexOf('<p class="failure-note" id="failureNote" hidden></p>');
+  const devices = html.indexOf("<span>Devices</span>");
+  assert.ok(note > 0 && devices > note);
+  const card = html.slice(note, devices);
+  assert.match(
+    card,
+    new RegExp(
+      [
+        '<p class="failure-note" id="failureNote" hidden></p>',
+        '<div class="control-card">',
+        '<div class="card-label-row">',
+        "<span>Volume</span>",
+        '<span class="vol-readout" id="volReadout" aria-hidden="true">—</span>',
+        "</div>",
+        '<div class="volume-deck">',
+        '<button type="button" class="vol-mute-btn" id="btnMute" aria-label="Mute" aria-pressed="false" title="Mute \\(M\\)" aria-keyshortcuts="M" disabled>',
+        '<svg class="icon-volume" [^>]*aria-hidden="true">',
+      ].join("\\s*"),
+    ),
+  );
+  assert.match(card, /<svg class="icon-muted" [^>]*aria-hidden="true">\s*<polygon [^>]*><\/polygon>\s*<line /);
+  assert.match(card, /<span class="mute-key-tag">M<\/span>\s*<\/button>/);
+  assert.match(card, /<div class="fader-housing is-disabled" id="volHousing">/);
+  const fader = card.match(/<div [^>]*id="volFader"[^>]*>/)?.[0] ?? "";
+  for (const attribute of [
+    'class="fader-hit-area"',
+    'role="slider"',
+    'tabindex="-1"',
+    'aria-label="Volume level"',
+    'aria-valuemin="0"',
+    'aria-valuemax="100"',
+    'aria-disabled="true"',
+    'aria-describedby="volHelper"',
+  ]) {
+    assert.ok(fader.includes(attribute), attribute);
+  }
+  assert.doesNotMatch(fader, /aria-valuenow|aria-valuetext/);
+  assert.match(card, /<div class="fader-slot">\s*<div class="fader-active-bar"><\/div>\s*<div class="fader-cap"><\/div>\s*<\/div>/);
+  const ticks = card.match(/<div class="fader-ticks" aria-hidden="true">([^<]*(?:<span><\/span>[^<]*)*)<\/div>/);
+  assert.ok(ticks, "the ticks are decorative");
+  assert.equal(ticks[1].match(/<span><\/span>/g).length, 21);
+  assert.match(card, /<p class="vol-helper" id="volHelper">Volume not available on this device.<\/p>\s*<\/div>\s*<div class="control-card">\s*<div class="card-label-row">\s*$/);
+  assert.doesNotMatch(card, /innerHTML|style=/);
+});
+
+test("the Devices card follows the Volume card at the end of the controls bay", () => {
   const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
   assert.match(
     html,
     new RegExp(
       [
-        '<p class="failure-note" id="failureNote" hidden></p>',
+        '<p class="vol-helper" id="volHelper">Volume not available on this device.</p>',
+        "</div>",
         '<div class="control-card">',
         '<div class="card-label-row">',
         "<span>Devices</span>",

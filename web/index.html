@@ -115,6 +115,46 @@
 
           <div class="control-card">
             <div class="card-label-row">
+              <span>Volume</span>
+              <span class="vol-readout" id="volReadout" aria-hidden="true">—</span>
+            </div>
+            <div class="volume-deck">
+              <button type="button" class="vol-mute-btn" id="btnMute" aria-label="Mute" aria-pressed="false" title="Mute (M)" aria-keyshortcuts="M" disabled>
+                <svg class="icon-volume" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                  <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                </svg>
+                <svg class="icon-muted" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                  <line x1="23" y1="9" x2="17" y2="15"></line>
+                  <line x1="17" y1="9" x2="23" y2="15"></line>
+                </svg>
+                <span class="mute-key-tag">M</span>
+              </button>
+
+              <div class="fader-housing is-disabled" id="volHousing">
+                <div class="fader-hit-area" id="volFader" role="slider" tabindex="-1" aria-label="Volume level"
+                     aria-valuemin="0" aria-valuemax="100" aria-disabled="true" aria-describedby="volHelper">
+                  <div class="fader-slot">
+                    <div class="fader-active-bar"></div>
+                    <div class="fader-cap"></div>
+                  </div>
+                </div>
+                <div class="fader-ticks" aria-hidden="true">
+                  <span></span><span></span><span></span><span></span><span></span>
+                  <span></span><span></span><span></span><span></span><span></span>
+                  <span></span><span></span><span></span><span></span><span></span>
+                  <span></span><span></span><span></span><span></span><span></span>
+                  <span></span>
+                </div>
+              </div>
+            </div>
+            <p class="vol-helper" id="volHelper">Volume not available on this device.</p>
+          </div>
+
+          <div class="control-card">
+            <div class="card-label-row">
               <span>Devices</span>
               <span class="card-sub-meta" id="deviceCountBadge"></span>
             </div>

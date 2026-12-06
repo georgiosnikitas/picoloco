@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 
@@ -14,6 +15,8 @@ namespace {
 
 constexpr int kOk = 200;
 constexpr int kAccepted = 202;
+constexpr std::size_t kMaxPercentDigits = 3;
+constexpr unsigned kMaxPercent = 100;
 // A newly flashed console is never stale: browsers revalidate every asset,
 // and its ETag changes with its content (AD-9).
 constexpr const char* kAssetHeaders = "Cache-Control: no-cache\r\nConnection: close\r\n";
@@ -39,6 +42,25 @@ std::optional<core::CommandKind> transport_kind(struct mg_str uri) {
     }
   }
   return std::nullopt;
+}
+
+// The level a decoded `percent` value names: 1 to 3 ASCII digits, at most
+// 100, so "007" is 7; anything else names none.
+std::optional<std::uint8_t> volume_level(std::string_view text) {
+  if (text.empty() || text.size() > kMaxPercentDigits) {
+    return std::nullopt;
+  }
+  unsigned level = 0;
+  for (const char c : text) {
+    if (c < '0' || c > '9') {
+      return std::nullopt;
+    }
+    level = level * 10 + static_cast<unsigned>(c - '0');
+  }
+  if (level > kMaxPercent) {
+    return std::nullopt;
+  }
+  return static_cast<std::uint8_t>(level);
 }
 
 // The AD-5 error reply; RATE_LIMITED also says when to retry.
@@ -115,6 +137,9 @@ void ConsoleServer::answer(mg_connection* c, mg_http_message& request) {
   } else if (mg_strcmp(request.uri, mg_str("/api/device")) == 0 &&
              mg_strcmp(request.method, mg_str("POST")) == 0) {
     queue_device(c, request);
+  } else if (mg_strcmp(request.uri, mg_str("/api/volume")) == 0 &&
+             mg_strcmp(request.method, mg_str("POST")) == 0) {
+    queue_volume(c, request);
   } else {
     mg_http_serve_opts opts{};
     opts.root_dir = kWebRoot;
@@ -161,6 +186,31 @@ void ConsoleServer::queue_device(mg_connection* c, const mg_http_message& reques
     return;
   }
   const core::CommandQueue::Accepted accepted = commands_.enqueue_device(target, clock_.now_ms());
+  mg_http_reply(c, kAccepted, kJsonHeaders, "{\"v\":1,\"command_id\":%lu}",
+                static_cast<unsigned long>(accepted.id));
+}
+
+// Reads the level from the query and validates it against the cached model,
+// in AD-5's order; the body is ignored. Only the dispatcher ever sends the
+// command, and the Pico keeps no mute state: muting is a level of 0 (AD-4).
+void ConsoleServer::queue_volume(mg_connection* c, const mg_http_message& request) {
+  // Three digits and the NUL. At most 0 for a missing, empty, undecodable or
+  // over-long value, and the length counts any decoded NUL, which is no digit.
+  std::array<char, kMaxPercentDigits + 1> text{};
+  const int length = mg_http_get_var(&request.query, "percent", text.data(), text.size());
+  const std::optional<std::uint8_t> level = volume_level(
+      std::string_view(text.data(), length > 0 ? static_cast<std::size_t>(length) : 0));
+  if (!level) {
+    reply_error(c, core::ApiError::kBadRequest, 0);
+    return;
+  }
+  const std::optional<core::ApiError> refused =
+      core::check_volume(model_.status(), core::active_device(model_), model_.volume());
+  if (refused) {
+    reply_error(c, *refused, model_.retry_after_s());
+    return;
+  }
+  const core::CommandQueue::Accepted accepted = commands_.enqueue_volume(*level, clock_.now_ms());
   mg_http_reply(c, kAccepted, kJsonHeaders, "{\"v\":1,\"command_id\":%lu}",
                 static_cast<unsigned long>(accepted.id));
 }

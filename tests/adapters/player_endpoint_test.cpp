@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <fstream>
 #include <optional>
 #include <sstream>
@@ -320,8 +321,15 @@ TEST(PlayerCommandTest, TransportKindsAreSpotifysPlayerCommandsWithoutAQuery) {
   }
 }
 
-TEST(PlayerCommandTest, VolumeHasNoRequestYet) {
+TEST(PlayerCommandTest, TransportRequestsCoverOnlyTheTransportKinds) {
+  for (std::size_t i = 0; i < core::kCommandKindCount; ++i) {
+    const auto kind = static_cast<core::CommandKind>(i);
+    EXPECT_EQ(transport_request(kind).has_value(),
+              core::class_of(kind) == core::CommandClass::kTransport)
+        << core::to_string(kind);
+  }
   EXPECT_FALSE(transport_request(core::CommandKind::kVolume));
+  EXPECT_FALSE(transport_request(core::CommandKind::kDevice));
 }
 
 TEST(PlayerCommandTest, A2xxAcceptsTheCommandAndAnythingElseFailsIt) {
@@ -510,6 +518,31 @@ TEST(TransferTest, NoBodyForAnEmptyIdOneTooLongOrAControlCharacter) {
   EXPECT_TRUE(build_transfer_body(std::string_view("a\0b", 3), buffer).empty());
   EXPECT_TRUE(build_transfer_body("a\x01" "b", buffer).empty());
   EXPECT_TRUE(std::all_of(buffer.begin(), buffer.end(), [](char c) { return c == '\0'; }));
+}
+
+// --- Volume -------------------------------------------------------------------
+
+TEST(VolumeTargetTest, IsTheVolumePathWithTheLevelAndNoDeviceId) {
+  VolumeTarget buffer{};
+  // Longest first: a shorter target keeps none of a longer one's tail.
+  for (const int percent : {100, 59, 7, 0}) {
+    SCOPED_TRACE(percent);
+    const std::string_view target = build_volume_target(static_cast<std::uint8_t>(percent), buffer);
+    EXPECT_EQ(target, "/v1/me/player/volume?volume_percent=" + std::to_string(percent));
+    EXPECT_EQ(target.data(), buffer.data());
+    EXPECT_EQ(target.find("device_id"), std::string_view::npos);
+    EXPECT_TRUE(std::all_of(buffer.begin() + static_cast<std::ptrdiff_t>(target.size()),
+                            buffer.end(), [](char c) { return c == '\0'; }));
+  }
+}
+
+TEST(VolumeTargetTest, NoTargetAboveOneHundred) {
+  VolumeTarget buffer{};
+  for (const int percent : {101, 200, 255}) {
+    ASSERT_FALSE(build_volume_target(100, buffer).empty());
+    EXPECT_TRUE(build_volume_target(static_cast<std::uint8_t>(percent), buffer).empty()) << percent;
+    EXPECT_TRUE(std::all_of(buffer.begin(), buffer.end(), [](char c) { return c == '\0'; }));
+  }
 }
 
 }  // namespace

@@ -28,14 +28,15 @@ namespace picoloco::adapters::spotify {
 // says kPoll, and whichever request it holds when it says kReplay. A command
 // is revalidated against the model before its first send and fails, unsent,
 // once it has waited 5 s since its acceptance, even while held for its
-// replay; a device command is sent as a transfer to its target. A command
-// Spotify accepts makes both polls due at once. It finishes each request from
-// the sender's callback, by what is in flight, saves a rotated refresh token
-// from the main loop, and prints one fixed line per outcome that needs one:
-// never a token, the client ID or a body. The sender keeps it as the
-// listener of each accepted request, so it must outlive the manager's
-// connections. It holds the request secrets, the transfer body and the
-// parsed replies, so it belongs in static storage.
+// replay; a device command is sent as a transfer to its target, and a volume
+// command as a volume PUT with its level, so every kind has a request. A
+// command Spotify accepts makes both polls due at once. It finishes each
+// request from the sender's callback, by what is in flight, saves a rotated
+// refresh token from the main loop, and prints one fixed line per outcome
+// that needs one: never a token, the client ID or a body. The sender keeps it
+// as the listener of each accepted request, so it must outlive the manager's
+// connections. It holds the request secrets, the transfer body, the volume
+// target and the parsed replies, so it belongs in static storage.
 class UpstreamDispatcher final : public UpstreamSender::Listener {
  public:
   // `store` supplies the client ID.
@@ -94,6 +95,8 @@ class UpstreamDispatcher final : public UpstreamSender::Listener {
   BearerHeader header_{};
   // The body of the last transfer.
   TransferBody transfer_body_{};
+  // The target of the last volume command.
+  VolumeTarget volume_target_{};
   // Refilled in place for each poll reply of its kind.
   core::PlayerReply reply_;
   core::DevicesReply devices_reply_;

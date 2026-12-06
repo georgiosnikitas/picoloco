@@ -1,5 +1,5 @@
 /* PicoLoco console: the Now Playing stage, the progress card, the transport
-   keys, the Devices card and the toast, ported from
+   keys, the Volume card, the Devices card and the toast, ported from
    mockups/picoloco_rp2350_spotify_connect_console.html in the Catppuccin
    Macchiato theme. System fonts only; nothing loads from outside the Pico. */
 
@@ -780,6 +780,236 @@ body {
 }
 
 /* ==========================================================================
+   Volume card: the mono readout, the frosted mute key with its M tag, and
+   the fader. The shown level reaches the fill and the cap through --volume
+   on the housing. The attributes carry the state: aria-pressed on the mute
+   key is Muted, aria-busy this console's mute or unmute pending, and
+   disabled or .is-disabled the disabled look.
+   ========================================================================== */
+.volume-deck {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.vol-mute-btn {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: var(--glass-control-bg);
+  border: 1px solid var(--glass-border);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+  box-shadow: var(--control-shadow);
+  transition: transform 0.1s var(--ease-tactile), border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.vol-mute-btn:hover {
+  background: var(--glass-control-hover);
+  border-color: var(--lavender);
+}
+
+.vol-mute-btn:active {
+  transform: translateY(1px) scale(0.96);
+}
+
+/* Muted: a red border, and the muted icon in place of the speaker. */
+.vol-mute-btn[aria-pressed="true"] {
+  color: var(--red);
+  border-color: var(--red);
+}
+
+.vol-mute-btn .icon-muted,
+.vol-mute-btn[aria-pressed="true"] .icon-volume {
+  display: none;
+}
+
+.vol-mute-btn[aria-pressed="true"] .icon-muted {
+  display: block;
+}
+
+/* Pending, over Muted's red: peach 1.5px border and the tag dimmed to 60%. */
+.vol-mute-btn[aria-busy="true"],
+.vol-mute-btn[aria-busy="true"]:hover {
+  border: 1.5px solid var(--peach);
+}
+
+.vol-mute-btn[aria-busy="true"] .mute-key-tag {
+  opacity: 0.6;
+}
+
+.mute-key-tag {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  color: var(--subtext0);
+  line-height: 1;
+}
+
+.fader-housing {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 46px;
+  background: var(--well-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  padding: 0 15px;
+  display: flex;
+  align-items: center;
+  box-shadow: var(--well-shadow);
+}
+
+/* The slot's 44px touch target; a drag on it never scrolls the page or
+   selects text. */
+.fader-hit-area {
+  position: relative;
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.fader-ticks {
+  position: absolute;
+  left: 15px;
+  right: 15px;
+  bottom: 4px;
+  height: 4px;
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.fader-ticks span {
+  width: 1px;
+  height: 100%;
+  background: var(--surface2);
+  opacity: 0.5;
+}
+
+.fader-ticks span:nth-child(5n+1) {
+  height: 6px;
+  opacity: 0.9;
+}
+
+.fader-slot {
+  position: relative;
+  width: 100%;
+  height: 5px;
+  background: var(--crust);
+  border-radius: 3px;
+  border: 1px solid var(--glass-border);
+}
+
+.fader-active-bar {
+  position: absolute;
+  left: -1px;
+  top: -1px;
+  bottom: -1px;
+  width: var(--volume, 0%);
+  background: linear-gradient(90deg, var(--lavender) 0%, var(--mauve) 100%);
+  border-radius: 3px;
+}
+
+.fader-cap {
+  position: absolute;
+  top: 50%;
+  left: var(--volume, 0%);
+  width: 22px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+  border-radius: 6px;
+  background: var(--base);
+  border: 1.5px solid var(--mauve);
+  box-shadow: var(--control-shadow);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.fader-cap::before,
+.fader-cap::after {
+  content: "";
+  width: 1.5px;
+  height: 11px;
+  background: var(--subtext1);
+  border-radius: 1px;
+}
+
+.vol-readout {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--mauve);
+  background: var(--well-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 6px;
+  padding: 2px 8px;
+  min-width: 48px;
+  text-align: center;
+}
+
+.vol-readout.is-muted {
+  color: var(--red);
+}
+
+/* Pending wins: the level under the hand stays peach until a poll confirms it. */
+.vol-readout.is-pending {
+  color: var(--peach);
+}
+
+/* Disabled: 40% opacity, no hover or press, not-allowed cursor; the cap
+   loses its mauve border. */
+.vol-mute-btn:disabled,
+.fader-housing.is-disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.vol-mute-btn:disabled:hover {
+  background: var(--glass-control-bg);
+  border-color: var(--glass-border);
+}
+
+.vol-mute-btn:disabled:active {
+  transform: none;
+}
+
+.fader-housing.is-disabled .fader-hit-area {
+  cursor: not-allowed;
+}
+
+.fader-housing.is-disabled .fader-cap {
+  border-color: var(--glass-border);
+}
+
+/* Volume unavailable: one meta line under the fader. */
+.vol-helper {
+  margin-top: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--subtext0);
+}
+
+.vol-helper[hidden] {
+  display: none;
+}
+
+/* ==========================================================================
    Devices card: a grid of glass cards, one per device, two columns wide and
    one at 350px and narrower. The card's attributes carry its state:
    aria-pressed is Active, aria-busy Connecting…, and aria-disabled or
@@ -974,6 +1204,7 @@ body {
   .progress-fill,
   .hw-toast,
   .hw-key,
+  .vol-mute-btn,
   .device-card,
   .led {
     transition: none !important;

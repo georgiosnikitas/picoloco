@@ -270,5 +270,61 @@ TEST_F(CommandQueueTest, ADeviceCommandInFlightKeepsItsTargetBehindANewerOne) {
   EXPECT_EQ(queue_.in_flight()->device_id, std::string_view("device-b"));
 }
 
+TEST_F(CommandQueueTest, AVolumeCommandCarriesItsLevelThroughSentAndFinished) {
+  const CommandQueue::Accepted accepted = queue_.enqueue_volume(30, 10);
+  EXPECT_EQ(accepted.id, 1U);
+  EXPECT_EQ(accepted.superseded_id, 0U);
+  EXPECT_EQ(latest(CommandClass::kVolume).kind, CommandKind::kVolume);
+  EXPECT_EQ(latest(CommandClass::kVolume).state, CommandState::kQueued);
+  EXPECT_EQ(latest(CommandClass::kVolume).accepted_ms, 10U);
+  EXPECT_EQ(latest(CommandClass::kVolume).volume_percent, 30U);
+  EXPECT_TRUE(latest(CommandClass::kVolume).device_id.empty());
+  ASSERT_NE(queue_.next(), nullptr);
+  EXPECT_EQ(queue_.next()->volume_percent, 30U);
+
+  queue_.sent();
+  ASSERT_NE(queue_.in_flight(), nullptr);
+  EXPECT_EQ(queue_.in_flight()->volume_percent, 30U);
+  EXPECT_EQ(latest(CommandClass::kVolume).volume_percent, 30U);
+  queue_.finished(std::nullopt);
+  EXPECT_EQ(latest(CommandClass::kVolume).state, CommandState::kDone);
+  EXPECT_EQ(latest(CommandClass::kVolume).volume_percent, 30U);
+
+  // Other kinds carry no level, even after a volume command.
+  queue_.enqueue(CommandKind::kNext, 20);
+  EXPECT_EQ(latest(CommandClass::kTransport).volume_percent, 0U);
+  queue_.enqueue_device("device-a", 30);
+  EXPECT_EQ(latest(CommandClass::kDevice).volume_percent, 0U);
+}
+
+TEST_F(CommandQueueTest, ANewerVolumeCommandSupersedesAQueuedOneWithItsOwnLevel) {
+  ASSERT_EQ(queue_.enqueue_volume(70, 10).id, 1U);
+  const CommandQueue::Accepted newer = queue_.enqueue_volume(0, 20);
+  EXPECT_EQ(newer.id, 2U);
+  EXPECT_EQ(newer.superseded_id, 1U);
+  EXPECT_EQ(latest(CommandClass::kVolume).id, 2U);
+  EXPECT_EQ(latest(CommandClass::kVolume).volume_percent, 0U);
+  ASSERT_EQ(next_id(), 2U);
+  EXPECT_EQ(queue_.next()->volume_percent, 0U);
+}
+
+TEST_F(CommandQueueTest, AVolumeCommandInFlightKeepsItsLevelBehindANewerOne) {
+  ASSERT_EQ(queue_.enqueue_volume(70, 10).id, 1U);
+  queue_.sent();
+  EXPECT_EQ(queue_.enqueue_volume(40, 20).superseded_id, 0U);
+  ASSERT_NE(queue_.in_flight(), nullptr);
+  EXPECT_EQ(queue_.in_flight()->id, 1U);
+  EXPECT_EQ(queue_.in_flight()->volume_percent, 70U);
+  EXPECT_EQ(latest(CommandClass::kVolume).volume_percent, 40U);
+
+  // The newer one keeps its level once the older one finishes.
+  queue_.finished(std::nullopt);
+  EXPECT_EQ(latest(CommandClass::kVolume).id, 2U);
+  EXPECT_EQ(latest(CommandClass::kVolume).state, CommandState::kQueued);
+  EXPECT_EQ(latest(CommandClass::kVolume).volume_percent, 40U);
+  queue_.sent();
+  EXPECT_EQ(queue_.in_flight()->volume_percent, 40U);
+}
+
 }  // namespace
 }  // namespace picoloco::core

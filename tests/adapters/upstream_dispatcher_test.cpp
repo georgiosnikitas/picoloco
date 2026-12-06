@@ -118,7 +118,7 @@ bool is_fixed_line(const std::string& line) {
       "|spotify device poll rate limited retry_after_s=[0-9]+"
       "|spotify (play|pause|next|prev|volume|device) command failed reason="
       "(http_[0-9]+|timeout|connection|expired|no_active_device|restricted_device|device_gone"
-      "|auth_expired|renewal_failed|unsupported))");
+      "|volume_unsupported|auth_expired|renewal_failed))");
   return std::regex_match(line, kFixedLines);
 }
 
@@ -1289,7 +1289,7 @@ TEST_F(UpstreamDispatcherCommandTest, RenewalThenReplayThenCommandsOldestFirstTh
   ASSERT_EQ(poll(3500), "");
   ASSERT_EQ(sender_.sends, 4);
   ASSERT_EQ(respond(3510, 401, ""), "");  // The poll is held.
-  enqueue(CommandKind::kVolume, 3520);
+  commands_.enqueue_volume(30, 3520);
   enqueue(CommandKind::kNext, 3530);
 
   EXPECT_EQ(poll(3540), "");
@@ -1306,29 +1306,26 @@ TEST_F(UpstreamDispatcherCommandTest, RenewalThenReplayThenCommandsOldestFirstTh
   EXPECT_EQ(sender_.sends, 6);
   ASSERT_EQ(respond(3570, 200, fixture("player_playing.json")), "");
 
-  // The volume command is older, and has no request yet.
-  EXPECT_EQ(poll(3580), command_failed(CommandKind::kVolume, "unsupported"));
-  EXPECT_EQ(sender_.sends, 6);
-  EXPECT_EQ(poll(3590), "");
+  // The volume command is older, so it goes first.
+  EXPECT_EQ(poll(3580), "");
   ASSERT_EQ(sender_.sends, 7);
-  expect_sent("POST", kNextTarget);
-  EXPECT_EQ(poll(3595), "");
+  expect_sent("PUT", "/v1/me/player/volume?volume_percent=30");
+  EXPECT_EQ(poll(3585), "");
   EXPECT_EQ(sender_.sends, 7);
-  ASSERT_EQ(respond(3600, 204, ""), "");
+  ASSERT_EQ(respond(3590, 204, ""), "");
+  EXPECT_EQ(latest(core::CommandClass::kVolume).state, CommandState::kDone);
 
-  answer_device_poll(3610);
-  EXPECT_EQ(poll(3610), "");
-  ASSERT_EQ(sender_.sends, 9);
+  EXPECT_EQ(poll(3600), "");
+  ASSERT_EQ(sender_.sends, 8);
+  expect_sent("POST", kNextTarget);
+  EXPECT_EQ(poll(3605), "");
+  EXPECT_EQ(sender_.sends, 8);
+  ASSERT_EQ(respond(3610, 204, ""), "");
+
+  answer_device_poll(3620);
+  EXPECT_EQ(poll(3620), "");
+  ASSERT_EQ(sender_.sends, 10);
   EXPECT_EQ(sender_.last_target, kPlayerTarget);
-}
-
-TEST_F(UpstreamDispatcherCommandTest, VolumeCommandsFailWithoutBeingSent) {
-  start_playing(1000);
-  enqueue(CommandKind::kVolume, 1100);
-  EXPECT_EQ(poll(1120), command_failed(CommandKind::kVolume, "unsupported"));
-  EXPECT_EQ(sender_.sends, 3);
-  EXPECT_EQ(latest(core::CommandClass::kVolume).state, CommandState::kFailed);
-  EXPECT_EQ(latest(core::CommandClass::kVolume).error, ApiError::kUpstreamRejected);
 }
 
 TEST_F(UpstreamDispatcherCommandTest, NoActiveDeviceAtDispatchFailsTheCommandUnsent) {
@@ -1432,7 +1429,7 @@ struct CommandFailure {
 
 void PrintTo(const CommandFailure& failure, std::ostream* out) { *out << failure.label; }
 
-// Story 1.7's command table, which the transfer follows too.
+// Story 1.7's command table, which transfers and volume commands follow too.
 const CommandFailure kCommandFailures[] = {
     {"NotFound", 404, Failure::kTimeout, "",
      R"({"error":{"status":404,"message":"No active device found"}})", ApiError::kNoActiveDevice,
@@ -2204,6 +2201,247 @@ TEST_F(UpstreamDispatcherTransferTest, GetsOneRenewalAndOneReplayOfTheSameReques
   EXPECT_FALSE(scheduler_.holding());
   EXPECT_EQ(respond(1150, 204, ""), "");
   EXPECT_EQ(transfer().state, CommandState::kDone);
+}
+
+// --- Volume -----------------------------------------------------------------------
+
+constexpr std::string_view kVolumeTarget30 = "/v1/me/player/volume?volume_percent=30";
+constexpr std::string_view kVolumeTarget70 = "/v1/me/player/volume?volume_percent=70";
+
+// A track playing on player_playing.json's speaker, active and not
+// restricted, with `supports_volume` and `volume_percent` as given.
+std::string playing_on_speaker(bool supports_volume, std::string_view volume_percent) {
+  return R"({"is_playing":true,"progress_ms":1000,"item":null,"device":{)"
+         R"("id":"0000000000000000000000000000000000000001","is_active":true,)"
+         R"("is_restricted":false,"name":"Placeholder Speaker","type":"Speaker",)"
+         R"("supports_volume":)" +
+         std::string(supports_volume ? "true" : "false") + R"(,"volume_percent":)" +
+         std::string(volume_percent) + "}}";
+}
+
+class UpstreamDispatcherVolumeTest : public UpstreamDispatcherCommandTest {
+ protected:
+  std::uint32_t enqueue_volume(std::uint8_t percent, std::uint64_t now_ms) {
+    return commands_.enqueue_volume(percent, now_ms).id;
+  }
+
+  const Command& volume() { return latest(core::CommandClass::kVolume); }
+
+  // The model's level, or -1 when it is unknown.
+  int level() const {
+    const std::optional<std::uint8_t> percent = model_.volume().percent;
+    return percent ? *percent : -1;
+  }
+
+  // While playing at 59 from both polls settled at 1000, the playback poll
+  // due at 3500 goes, a volume command for 30 accepted at 3510 waits behind
+  // it, and Spotify answers the poll at 3520 with `status` and `body`.
+  void answer_poll_while_waiting(int status, std::string_view body) {
+    start_playing(1000);
+    poller_.state_read(3500);
+    ASSERT_EQ(poll(3500), "");
+    ASSERT_EQ(sender_.last_target, kPlayerTarget);
+    enqueue_volume(30, 3510);
+    ASSERT_EQ(poll(3510), "") << "one request at a time";
+    ASSERT_EQ(respond(3520, status, body), "");
+  }
+
+  // The volume command waiting since 3510 fails at 3530 without being sent,
+  // with `error` and the line for `reason`.
+  void expect_failed_unsent(ApiError error, std::string_view reason) {
+    const int sends = sender_.sends;
+    EXPECT_EQ(poll(3530), command_failed(CommandKind::kVolume, reason));
+    EXPECT_EQ(sender_.sends, sends);
+    EXPECT_EQ(volume().state, CommandState::kFailed);
+    EXPECT_EQ(volume().error, error);
+    EXPECT_EQ(commands_.in_flight(), nullptr);
+  }
+};
+
+TEST_F(UpstreamDispatcherVolumeTest, IsAPutOfTheLevelWithOnlyTheBearerHeaderAndNoBody) {
+  start_playing(1000);
+  ASSERT_EQ(level(), 59);
+  const std::uint32_t id = enqueue_volume(30, 1100);
+  EXPECT_EQ(volume().state, CommandState::kQueued);
+  EXPECT_EQ(poll(1100), "");
+  ASSERT_EQ(sender_.sends, 4);
+  expect_sent("PUT", kVolumeTarget30);
+  EXPECT_EQ(volume().id, id);
+  EXPECT_EQ(volume().state, CommandState::kSent);
+
+  EXPECT_EQ(respond(1200, 204, ""), "") << "a volume command that succeeds prints nothing";
+  EXPECT_EQ(volume().state, CommandState::kDone);
+  EXPECT_EQ(volume().error, std::nullopt);
+  EXPECT_EQ(level(), 59) << "done is no change yet";
+
+  // Both polls go at once: the device poll, then the playback poll, which
+  // alone shows the new level.
+  answer_device_poll(1210);
+  EXPECT_EQ(level(), 59);
+  EXPECT_EQ(poll(1220), "");
+  ASSERT_EQ(sender_.sends, 6);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+  ASSERT_EQ(respond(1230, 200, playing_on_speaker(true, "30")), "");
+  EXPECT_EQ(level(), 30);
+  EXPECT_EQ(volume().state, CommandState::kDone);
+}
+
+TEST_F(UpstreamDispatcherVolumeTest, RefusedSendStaysQueuedAndGoesOnceAccepted) {
+  start_playing(1000);
+  enqueue_volume(30, 1100);
+  sender_.result = SendResult::kBusy;
+  EXPECT_EQ(poll(1100), "");
+  EXPECT_TRUE(all_zero(sender_.last_headers_view)) << "the header outlived send()";
+  EXPECT_EQ(volume().state, CommandState::kQueued);
+  sender_.result = SendResult::kNotTrusted;
+  EXPECT_EQ(poll(1200), "");
+  EXPECT_EQ(volume().state, CommandState::kQueued);
+  EXPECT_EQ(commands_.in_flight(), nullptr);
+
+  sender_.result = SendResult::kAccepted;
+  EXPECT_EQ(poll(1300), "");
+  expect_sent("PUT", kVolumeTarget30);
+  EXPECT_EQ(volume().state, CommandState::kSent);
+}
+
+TEST_F(UpstreamDispatcherVolumeTest, ALevelAboveOneHundredIsNeverSent) {
+  start_playing(1000);
+  enqueue_volume(101, 1100);
+  EXPECT_EQ(poll(1100), command_failed(CommandKind::kVolume, "connection"));
+  EXPECT_EQ(sender_.sends, 3);
+  EXPECT_EQ(volume().state, CommandState::kFailed);
+  EXPECT_EQ(volume().error, ApiError::kOffline);
+}
+
+TEST_F(UpstreamDispatcherVolumeTest, NoActiveDeviceAtDispatchFailsUnsent) {
+  answer_poll_while_waiting(204, "");  // Nothing plays anywhere now.
+  ASSERT_EQ(core::active_device(model_), nullptr);
+  expect_failed_unsent(ApiError::kNoActiveDevice, "no_active_device");
+}
+
+TEST_F(UpstreamDispatcherVolumeTest, RestrictedDeviceAtDispatchFailsUnsent) {
+  answer_poll_while_waiting(200, kRestrictedReply);
+  ASSERT_NE(core::active_device(model_), nullptr);
+  ASSERT_TRUE(core::active_device(model_)->restricted);
+  expect_failed_unsent(ApiError::kRestrictedDevice, "restricted_device");
+}
+
+TEST_F(UpstreamDispatcherVolumeTest, UnsupportedVolumeAtDispatchFailsUnsent) {
+  answer_poll_while_waiting(200, playing_on_speaker(false, "50"));
+  ASSERT_FALSE(model_.volume().supported);
+  ASSERT_EQ(level(), 50);
+  expect_failed_unsent(ApiError::kVolumeUnsupported, "volume_unsupported");
+}
+
+TEST_F(UpstreamDispatcherVolumeTest, UnknownVolumeAtDispatchFailsUnsent) {
+  answer_poll_while_waiting(200, fixture("player_null_volume_and_id.json"));
+  ASSERT_NE(core::active_device(model_), nullptr);
+  ASSERT_TRUE(model_.volume().supported);
+  ASSERT_EQ(level(), -1);
+  expect_failed_unsent(ApiError::kVolumeUnsupported, "volume_unsupported");
+}
+
+class UpstreamDispatcherVolumeFailureTest
+    : public UpstreamDispatcherVolumeTest,
+      public ::testing::WithParamInterface<CommandFailure> {};
+
+TEST_P(UpstreamDispatcherVolumeFailureTest, FailsTheVolumeCommandAndLeavesTheRest) {
+  const CommandFailure& failure = GetParam();
+  start_playing(1000);
+  const std::uint32_t seq = model_.seq();
+  enqueue_volume(30, 1100);
+  ASSERT_EQ(poll(1100), "");
+  ASSERT_EQ(sender_.sends, 4);
+  const std::string printed = failure.status == 0
+                                  ? fail(1200, failure.failure)
+                                  : respond(1200, failure.status, failure.body, failure.headers);
+  EXPECT_EQ(printed, command_failed(CommandKind::kVolume, failure.reason));
+  EXPECT_EQ(volume().state, CommandState::kFailed);
+  EXPECT_EQ(volume().error, failure.error);
+  EXPECT_EQ(commands_.in_flight(), nullptr);
+  EXPECT_FALSE(scheduler_.holding());
+  EXPECT_EQ(model_.seq(), seq);
+  EXPECT_EQ(level(), 59);
+
+  // Polling carries on as before: the next poll is still due at 3500.
+  poller_.state_read(3499);
+  EXPECT_EQ(poll(3499), "");
+  EXPECT_EQ(sender_.sends, 4);
+  EXPECT_EQ(poll(3500), "");
+  ASSERT_EQ(sender_.sends, 5);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+}
+
+INSTANTIATE_TEST_SUITE_P(Outcomes, UpstreamDispatcherVolumeFailureTest,
+                         ::testing::ValuesIn(kCommandFailures), failure_name);
+
+TEST_F(UpstreamDispatcherVolumeTest, GetsOneRenewalAndOneReplayOfTheSameTargetAfterA401) {
+  start_playing(1000);
+  enqueue_volume(30, 1100);
+  ASSERT_EQ(poll(1100), "");
+  ASSERT_EQ(sender_.sends, 4);
+  ASSERT_EQ(respond(1110, 401, ""), "");
+  ASSERT_TRUE(scheduler_.holding());
+  EXPECT_EQ(volume().state, CommandState::kSent);
+  ASSERT_EQ(poll(1120), "");
+  ASSERT_EQ(sender_.sends, 5);
+  ASSERT_EQ(sender_.last_host, Host::kAccounts);
+  EXPECT_EQ(respond(1130, 200, fixture("token_granted_rotated.json")), kRenewed);
+
+  // A newer level accepted meanwhile waits: the replay is the same request.
+  enqueue_volume(70, 1135);
+  EXPECT_EQ(poll(1140), kSaved);
+  ASSERT_EQ(sender_.sends, 6);
+  expect_sent("PUT", kVolumeTarget30, kRotatedAccessToken);
+  EXPECT_FALSE(scheduler_.holding());
+  EXPECT_EQ(respond(1150, 204, ""), "");
+  EXPECT_EQ(volume().id, 2U);
+  EXPECT_EQ(volume().state, CommandState::kQueued);
+  EXPECT_EQ(poll(1160), "");
+  ASSERT_EQ(sender_.sends, 7);
+  expect_sent("PUT", kVolumeTarget70, kRotatedAccessToken);
+}
+
+TEST_F(UpstreamDispatcherVolumeTest, ANewerLevelSupersedesAQueuedOneThatIsNeverSent) {
+  start_playing(1000);
+  ASSERT_EQ(enqueue_volume(70, 1100), 1U);
+  EXPECT_EQ(commands_.enqueue_volume(30, 1110).superseded_id, 1U);
+  EXPECT_EQ(poll(1120), "");
+  ASSERT_EQ(sender_.sends, 4);
+  expect_sent("PUT", kVolumeTarget30);
+  ASSERT_EQ(respond(1130, 204, ""), "");
+  EXPECT_EQ(volume().id, 2U);
+  EXPECT_EQ(volume().state, CommandState::kDone);
+  answer_device_poll(1140);
+  EXPECT_EQ(poll(1140), "");
+  ASSERT_EQ(sender_.sends, 6);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget) << "the superseded level never goes";
+}
+
+TEST_F(UpstreamDispatcherVolumeTest, ALevelInFlightFinishesAndTheNewerOneGoesAfterIt) {
+  start_playing(1000);
+  ASSERT_EQ(enqueue_volume(70, 1100), 1U);
+  ASSERT_EQ(poll(1100), "");
+  ASSERT_EQ(sender_.sends, 4);
+  expect_sent("PUT", kVolumeTarget70);
+  EXPECT_EQ(commands_.enqueue_volume(30, 1110).superseded_id, 0U)
+      << "a sent command is never cancelled";
+  EXPECT_EQ(poll(1120), "");
+  EXPECT_EQ(sender_.sends, 4) << "one request at a time";
+
+  ASSERT_EQ(respond(1130, 204, ""), "");
+  EXPECT_EQ(volume().id, 2U);
+  EXPECT_EQ(volume().state, CommandState::kQueued);
+  // The newer level goes before the polls the first one made due.
+  EXPECT_EQ(poll(1140), "");
+  ASSERT_EQ(sender_.sends, 5);
+  expect_sent("PUT", kVolumeTarget30);
+  ASSERT_EQ(respond(1150, 204, ""), "");
+  EXPECT_EQ(volume().state, CommandState::kDone);
+  answer_device_poll(1160);
+  EXPECT_EQ(poll(1160), "");
+  ASSERT_EQ(sender_.sends, 7);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
 }
 
 }  // namespace

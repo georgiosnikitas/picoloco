@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 
@@ -56,8 +57,20 @@ struct TransportRequest {
 };
 
 // The request for a transport kind: play and pause are PUTs, next and prev
-// POSTs. Volume has none yet, and device commands use the transfer below.
+// POSTs. Volume and device commands have none here: they use their own
+// builders, build_volume_target() and build_transfer_body() below.
 std::optional<TransportRequest> transport_request(core::CommandKind kind);
+
+// Spotify's Set Playback Volume (AD-4): "PUT <target>" to api.spotify.com,
+// with only the bearer header and no body, where the target is
+// /v1/me/player/volume?volume_percent=<n>. There is no device_id, so it sets
+// the volume of whichever device is active when it reaches Spotify.
+inline constexpr std::size_t kVolumeTargetCapacity = 48;
+using VolumeTarget = std::array<char, kVolumeTargetCapacity>;
+
+// Writes the target for `percent` into `buffer` and returns a view of it; an
+// empty view, with `buffer` zeroed, for a level above 100.
+std::string_view build_volume_target(std::uint8_t percent, VolumeTarget& buffer);
 
 // Spotify's Transfer Playback (AD-4): "PUT <kTransferTarget>" to
 // api.spotify.com, with the bearer header and kJsonContentType, and a body

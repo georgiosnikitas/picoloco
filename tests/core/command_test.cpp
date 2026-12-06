@@ -1,5 +1,6 @@
 #include "core/command.hpp"
 
+#include <cstdint>
 #include <initializer_list>
 #include <optional>
 #include <string_view>
@@ -208,6 +209,68 @@ TEST(CommandTest, OtherStatusesAcceptAListedTargetThatIsNotRestricted) {
     EXPECT_EQ(check_device(status, &restricted), ApiError::kRestrictedDevice);
   }
   static_assert(kStatusCount == 10);  // Five statuses here, and five in the test before.
+}
+
+using Volume = PlaybackModel::Volume;
+
+Volume volume(bool supported, std::optional<std::uint8_t> percent) {
+  Volume result;
+  result.supported = supported;
+  result.percent = percent;
+  return result;
+}
+
+TEST(CommandTest, VolumeStatusesThatAreNotReadyRejectWhateverTheDeviceAndVolume) {
+  const Device usable = device(true, false);
+  const Volume known = volume(true, 59);
+  EXPECT_EQ(check_volume(Status::kUnprovisioned, &usable, known), ApiError::kUnprovisioned);
+  EXPECT_EQ(check_volume(Status::kAuthExpired, &usable, known), ApiError::kAuthExpired);
+  EXPECT_EQ(check_volume(Status::kStarting, &usable, known), ApiError::kStarting);
+  EXPECT_EQ(check_volume(Status::kOffline, &usable, known), ApiError::kOffline);
+  EXPECT_EQ(check_volume(Status::kRateLimited, &usable, known), ApiError::kRateLimited);
+  EXPECT_EQ(check_volume(Status::kNoActiveDevice, &usable, known), ApiError::kNoActiveDevice);
+
+  // The status goes first.
+  const Device restricted = device(true, true);
+  EXPECT_EQ(check_volume(Status::kStarting, nullptr, Volume{}), ApiError::kStarting);
+  EXPECT_EQ(check_volume(Status::kRateLimited, &restricted, Volume{}), ApiError::kRateLimited);
+  EXPECT_EQ(check_volume(Status::kOffline, &usable, volume(false, std::nullopt)),
+            ApiError::kOffline);
+}
+
+TEST(CommandTest, OtherStatusesDependOnTheActiveDeviceThenItsVolume) {
+  const Device usable = device(true, false);
+  const Device restricted = device(true, true);
+  const Volume known = volume(true, 59);
+  for (const Status status :
+       {Status::kPlaying, Status::kPaused, Status::kIdle, Status::kSpotifyUnavailable}) {
+    SCOPED_TRACE(to_string(status));
+    EXPECT_EQ(check_volume(status, &usable, known), std::nullopt);
+    EXPECT_EQ(check_volume(status, &usable, volume(true, 0)), std::nullopt) << "0 is a level";
+    EXPECT_EQ(check_volume(status, &usable, volume(true, 100)), std::nullopt);
+    EXPECT_EQ(check_volume(status, nullptr, known), ApiError::kNoActiveDevice);
+    EXPECT_EQ(check_volume(status, &restricted, known), ApiError::kRestrictedDevice);
+    EXPECT_EQ(check_volume(status, &usable, volume(false, 59)), ApiError::kVolumeUnsupported);
+    EXPECT_EQ(check_volume(status, &usable, volume(true, std::nullopt)),
+              ApiError::kVolumeUnsupported);
+    // The device goes before the volume.
+    EXPECT_EQ(check_volume(status, nullptr, Volume{}), ApiError::kNoActiveDevice);
+    EXPECT_EQ(check_volume(status, &restricted, Volume{}), ApiError::kRestrictedDevice);
+  }
+  static_assert(kStatusCount == 10);  // Four statuses here, and six in the test before.
+}
+
+TEST(CommandTest, VolumeTargetNeedsAnUnrestrictedActiveDeviceAndAKnownSupportedVolume) {
+  const Device usable = device(true, false);
+  const Device restricted = device(true, true);
+  EXPECT_EQ(check_volume_target(&usable, volume(true, 59)), std::nullopt);
+  EXPECT_EQ(check_volume_target(&usable, volume(true, 0)), std::nullopt);
+  EXPECT_EQ(check_volume_target(nullptr, volume(true, 59)), ApiError::kNoActiveDevice);
+  EXPECT_EQ(check_volume_target(&restricted, volume(true, 59)), ApiError::kRestrictedDevice);
+  EXPECT_EQ(check_volume_target(&usable, volume(false, 59)), ApiError::kVolumeUnsupported);
+  EXPECT_EQ(check_volume_target(&usable, volume(true, std::nullopt)),
+            ApiError::kVolumeUnsupported);
+  EXPECT_EQ(check_volume_target(&usable, Volume{}), ApiError::kVolumeUnsupported);
 }
 
 }  // namespace

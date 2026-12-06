@@ -29,11 +29,16 @@ constexpr std::uint32_t kMinCoverWidth = 300;
 constexpr unsigned char kFirstPrintable = 0x20;
 constexpr std::string_view kHttps = "https://";
 constexpr std::string_view kArtistSeparator = ", ";
+constexpr std::string_view kVolumePath = "/v1/me/player/volume?volume_percent=";
 
 // The longest transfer body: the ID's every byte escaped as two.
 static_assert(kTransferBodyCapacity > std::string_view("{\"device_ids\":[\"\"],\"play\":true}").size() +
                                           2 * core::PlaybackModel::kDeviceIdCapacity,
               "the transfer body must fit the longest ID, escaped, and the NUL");
+
+// The longest volume target: the path, a three-digit level and the NUL.
+static_assert(kVolumeTargetCapacity > kVolumePath.size() + kMaxPercentDigits,
+              "the volume target must fit the highest level and the NUL");
 
 bool starts_with(std::string_view token, char c) { return !token.empty() && token.front() == c; }
 
@@ -256,6 +261,17 @@ std::string_view build_transfer_body(std::string_view device_id, TransferBody& b
     buffer.fill('\0');
     return {};
   }
+  return std::string_view(buffer.data(), size);
+}
+
+std::string_view build_volume_target(std::uint8_t percent, VolumeTarget& buffer) {
+  buffer.fill('\0');
+  if (percent > kMaxPercent) {
+    return {};
+  }
+  const std::size_t size =
+      mg_snprintf(buffer.data(), buffer.size(), "%.*s%u", static_cast<int>(kVolumePath.size()),
+                  kVolumePath.data(), static_cast<unsigned>(percent));
   return std::string_view(buffer.data(), size);
 }
 

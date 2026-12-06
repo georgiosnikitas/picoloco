@@ -99,4 +99,22 @@ std::optional<ApiError> check_device(Status status, const PlaybackModel::Device*
   return not_ready ? not_ready : check_transport_target(target);
 }
 
+std::optional<ApiError> check_volume_target(const PlaybackModel::Device* active,
+                                            const PlaybackModel::Volume& volume) {
+  const std::optional<ApiError> no_target = check_transport_target(active);
+  if (no_target) {
+    return no_target;
+  }
+  if (!volume.supported || !volume.percent) {
+    return ApiError::kVolumeUnsupported;
+  }
+  return std::nullopt;
+}
+
+std::optional<ApiError> check_volume(Status status, const PlaybackModel::Device* active,
+                                     const PlaybackModel::Volume& volume) {
+  const std::optional<ApiError> refused = check_transport(status, active);
+  return refused ? refused : check_volume_target(active, volume);
+}
+
 }  // namespace picoloco::core

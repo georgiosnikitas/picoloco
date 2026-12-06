@@ -176,4 +176,15 @@ const PlaybackModel::Device* find_device(const PlaybackModel& model, std::string
 // already active passes too.
 std::optional<ApiError> check_device(Status status, const PlaybackModel::Device* target);
 
+// The target half of check_volume(): check_transport_target(active), then
+// the volume must be supported and its level known, else VOLUME_UNSUPPORTED.
+std::optional<ApiError> check_volume_target(const PlaybackModel::Device* active,
+                                            const PlaybackModel::Volume& volume);
+
+// Whether a volume command may be accepted against the cached model (AD-4,
+// AD-5): none for yes, else why not. check_transport()'s rules go first,
+// then check_volume_target(). The level itself is the caller's to check.
+std::optional<ApiError> check_volume(Status status, const PlaybackModel::Device* active,
+                                     const PlaybackModel::Volume& volume);
+
 }  // namespace picoloco::core

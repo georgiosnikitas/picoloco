@@ -266,6 +266,20 @@ TEST_F(StateJsonTest, DeviceCommandsPrintWithoutTheirTarget) {
   EXPECT_EQ(text.find("device-target-b"), std::string::npos);
 }
 
+TEST_F(StateJsonTest, VolumeCommandsPrintWithoutTheirLevel) {
+  ASSERT_EQ(commands_.enqueue_volume(37, 0).id, 1U);
+  std::string text = print(0);
+  EXPECT_EQ(token_at(text, "$.commands.volume"),
+            R"({"id":1,"kind":"volume","state":"queued","error":null})");
+  EXPECT_EQ(text.find("37"), std::string::npos) << text;
+  commands_.fail_next(core::ApiError::kVolumeUnsupported);
+  text = print(0);
+  EXPECT_EQ(token_at(text, "$.commands.volume"),
+            R"({"id":1,"kind":"volume","state":"failed","error":)"
+            R"({"code":"VOLUME_UNSUPPORTED","message":"Spotify can't set this device's volume."}})");
+  EXPECT_EQ(text.find("37"), std::string::npos) << text;
+}
+
 TEST_F(StateJsonTest, SeqAddsTheQueueRevisionToTheModelSeq) {
   playing();
   finish(1000);

@@ -1,5 +1,5 @@
 // The console server over loopback: the packed assets generated from web/,
-// the connection cap, the transport and device command endpoints, and
+// the connection cap, the transport, device and volume command endpoints, and
 // end-to-end state reads and commands through a real Poller, model, command
 // queue and dispatcher with a fake upstream sender.
 
@@ -177,8 +177,9 @@ class ConsoleServerTest : public ::testing::Test {
   }
 
   // Settles one poll whose reply shows a track playing on `device`, or on
-  // no device at all.
-  void poll_with(std::optional<core::PlaybackModel::Device> device, std::uint64_t now_ms = 0) {
+  // no device at all, with the device's `volume_percent`.
+  void poll_with(std::optional<core::PlaybackModel::Device> device, std::uint64_t now_ms = 0,
+                 std::optional<std::uint8_t> volume_percent = std::nullopt) {
     core::PlayerReply reply;
     reply.kind = core::PlayerReply::Kind::kPlayback;
     reply.is_playing = true;
@@ -186,17 +187,20 @@ class ConsoleServerTest : public ::testing::Test {
     EXPECT_TRUE(track.title.assign("Placeholder Track"));
     track.duration_ms = 713000;
     reply.device = device;
+    reply.volume_percent = volume_percent;
     poller_.state_read(now_ms);
     poller_.poll_sent(now_ms);
     poller_.poll_finished(reply, now_ms, 0);
   }
 
-  static core::PlaybackModel::Device speaker(bool active, bool restricted) {
+  static core::PlaybackModel::Device speaker(bool active, bool restricted,
+                                             bool supports_volume = false) {
     core::PlaybackModel::Device device;
     EXPECT_TRUE(device.id.assign("device-id-1"));
     EXPECT_TRUE(device.name.assign("Placeholder Speaker"));
     device.active = active;
     device.restricted = restricted;
+    device.supports_volume = supports_volume;
     return device;
   }
 
@@ -604,6 +608,20 @@ struct DeviceStatusCase {
 
 void PrintTo(const DeviceStatusCase& c, std::ostream* out) { *out << core::to_string(c.status); }
 
+std::string status_case_name(const ::testing::TestParamInfo<DeviceStatusCase>& info) {
+  return std::string(core::to_string(info.param.status));
+}
+
+constexpr std::string_view kUnprovisioned =
+    R"({"v":1,"error":{"code":"UNPROVISIONED","message":"PicoLoco isn't set up for Spotify yet."}})";
+constexpr std::string_view kAuthExpired =
+    R"({"v":1,"error":{"code":"AUTH_EXPIRED","message":"Spotify needs re-authorizing."}})";
+constexpr std::string_view kOffline =
+    R"({"v":1,"error":{"code":"OFFLINE","message":"PicoLoco can't reach the internet."}})";
+constexpr std::string_view kRateLimited =
+    R"({"v":1,"error":{"code":"RATE_LIMITED",)"
+    R"("message":"Spotify asked PicoLoco to slow down.","retry_after_s":0}})";
+
 class ConsoleDeviceStatusTest : public ConsoleServerTest,
                                 public ::testing::WithParamInterface<DeviceStatusCase> {
  protected:
@@ -624,29 +642,15 @@ INSTANTIATE_TEST_SUITE_P(
     Statuses, ConsoleDeviceStatusTest,
     ::testing::Values(
         DeviceStatusCase{core::Status::kStarting, 503, kStarting, "<none>"},
-        DeviceStatusCase{core::Status::kUnprovisioned, 503,
-                         R"({"v":1,"error":{"code":"UNPROVISIONED",)"
-                         R"("message":"PicoLoco isn't set up for Spotify yet."}})",
-                         "<none>"},
-        DeviceStatusCase{core::Status::kAuthExpired, 503,
-                         R"({"v":1,"error":{"code":"AUTH_EXPIRED",)"
-                         R"("message":"Spotify needs re-authorizing."}})",
-                         "<none>"},
-        DeviceStatusCase{core::Status::kOffline, 503,
-                         R"({"v":1,"error":{"code":"OFFLINE",)"
-                         R"("message":"PicoLoco can't reach the internet."}})",
-                         "<none>"},
-        DeviceStatusCase{core::Status::kRateLimited, 429,
-                         R"({"v":1,"error":{"code":"RATE_LIMITED",)"
-                         R"("message":"Spotify asked PicoLoco to slow down.","retry_after_s":0}})",
-                         "0"},
+        DeviceStatusCase{core::Status::kUnprovisioned, 503, kUnprovisioned, "<none>"},
+        DeviceStatusCase{core::Status::kAuthExpired, 503, kAuthExpired, "<none>"},
+        DeviceStatusCase{core::Status::kOffline, 503, kOffline, "<none>"},
+        DeviceStatusCase{core::Status::kRateLimited, 429, kRateLimited, "0"},
         DeviceStatusCase{core::Status::kNoActiveDevice, 202, R"({"v":1,"command_id":1})",
                          "<none>"},
         DeviceStatusCase{core::Status::kSpotifyUnavailable, 202, R"({"v":1,"command_id":1})",
                          "<none>"}),
-    [](const ::testing::TestParamInfo<DeviceStatusCase>& info) {
-      return std::string(core::to_string(info.param.status));
-    });
+    status_case_name);
 
 TEST_F(ConsoleServerTest, IdlePausedAndPlayingAcceptDeviceCommands) {
   list_devices({"device-a"});
@@ -674,6 +678,180 @@ TEST_F(ConsoleServerTest, IdlePausedAndPlayingAcceptDeviceCommands) {
   expect_api_reply(playing, 202, R"({"v":1,"command_id":3})");
 }
 
+// --- Volume commands ---------------------------------------------------------
+
+constexpr std::string_view kVolumeUnsupported =
+    R"({"v":1,"error":{"code":"VOLUME_UNSUPPORTED",)"
+    R"("message":"Spotify can't set this device's volume."}})";
+
+const core::CommandQueue::Command* latest_volume(const core::CommandQueue& commands) {
+  return commands.latest(core::CommandClass::kVolume);
+}
+
+TEST_F(ConsoleServerTest, AcceptedVolumeCommandIsQueuedWithItsLevel) {
+  poll_with(speaker(true, false, true), 0, 59);
+  ASSERT_EQ(model_.status(), core::Status::kPlaying);
+  const std::uint32_t seq = model_.seq();
+  clock_.set(1000);
+  // The body is ignored.
+  Response response(post("/api/volume?percent=30", R"({"percent":80})"));
+  expect_api_reply(response, 202, R"({"v":1,"command_id":1})");
+  const core::CommandQueue::Command* latest = latest_volume(commands_);
+  ASSERT_NE(latest, nullptr);
+  EXPECT_EQ(latest->kind, core::CommandKind::kVolume);
+  EXPECT_EQ(latest->state, core::CommandState::kQueued);
+  EXPECT_EQ(latest->volume_percent, 30U);
+  EXPECT_EQ(latest->accepted_ms, 1000U);
+  EXPECT_FALSE(commands_.in_flight()) << "the handler never sends";
+
+  // The snapshot shows it without its level, and its seq counts it; the
+  // level stays the one Spotify reported.
+  Response state(get("/api/state"));
+  ASSERT_EQ(state.status(), 200);
+  EXPECT_EQ(spotify::json_token(state.body(), "$.commands.volume"),
+            R"({"id":1,"kind":"volume","state":"queued","error":null})");
+  EXPECT_EQ(spotify::json_token(state.body(), "$.seq"), std::to_string(seq + 1));
+  EXPECT_EQ(spotify::json_token(state.body(), "$.volume"), R"({"supported":true,"percent":59})");
+  EXPECT_EQ(spotify::json_token(state.body(), "$.commands.transport"), "null");
+}
+
+TEST_F(ConsoleServerTest, VolumeLevelIsUrlDecodedDigitsFrom0To100) {
+  poll_with(speaker(true, false, true), 0, 59);
+  struct Edge {
+    std::string_view value;
+    unsigned level;
+  };
+  std::uint32_t id = 0;
+  for (const Edge& edge : {Edge{"0", 0}, Edge{"100", 100}, Edge{"007", 7}, Edge{"%33%30", 30}}) {
+    SCOPED_TRACE(edge.value);
+    ++id;
+    Response response(post("/api/volume?percent=" + std::string(edge.value)));
+    expect_api_reply(response, 202, R"({"v":1,"command_id":)" + std::to_string(id) + "}");
+    ASSERT_NE(latest_volume(commands_), nullptr);
+    EXPECT_EQ(latest_volume(commands_)->id, id);
+    EXPECT_EQ(latest_volume(commands_)->volume_percent, edge.level);
+  }
+}
+
+TEST_F(ConsoleServerTest, MalformedVolumeLevelIsABadRequestBeforeAnythingElse) {
+  const auto expect_all_bad = [this] {
+    for (const std::string_view value :
+         {"", "-1", "+5", "%2B5", "5.0", "abc", "101", "999", "0100", "1000", "%zz", "%4", "%00",
+          "3%00", "30%25"}) {
+      Response response(post("/api/volume?percent=" + std::string(value)));
+      expect_api_reply(response, 400, kBadRequest);
+    }
+    for (const std::string_view target : {"/api/volume", "/api/volume?level=30"}) {
+      Response response(post(target));
+      expect_api_reply(response, 400, kBadRequest);
+    }
+  };
+  // While starting, with no active device, and while volume can be set.
+  expect_all_bad();
+  poll_with(speaker(true, false, true), 0, 59);
+  expect_all_bad();
+  EXPECT_EQ(latest_volume(commands_), nullptr);
+  EXPECT_EQ(commands_.revision(), 0U);
+}
+
+TEST_F(ConsoleServerTest, VolumeWithoutAnActiveDeviceOrForARestrictedOneIsRefused) {
+  poll_with(speaker(false, false, true), 0, 59);
+  Response inactive(post("/api/volume?percent=30"));
+  expect_api_reply(inactive, 404, kNoActiveDevice);
+  poll_with(std::nullopt, 2500);
+  Response none(post("/api/volume?percent=30"));
+  expect_api_reply(none, 404, kNoActiveDevice);
+  poll_with(speaker(true, true, true), 5000, 59);
+  Response restricted(post("/api/volume?percent=30"));
+  expect_api_reply(restricted, 409, kRestrictedDevice);
+  EXPECT_EQ(latest_volume(commands_), nullptr);
+}
+
+TEST_F(ConsoleServerTest, VolumeTheActiveDeviceCannotSetOrDoesNotReportIsRefused) {
+  poll_with(speaker(true, false, false), 0, 50);
+  ASSERT_EQ(core::active_device(model_)->supports_volume, false);
+  Response unsupported(post("/api/volume?percent=30"));
+  expect_api_reply(unsupported, 409, kVolumeUnsupported);
+  poll_with(speaker(true, false, true), 2500, std::nullopt);
+  ASSERT_TRUE(model_.volume().supported);
+  Response unknown(post("/api/volume?percent=30"));
+  expect_api_reply(unknown, 409, kVolumeUnsupported);
+  EXPECT_EQ(latest_volume(commands_), nullptr);
+}
+
+TEST_F(ConsoleServerTest, IdlePausedAndPlayingAcceptVolumeCommands) {
+  core::PlayerReply reply;
+  reply.kind = core::PlayerReply::Kind::kPlayback;
+  reply.device = speaker(true, false, true);
+  reply.volume_percent = 59;
+  poller_.state_read(0);
+  poller_.poll_sent(0);
+  poller_.poll_finished(reply, 0, 0);  // Nothing loaded: idle.
+  ASSERT_EQ(model_.status(), core::Status::kIdle);
+  Response idle(post("/api/volume?percent=30"));
+  expect_api_reply(idle, 202, R"({"v":1,"command_id":1})");
+
+  reply.track.emplace().duration_ms = 1000;
+  poller_.poll_sent(2500);
+  poller_.poll_finished(reply, 2500, 0);
+  ASSERT_EQ(model_.status(), core::Status::kPaused);
+  Response paused(post("/api/volume?percent=0"));
+  expect_api_reply(paused, 202, R"({"v":1,"command_id":2})");
+
+  poll_with(speaker(true, false, true), 5000, 59);
+  ASSERT_EQ(model_.status(), core::Status::kPlaying);
+  Response playing(post("/api/volume?percent=100"));
+  expect_api_reply(playing, 202, R"({"v":1,"command_id":3})");
+  EXPECT_EQ(latest_volume(commands_)->volume_percent, 100U);
+}
+
+TEST_F(ConsoleServerTest, OnlyPostQueuesAVolumeCommand) {
+  poll_with(speaker(true, false, true), 0, 59);
+  for (const std::string_view method : {"GET", "PUT", "DELETE"}) {
+    Response response(request(method, "/api/volume?percent=30"));
+    ASSERT_TRUE(response.parsed()) << response.text();
+    EXPECT_EQ(response.status(), 404) << method;
+    EXPECT_EQ(response.header("Cache-Control"), "no-cache") << method;
+  }
+  for (const std::string_view target :
+       {"/api/volume/?percent=30", "/api/volumes?percent=30", "/api/mute"}) {
+    Response response(post(target));
+    EXPECT_EQ(response.status(), 404) << target;
+  }
+  EXPECT_EQ(latest_volume(commands_), nullptr);
+  EXPECT_EQ(commands_.revision(), 0U);
+}
+
+// The status rules for a volume command, from each boot status that the
+// device poll leaves alone, with a device listed but none active.
+class ConsoleVolumeStatusTest : public ConsoleServerTest,
+                                public ::testing::WithParamInterface<DeviceStatusCase> {
+ protected:
+  ConsoleVolumeStatusTest() : ConsoleServerTest(GetParam().status) {}
+};
+
+TEST_P(ConsoleVolumeStatusTest, AnswersAsAd5Says) {
+  const DeviceStatusCase& c = GetParam();
+  list_devices({"device-a"});
+  ASSERT_EQ(model_.status(), c.status) << "a device poll never changes the status";
+  Response response(post("/api/volume?percent=30"));
+  expect_api_reply(response, c.http_status, c.body);
+  EXPECT_EQ(response.header("Retry-After"), c.retry_after);
+  EXPECT_EQ(latest_volume(commands_), nullptr);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Statuses, ConsoleVolumeStatusTest,
+    ::testing::Values(
+        DeviceStatusCase{core::Status::kStarting, 503, kStarting, "<none>"},
+        DeviceStatusCase{core::Status::kUnprovisioned, 503, kUnprovisioned, "<none>"},
+        DeviceStatusCase{core::Status::kAuthExpired, 503, kAuthExpired, "<none>"},
+        DeviceStatusCase{core::Status::kOffline, 503, kOffline, "<none>"},
+        DeviceStatusCase{core::Status::kRateLimited, 429, kRateLimited, "0"},
+        DeviceStatusCase{core::Status::kNoActiveDevice, 404, kNoActiveDevice, "<none>"},
+        DeviceStatusCase{core::Status::kSpotifyUnavailable, 404, kNoActiveDevice, "<none>"}),
+    status_case_name);
+
 constexpr std::string_view kPlayerTarget = "/v1/me/player?market=from_token&additional_types=track";
 constexpr std::string_view kDevicesTarget = "/v1/me/player/devices";
 // A device poll's reply that lists nothing, so the device list is only the
@@ -690,6 +868,18 @@ constexpr std::string_view kPlayingOnB =
     R"("volume_percent":null}})";
 
 std::string quoted(std::string_view text) { return "\"" + std::string(text) + "\""; }
+
+// player_playing.json with its device's volume at `percent` instead of 59.
+std::string playing_at_volume(int percent) {
+  std::string text = fixture("player_playing.json");
+  const std::string_view from = R"("volume_percent": 59)";
+  const std::size_t at = text.find(from);
+  EXPECT_NE(at, std::string::npos);
+  if (at != std::string::npos) {
+    text.replace(at, from.size(), R"("volume_percent": )" + std::to_string(percent));
+  }
+  return text;
+}
 
 // The browser's view of a poll: the state before Spotify answers and after.
 class ConsoleEndToEndTest : public ConsoleServerTest {
@@ -925,6 +1115,45 @@ TEST_F(ConsoleEndToEndTest, TransferIsAcceptedThenSentThenDoneThenShownByThePlay
   EXPECT_EQ(state_at(2100, "$.devices[1].active"), "true");
   EXPECT_EQ(state_at(2100, "$.commands.device"),
             R"({"id":1,"kind":"device","state":"done","error":null})");
+}
+
+// AC 3: a volume command for 30 is accepted, queued, sent and done while the
+// level is still 59; the polls that follow at once show 30.
+TEST_F(ConsoleEndToEndTest, VolumeIsAcceptedThenSentThenDoneThenShownByThePlaybackPoll) {
+  start_playing();
+  ASSERT_EQ(state_at(1250, "$.volume"), R"({"supported":true,"percent":59})");
+  clock_.set(1300);
+  Response accepted(post("/api/volume?percent=30"));
+  expect_api_reply(accepted, 202, R"({"v":1,"command_id":1})");
+  EXPECT_EQ(sender_.sends, 3) << "the handler sent something upstream";
+  EXPECT_EQ(state_at(1400, "$.commands.volume"),
+            R"({"id":1,"kind":"volume","state":"queued","error":null})");
+
+  ASSERT_EQ(loop(1500), "");
+  ASSERT_EQ(sender_.sends, 4);
+  EXPECT_EQ(sender_.last_method, "PUT");
+  EXPECT_EQ(sender_.last_target, "/v1/me/player/volume?volume_percent=30");
+  EXPECT_EQ(sender_.last_headers, "Authorization: Bearer fake-access-token-marker-1\r\n");
+  EXPECT_EQ(sender_.last_body, "");
+  EXPECT_EQ(state_at(1600, "$.commands.volume"),
+            R"({"id":1,"kind":"volume","state":"sent","error":null})");
+
+  ASSERT_EQ(respond(1700, 204, ""), "") << "a volume command that succeeds prints nothing";
+  EXPECT_EQ(state_at(1800, "$.commands.volume"),
+            R"({"id":1,"kind":"volume","state":"done","error":null})");
+  EXPECT_EQ(state_at(1800, "$.volume.percent"), "59") << "done is no change yet";
+
+  // The next passes send the device poll, then the playback poll.
+  answer_device_poll(1900);
+  EXPECT_EQ(state_at(1950, "$.volume.percent"), "59");
+  ASSERT_EQ(loop(2000), "");
+  ASSERT_EQ(sender_.sends, 6);
+  EXPECT_EQ(sender_.last_method, "GET");
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+  ASSERT_EQ(respond(2050, 200, playing_at_volume(30)), "");
+  EXPECT_EQ(state_at(2100, "$.volume"), R"({"supported":true,"percent":30})");
+  EXPECT_EQ(state_at(2100, "$.commands.volume"),
+            R"({"id":1,"kind":"volume","state":"done","error":null})");
 }
 
 // AC 4: while a console reads the state, a device poll goes 10 s after the

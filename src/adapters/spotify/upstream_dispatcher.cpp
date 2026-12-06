@@ -46,6 +46,33 @@ void print_command_failed(core::CommandKind kind, const char* reason) {
               name.data(), reason);
 }
 
+// Why `command` can no longer be sent against `model`, or none: a transfer
+// needs its target listed and not restricted, a volume command an active
+// device that is not restricted and whose volume can be set, and any other
+// kind an active device that is not restricted (AD-4).
+std::optional<ApiError> revalidate(const Command& command, const core::PlaybackModel& model) {
+  switch (command.kind) {
+    case core::CommandKind::kDevice:
+      return core::check_transport_target(core::find_device(model, command.device_id.view()));
+    case core::CommandKind::kVolume:
+      return core::check_volume_target(core::active_device(model), model.volume());
+    case core::CommandKind::kPlay:
+    case core::CommandKind::kPause:
+    case core::CommandKind::kNext:
+    case core::CommandKind::kPrev:
+      break;
+  }
+  return core::check_transport_target(core::active_device(model));
+}
+
+// The line's reason for a command that revalidate() refused with `error`.
+const char* invalid_reason(core::CommandKind kind, ApiError error) {
+  if (error == ApiError::kNoActiveDevice) {
+    return kind == core::CommandKind::kDevice ? "device_gone" : "no_active_device";
+  }
+  return error == ApiError::kVolumeUnsupported ? "volume_unsupported" : "restricted_device";
+}
+
 }  // namespace
 
 UpstreamDispatcher::UpstreamDispatcher(UpstreamSender& sender, core::UpstreamScheduler& scheduler,
@@ -261,35 +288,32 @@ void UpstreamDispatcher::send_command(bool replay) {
       fail_unsent(error, reason);
     }
   };
-  const bool transfer = command->kind == core::CommandKind::kDevice;
-  const std::optional<TransportRequest> request =
-      transfer ? std::optional<TransportRequest>(TransportRequest{"PUT", kTransferTarget})
-               : transport_request(command->kind);
-  if (!request) {
-    fail(ApiError::kUpstreamRejected, "unsupported");
-    return;
-  }
   if (!replay) {
-    // The target, or the active device, may have changed since the command
-    // was accepted.
-    const std::optional<ApiError> invalid = core::check_transport_target(
-        transfer ? core::find_device(poller_.model(), command->device_id.view())
-                 : core::active_device(poller_.model()));
+    // The target, the active device or its volume may have changed since
+    // the command was accepted.
+    const std::optional<ApiError> invalid = revalidate(*command, poller_.model());
     if (invalid) {
-      const char* missing = transfer ? "device_gone" : "no_active_device";
-      fail(*invalid, *invalid == ApiError::kNoActiveDevice ? missing : "restricted_device");
+      fail(*invalid, invalid_reason(command->kind, *invalid));
       return;
     }
   }
-  // Only a transfer has a body: the JSON that names its target.
-  const std::string_view body =
-      transfer ? build_transfer_body(command->device_id.view(), transfer_body_)
-               : std::string_view();
+  // Every kind has its request. Only a transfer has a body, the JSON that
+  // names its target, and a volume command's target carries its level; a
+  // replay builds the same request again.
+  const bool transfer = command->kind == core::CommandKind::kDevice;
+  TransportRequest request = transport_request(command->kind).value_or(TransportRequest{});
+  std::string_view body;
+  if (transfer) {
+    request = TransportRequest{"PUT", kTransferTarget};
+    body = build_transfer_body(command->device_id.view(), transfer_body_);
+  } else if (command->kind == core::CommandKind::kVolume) {
+    request = TransportRequest{"PUT", build_volume_target(command->volume_percent, volume_target_)};
+  }
   const std::string_view header = build_bearer_header(
       tokens_.access_token(), header_, transfer ? kJsonContentType : std::string_view());
-  const SendResult sent = header.empty() || (transfer && body.empty())
+  const SendResult sent = header.empty() || request.target.empty() || (transfer && body.empty())
                               ? SendResult::kNoConnection
-                              : sender_.send(Host::kApi, request->method, request->target,
+                              : sender_.send(Host::kApi, request.method, request.target,
                                              header, body, *this);
   header_.fill('\0');
   switch (sent) {

@@ -1,10 +1,13 @@
 // The PicoLoco console: polls GET /api/state, renders the stage, the
-// progress card, the transport keys and the Devices card, and advances
-// progress locally every second. A press sends one command and stays pending
-// until a later snapshot confirms the change, reports a failure, or 10 s
-// pass; a tap on a device card sends a transfer that stays pending until a
-// later snapshot shows that device active, reports a failure, or 10 s pass.
-// Everything it loads comes from the Pico, except track artwork.
+// progress card, the transport keys, the Volume card and the Devices card,
+// and advances progress locally every second. A press sends one command and
+// stays pending until a later snapshot confirms the change, reports a
+// failure, or 10 s pass; a tap on a device card sends a transfer that stays
+// pending until a later snapshot shows that device active, reports a
+// failure, or 10 s pass. The fader and the mute key show a new level at
+// once, send it, and keep it pending until a later snapshot confirms it,
+// reports a failure, or 10 s pass. Everything it loads comes from the Pico,
+// except track artwork.
 
 import { DEFAULT_AMBIENT_RGB, coverDataUri, designFor } from "./cover.mjs";
 import {
@@ -39,6 +42,19 @@ import {
   sendCommand,
   shortcutFor,
 } from "./transport.mjs";
+import {
+  SEND_DEBOUNCE_MS,
+  availableLevel,
+  keyLevel,
+  levelAt,
+  muteTarget,
+  readoutText,
+  valueText,
+  volumeConfirmedText,
+  volumeFailedText,
+  volumeOutcomeOf,
+  volumeUrl,
+} from "./volume.mjs";
 
 export const STATE_URL = "/api/state";
 // The next poll goes this long after the previous one settles, so polls
@@ -50,6 +66,8 @@ export const TICK_MS = 1000;
 export const TOAST_MS = 2100;
 
 const HTTPS = "https://";
+// The line that describes the fader while volume is unavailable.
+const VOLUME_HELPER_ID = "volHelper";
 
 // One read of the state: the v1 snapshot, or null for a failed fetch, no
 // answer within 5 s, a status other than 200, a body that is not JSON or a
@@ -90,6 +108,11 @@ export function createConsole(doc, env) {
     elapsed: byId("timeElapsed"),
     total: byId("timeTotal"),
     failureNote: byId("failureNote"),
+    volReadout: byId("volReadout"),
+    btnMute: byId("btnMute"),
+    volHousing: byId("volHousing"),
+    volFader: byId("volFader"),
+    volHelper: byId("volHelper"),
     deviceBadge: byId("deviceCountBadge"),
     deviceGrid: byId("deviceGrid"),
     deviceState: byId("deviceState"),
@@ -115,6 +138,13 @@ export function createConsole(doc, env) {
   // This console's one pending transfer, or null.
   let transfer = null;
   let taps = 0;
+  // This console's one unsettled volume change, from its first input until
+  // its latest send settles, or null; while dragging, the drag, which always
+  // has a change; and the level unmute goes back to, or null.
+  let change = null;
+  let drag = null;
+  let remembered = null;
+  let sends = 0;
 
   function setAmbient(rgb) {
     doc.documentElement.style.setProperty("--ambient-rgb", rgb);
@@ -196,6 +226,8 @@ export function createConsole(doc, env) {
     renderProgress();
     renderControls();
     renderDevices();
+    holdVolume();
+    renderVolume();
   }
 
   function span(className) {
@@ -474,6 +506,257 @@ export function createConsole(doc, env) {
     requestPoll();
   }
 
+  // The level the Volume card shows: this console's unsettled change while
+  // it has one, else the snapshot's; null while volume is unavailable.
+  function shownLevel() {
+    const level = availableLevel(snapshot);
+    return level === null ? null : (change?.level ?? level);
+  }
+
+  // One shown level drives the card. A level above 0 that a snapshot shows
+  // while no change is unsettled is the one unmute goes back to.
+  function renderVolume() {
+    const available = availableLevel(snapshot) !== null;
+    const level = shownLevel();
+    if (available && change === null && level !== 0) {
+      remembered = level;
+    }
+    const pending = available && change !== null;
+    el.volReadout.textContent = readoutText(level);
+    el.volReadout.classList.toggle("is-pending", pending);
+    el.volReadout.classList.toggle("is-muted", level === 0);
+    el.volHousing.classList.toggle("is-disabled", !available);
+    el.volHousing.style.setProperty("--volume", `${level ?? 0}%`);
+    el.volFader.setAttribute("tabindex", available ? "0" : "-1");
+    setOptionalAttribute(el.volFader, "aria-disabled", available ? null : "true");
+    setOptionalAttribute(el.volFader, "aria-describedby", available ? null : VOLUME_HELPER_ID);
+    setOptionalAttribute(el.volFader, "aria-valuenow", available ? String(level) : null);
+    setOptionalAttribute(el.volFader, "aria-valuetext", available ? valueText(level) : null);
+    el.volHelper.hidden = available;
+    el.btnMute.disabled = !available;
+    el.btnMute.setAttribute("aria-pressed", String(level === 0));
+    setOptionalAttribute(el.btnMute, "aria-busy", pending && change.action !== "volume" ? "true" : null);
+  }
+
+  // A change's latest send settles only while no drag is in progress and no
+  // send is waiting; until then a later send decides.
+  function settleable() {
+    return change !== null && drag === null && change.sendTimer === null;
+  }
+
+  function endChange() {
+    env.clearTimeout(change.sendTimer);
+    env.clearTimeout(change.deadline);
+    change = null;
+  }
+
+  // The change didn't go through: the card goes back to the snapshot's level
+  // and a red toast says why. The transport failure note is left alone.
+  function failVolume(message) {
+    const text = volumeFailedText(change.action, message);
+    endChange();
+    renderVolume();
+    showToast(text, "red");
+  }
+
+  // While volume is unavailable nothing is sent: a drag ends without a send,
+  // a waiting send is dropped, and a change that sent nothing ends silently.
+  // One that sent something settles as usual, and fails at once if its
+  // deadline passed while it could not settle.
+  function holdVolume() {
+    if (change === null || availableLevel(snapshot) !== null) {
+      return;
+    }
+    if (drag !== null) {
+      endDrag();
+    }
+    env.clearTimeout(change.sendTimer);
+    change.sendTimer = null;
+    if (change.token === null) {
+      endChange();
+    } else if (change.overdue) {
+      failVolume(TRANSPORT_COPY.unconfirmed);
+    }
+  }
+
+  // Settles the change's latest send against the snapshot that just arrived.
+  function settleVolume() {
+    if (!settleable()) {
+      return;
+    }
+    const outcome = volumeOutcomeOf(snapshot, change);
+    switch (outcome.kind) {
+      case "confirmed": {
+        const { action } = change;
+        endChange();
+        renderVolume();
+        if (action !== "volume") {
+          showToast(volumeConfirmedText(outcome.level), "green");
+        }
+        break;
+      }
+      case "failed":
+        failVolume(outcome.message);
+        break;
+      case "superseded":
+        endChange();
+        renderVolume();
+        break;
+      default:
+        break;
+    }
+  }
+
+  // Shows `level` at once as the change's, which starts from the snapshot's
+  // level when none is unsettled.
+  function setChange(action, level) {
+    if (change === null) {
+      change = {
+        action,
+        level,
+        baseline: availableLevel(snapshot),
+        token: null,
+        id: null,
+        sendTimer: null,
+        deadline: null,
+        overdue: false,
+      };
+    }
+    change.action = action;
+    change.level = level;
+  }
+
+  // A drag or a fader key: the level shows at once and goes 120 ms after the
+  // last movement or key.
+  function adjust(level) {
+    setChange("volume", level);
+    const current = change;
+    env.clearTimeout(current.sendTimer);
+    current.sendTimer = env.setTimeout(() => {
+      current.sendTimer = null;
+      if (change === current) {
+        send();
+      }
+    }, SEND_DEBOUNCE_MS);
+    renderVolume();
+  }
+
+  // A release or a mute: the change's level goes at once.
+  function sendNow() {
+    env.clearTimeout(change.sendTimer);
+    change.sendTimer = null;
+    renderVolume();
+    send();
+  }
+
+  // Posts the change's level, which replaces this console's previous send.
+  // An accepted reply always records its command ID and asks for a read; a
+  // refusal or the 10 s deadline counts only while it is the latest send and
+  // can settle. A reply or timer of a replaced send is ignored.
+  async function send() {
+    const current = change;
+    sends += 1;
+    const token = sends;
+    current.token = token;
+    current.id = null;
+    current.overdue = false;
+    env.clearTimeout(current.deadline);
+    current.deadline = env.setTimeout(() => {
+      if (change?.token !== token) {
+        return;
+      }
+      if (settleable()) {
+        failVolume(TRANSPORT_COPY.unconfirmed);
+      } else {
+        change.overdue = true;
+      }
+    }, UNCONFIRMED_MS);
+    const reply = await postCommand(env, volumeUrl(current.level));
+    if (change?.token !== token) {
+      return;
+    }
+    if (reply.id !== undefined) {
+      change.id = reply.id;
+      requestPoll();
+    } else if (settleable()) {
+      failVolume(reply.message);
+    }
+  }
+
+  // A primary-button press on the fader starts a drag that captures the
+  // pointer; the press and each move of that pointer set the level at once.
+  // Snapshots never move the fader while it lasts.
+  function onPointerDown(event) {
+    // No press focuses the fader, not even a touch tap's compatibility
+    // mousedown, so the arrows stay with Previous and Next.
+    event.preventDefault();
+    if (event.button !== 0 || drag !== null || shownLevel() === null) {
+      return;
+    }
+    el.volFader.setPointerCapture(event.pointerId);
+    drag = { pointerId: event.pointerId };
+    adjust(levelAt(event.clientX, el.volFader.getBoundingClientRect()));
+  }
+
+  function onPointerMove(event) {
+    if (drag !== null && event.pointerId === drag.pointerId) {
+      adjust(levelAt(event.clientX, el.volFader.getBoundingClientRect()));
+    }
+  }
+
+  // A release, a cancel or a lost capture ends the drag and sends its last
+  // level at once.
+  function onPointerEnd(event) {
+    if (drag !== null && event.pointerId === drag.pointerId) {
+      endDrag();
+      sendNow();
+    }
+  }
+
+  // Releases the pointer and leaves the fader unfocused, as a pointer click
+  // leaves a key, so the arrows go back to Previous and Next.
+  function endDrag() {
+    const { pointerId } = drag;
+    drag = null;
+    if (el.volFader.hasPointerCapture(pointerId)) {
+      el.volFader.releasePointerCapture(pointerId);
+    }
+    el.volFader.blur();
+  }
+
+  // A key on the focused fader while volume is available. True for one of
+  // the fader's keys: its default is prevented, so the arrows never reach
+  // Previous or Next, and one that leaves the level as it is sends nothing.
+  function onFaderKey(event) {
+    const level = shownLevel();
+    const next = level === null ? null : keyLevel(event, level);
+    if (next === null) {
+      return false;
+    }
+    event.preventDefault();
+    if (next !== level) {
+      adjust(next);
+    }
+    return true;
+  }
+
+  // Mute takes the shown level to 0, remembering it, and 0 back to the
+  // remembered level, else 50, and sends it at once. False when it did
+  // nothing: volume is unavailable or a drag is in progress.
+  function toggleMute() {
+    const level = shownLevel();
+    if (level === null || drag !== null) {
+      return false;
+    }
+    if (level !== 0) {
+      remembered = level;
+    }
+    const target = muteTarget(level, remembered);
+    setChange(target === 0 ? "mute" : "unmute", target);
+    sendNow();
+    return true;
+  }
+
   // A failed read keeps the last render; either way the next read goes
   // 2.5 s after this one settles, or at once when one was requested.
   async function poll() {
@@ -487,6 +770,7 @@ export function createConsole(doc, env) {
       render();
       settle();
       settleTransfer();
+      settleVolume();
     }
     readTimer = env.setTimeout(poll, readSoon ? 0 : POLL_DELAY_MS);
     readSoon = false;
@@ -503,10 +787,20 @@ export function createConsole(doc, env) {
     readTimer = env.setTimeout(poll, 0);
   }
 
-  // A shortcut for a disabled key is left to the browser, so Space and the
-  // arrows still scroll the page.
+  // The focused fader takes its own keys first. A shortcut for a disabled
+  // key, or Mute while volume is unavailable, is left to the browser, so
+  // Space and the arrows still scroll the page.
   function onKeydown(event) {
+    if (doc.activeElement === el.volFader && onFaderKey(event)) {
+      return;
+    }
     const name = shortcutFor(event, doc.activeElement);
+    if (name === "mute") {
+      if (toggleMute()) {
+        event.preventDefault();
+      }
+      return;
+    }
     if (name === null || keys[name].disabled) {
       return;
     }
@@ -525,6 +819,18 @@ export function createConsole(doc, env) {
           }
           press(name);
         });
+      }
+      el.btnMute.addEventListener("click", (event) => {
+        // As for the transport keys.
+        if (event.detail > 0) {
+          el.btnMute.blur();
+        }
+        toggleMute();
+      });
+      el.volFader.addEventListener("pointerdown", onPointerDown);
+      el.volFader.addEventListener("pointermove", onPointerMove);
+      for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+        el.volFader.addEventListener(type, onPointerEnd);
       }
       doc.addEventListener("keydown", onKeydown);
       render();

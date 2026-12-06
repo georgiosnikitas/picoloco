@@ -16,15 +16,17 @@ namespace picoloco::adapters::http {
 // The console's HTTP server (AD-5, AD-9). GET /api/state answers from the
 // cached model and the command queue, and tells the poller a browser is
 // reading. POST /api/play, /api/pause, /api/next and /api/prev check a
-// transport command against the cached model, and POST /api/device?id=<id>
-// checks a device command for the listed device with that ID; each is queued
-// with a 202, or answered with the AD-5 error, and the dispatcher alone
-// sends it later. Neither ever sends anything upstream. Every other request
-// is served from the packed console files. Every response says
-// "Connection: close" and the connection closes once it is sent, so idle
-// keep-alive sockets cannot hold the at most 6 inbound connections (AD-10); a
-// 7th is closed as soon as it is accepted. Mongoose holds a pointer to it for
-// every connection, so it must outlive the manager's connections.
+// transport command against the cached model, POST /api/device?id=<id>
+// checks a device command for the listed device with that ID, and POST
+// /api/volume?percent=<n> checks a volume command for that level, 0 to 100,
+// against the active device and its volume; each is queued with a 202, or
+// answered with the AD-5 error, and the dispatcher alone sends it later.
+// None ever sends anything upstream. Every other request is served from the
+// packed console files. Every response says "Connection: close" and the
+// connection closes once it is sent, so idle keep-alive sockets cannot hold
+// the at most 6 inbound connections (AD-10); a 7th is closed as soon as it
+// is accepted. Mongoose holds a pointer to it for every connection, so it
+// must outlive the manager's connections.
 class ConsoleServer {
  public:
   static constexpr std::size_t kMaxConnections = 6;
@@ -55,6 +57,7 @@ class ConsoleServer {
   void answer(mg_connection* c, mg_http_message& request);
   void queue_transport(mg_connection* c, core::CommandKind kind);
   void queue_device(mg_connection* c, const mg_http_message& request);
+  void queue_volume(mg_connection* c, const mg_http_message& request);
   void close_when_sent(mg_connection* c);
   void closed(mg_connection* c);
   Slot* slot_of(const mg_connection* c);

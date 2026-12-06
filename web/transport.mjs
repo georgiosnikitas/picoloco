@@ -151,10 +151,12 @@ export function confirmedText(kind, snapshot) {
   }
 }
 
-// The key a keydown presses, or null: Space is Play/Pause, ArrowLeft
-// Previous and ArrowRight Next. Ignored with Ctrl, Meta or Alt, on
-// auto-repeat, and while typing in a form field or editable element; Space
-// also while a button has focus, since that button's own click handles it.
+// The shortcut a keydown means, or null: Space is Play/Pause, ArrowLeft
+// Previous, ArrowRight Next, and m or M "mute". Ignored with Ctrl, Meta or
+// Alt, on auto-repeat, and while typing in a form field or editable element;
+// Space also while a button has focus, since that button's own click handles
+// it, and the arrows while an element with role="slider" has focus, since
+// the focused fader owns them. M still works while a button has focus.
 export function shortcutFor(event, focused) {
   if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) {
     return null;
@@ -166,11 +168,15 @@ export function shortcutFor(event, focused) {
   if (event.code === "Space" || event.key === " ") {
     return tag === "BUTTON" ? null : "playPause";
   }
+  const slider = focused?.getAttribute?.("role") === "slider";
   if (event.key === "ArrowLeft") {
-    return "prev";
+    return slider ? null : "prev";
   }
   if (event.key === "ArrowRight") {
-    return "next";
+    return slider ? null : "next";
+  }
+  if (event.key === "m" || event.key === "M") {
+    return "mute";
   }
   return null;
 }

@@ -77,8 +77,8 @@ int main() {
   }
 
   // Static storage keeps the tokens, the request secrets, the parsed replies,
-  // the device lists, the transfer body and the command queue off the main
-  // stack.
+  // the device lists, the transfer body, the volume target and the command
+  // queue off the main stack.
   static picoloco::core::Poller poller(model, picoloco::core::boot_status(config_store.config()));
   static picoloco::core::TokenManager tokens(config_store.config());
   static picoloco::core::UpstreamScheduler scheduler(tokens);

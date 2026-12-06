@@ -97,7 +97,7 @@ Besides the status line, the firmware prints these lines on USB serial:
 | `picoloco: spotify playback poll rate limited retry_after_s=<wait>` | Spotify answered a playback poll with `429` and a `Retry-After`; the next poll waits `<wait>` seconds, and at least 2.5, and the device poll waits for the same `Retry-After` |
 | `picoloco: spotify device poll failed reason=<timeout\|connection\|http_<code>\|unusable_reply>` | A device poll, which lists the outputs Spotify can play on, failed for the same reasons as a playback poll; the console keeps the last list, and the next device poll waits at least 10 seconds |
 | `picoloco: spotify device poll rate limited retry_after_s=<wait>` | Spotify answered a device poll with `429` and a `Retry-After`; the next device poll waits `<wait>` seconds, and at least 10, and the playback poll waits for the same `Retry-After` |
-| `picoloco: spotify <play\|pause\|next\|prev\|volume\|device> command failed reason=<http_<code>\|timeout\|connection\|expired\|no_active_device\|restricted_device\|device_gone\|renewal_failed\|auth_expired\|unsupported>` | A command from the console failed: Spotify answered with an HTTP error status (including a `401` on the retry after a renewal), no complete reply came within 10 seconds, a DNS, connection or TLS failure, it was still waiting to be sent 5 seconds after the Pico accepted it, there was no active output or a restricted one when it was about to be sent, the output a `device` command picked was no longer listed (`device_gone`) or had become restricted when it was about to be sent, the renewal it waited for after a `401` failed or found the authorization expired, or the authorization expired while it was queued; `unsupported` is a `volume` command, which this version cannot send. The console shows the failure (see [Console](#console)); a command that succeeds prints nothing |
+| `picoloco: spotify <play\|pause\|next\|prev\|volume\|device> command failed reason=<http_<code>\|timeout\|connection\|expired\|no_active_device\|restricted_device\|device_gone\|volume_unsupported\|renewal_failed\|auth_expired>` | A command from the console failed: Spotify answered with an HTTP error status (including a `401` on the retry after a renewal), no complete reply came within 10 seconds, a DNS, connection or TLS failure, it was still waiting to be sent 5 seconds after the Pico accepted it, there was no active output or a restricted one when it was about to be sent, the output a `device` command picked was no longer listed (`device_gone`) or had become restricted when it was about to be sent, the active output no longer let Spotify set its volume or reported none when a `volume` command was about to be sent (`volume_unsupported`), the renewal it waited for after a `401` failed or found the authorization expired, or the authorization expired while it was queued. The console shows the failure (see [Console](#console)); a command that succeeds prints nothing |
 | `picoloco: console listen failed` | At boot, the console's web server could not listen on port 80; the console stays unavailable until the next restart |
 
 Mongoose's own log messages never reach USB serial on the firmware, and
@@ -332,7 +332,43 @@ Play/Pause again before the first press is confirmed sends the same command
 twice, which Spotify may refuse, so the note can say `Pause didn't go
 through` while the music is paused.
 
-Below the controls, the Devices card lists the outputs Spotify can play on,
+Below the controls, the Volume card shows the active output's volume, such
+as `74%`, or `Muted` at 0, with a mute key and a fader. Drag the fader, or
+focus it with Tab and press `←` or `↓` for 5% less, `→` or `↑` for 5% more,
+`Home` for 0 and `End` for 100; while the fader has focus, the arrows move it
+instead of pressing Previous or Next, and a drag leaves it unfocused. Click
+the mute key, or press `M`, to mute: muting sets the volume to 0, and
+unmuting goes back to the level before, or to 50% when the console knows
+none, as when it was opened on a muted output. `M` works wherever focus is,
+except in a form field, with Ctrl, Cmd or Alt held, or when it repeats, and
+it does nothing in the middle of a drag. The fader and the number follow
+your hand or the keys at once, and the console sends the level to the Pico
+120 milliseconds after you stop, and at once when you let go or mute. The
+number stays peach, and a mute key you pressed keeps a peach border, until a
+later poll shows Spotify at that level; then the number turns mauve, or red
+for `Muted`, and a mute or unmute is confirmed at the bottom of the page with
+`Muted` or `Volume <n>%`. A newer change on the same console replaces the
+one in progress. If the Pico refuses the change or Spotify rejects it, or no
+poll confirms it within 10 seconds, the fader goes back to the level Spotify
+reports and the message at the bottom says why, as in `Volume change didn't
+go through — Spotify can't set this device's volume.`, or begins `Mute
+didn't go through` or `Unmute didn't go through`; a volume failure leaves the
+note under the controls alone. Whenever the volume can't be set, the number
+reads `—`, the fader and the mute key are disabled, and a line under them
+says `Volume not available on this device.`: before the first state arrives,
+with no active output or a restricted one, when the active output can't have
+its volume set or reports none, and whenever the state's `status` is
+anything but `playing`, `paused` or `idle`, as while the Pico is starting or
+not authorized.
+
+The console confirms a volume change by the level a later poll shows, so it
+can be wrong too. An output that rounds levels to its own steps, turning 70
+into 69, is confirmed at the level it reports, which the fader then shows;
+one that takes the command but ignores it ends with `Spotify didn't confirm
+it.` after 10 seconds; and a change made elsewhere at the same moment can
+confirm one of this console's.
+
+Below the volume, the Devices card lists the outputs Spotify can play on,
 such as phones, computers and speakers with Spotify open, under a count such
 as `3 available`. Each card shows the output's type icon, its name, and a
 line that says `Active` for the one playing, `Restricted` for one Spotify
@@ -413,12 +449,11 @@ poll's list, at most 16 outputs in Spotify's order, each `{"id","name",
 "type","active","restricted","supports_volume"}`; the output the playback
 poll reports takes the place of the entry with its ID, or goes first when
 none has it, and is the only one that can be `active`. With nothing playing,
-none is active. In this version `retry_after_s` is always `0`,
-`commands.volume` is always `null`, and `age_ms` is `0` until the first
-successful playback poll. It answers only `GET`, any other method gets
-`404`, and a `GET` always answers `200` with `Cache-Control: no-store`, never
-makes the Pico contact Spotify, and never contains tokens or other
-credentials.
+none is active. In this version `retry_after_s` is always `0`, and `age_ms`
+is `0` until the first successful playback poll. It answers only `GET`, any
+other method gets `404`, and a `GET` always answers `200` with
+`Cache-Control: no-store`, never makes the Pico contact Spotify, and never
+contains tokens or other credentials.
 
 `POST /api/play`, `/api/pause`, `/api/next` and `/api/prev` ask Spotify to
 play, pause, skip to the next track or go back, on whichever output is active
@@ -470,6 +505,31 @@ output is still listed and not restricted, else it fails unsent with
 Playback, `PUT /v1/me/player` with `{"device_ids":["<id>"],"play":true}`.
 `done` means Spotify took the transfer; only a later playback poll shows the
 output active.
+
+`POST /api/volume?percent=<n>` asks Spotify to set the active output's
+volume to `<n>` percent, a whole number from 0 to 100; the body is ignored.
+The Pico checks it against its cached snapshot in this order and answers at
+once, without contacting Spotify: `400` `BAD_REQUEST` when `percent` is
+missing, empty, badly encoded, longer than 3 characters, not all digits or
+above 100 (`007` is 7); then the status and the active output, as for the
+transport commands, with `503` `STARTING`, `UNPROVISIONED`, `AUTH_EXPIRED` or
+`OFFLINE`, `429` `RATE_LIMITED`, `404` `NO_ACTIVE_DEVICE` or `409`
+`RESTRICTED_DEVICE`; then `409` `VOLUME_UNSUPPORTED` when the active output
+doesn't let Spotify set its volume or reports none, as the state's
+`volume.supported` `false` or `volume.percent` `null` shows; otherwise `202`
+with `{"v":1,"command_id":<n>}`. Any other method on this path gets `404`.
+In the state, `commands.volume` is `{"id","kind","state","error"}`, with
+`kind` `volume` and not the level, and goes through the same states as
+`commands.transport`. Just before sending it, the Pico checks again that
+there is an active output, that it is not restricted, and that its volume
+can be set and is known, else the command fails unsent with
+`NO_ACTIVE_DEVICE`, `RESTRICTED_DEVICE` or `VOLUME_UNSUPPORTED`; then it
+sends Spotify's Set Playback Volume,
+`PUT /v1/me/player/volume?volume_percent=<n>`, with no body and no
+`device_id`, so it sets whichever output is active when it reaches Spotify.
+`done` means Spotify took the level; only a later playback poll shows it in
+`volume.percent`. The Pico keeps no mute state: to the Pico, muting is a
+volume of 0, and the console remembers the level to unmute to.
 
 ## License
 

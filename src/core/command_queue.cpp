@@ -26,6 +26,12 @@ CommandQueue::Accepted CommandQueue::enqueue_device(std::string_view device_id,
   return accepted;
 }
 
+CommandQueue::Accepted CommandQueue::enqueue_volume(std::uint8_t percent, std::uint64_t now_ms) {
+  const Accepted accepted = enqueue(CommandKind::kVolume, now_ms);
+  slot(CommandClass::kVolume)->volume_percent = percent;
+  return accepted;
+}
+
 const CommandQueue::Command* CommandQueue::latest(CommandClass command_class) const {
   const std::optional<Command>& latest = latest_[static_cast<std::size_t>(command_class)];
   return latest ? &*latest : nullptr;
