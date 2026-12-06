@@ -56,15 +56,30 @@ void Poller::state_read(std::uint64_t now_ms) {
 }
 
 bool Poller::poll_due(std::uint64_t now_ms) const {
-  return !blocked() && !in_flight_ && has_reader_ && now_ms < last_read_ms_ + kReaderWindowMs &&
-         now_ms >= next_poll_ms_;
+  return !blocked() && !in_flight_ && reading(now_ms) && now_ms >= next_poll_ms_ &&
+         now_ms >= retry_until_ms_;
+}
+
+bool Poller::devices_due(std::uint64_t now_ms) const {
+  return !blocked() && !devices_in_flight_ && reading(now_ms) && now_ms >= next_devices_ms_ &&
+         now_ms >= retry_until_ms_;
+}
+
+Poller::Due Poller::next_due(std::uint64_t now_ms) const {
+  if (devices_due(now_ms)) {
+    return Due::kDevices;
+  }
+  return poll_due(now_ms) ? Due::kPlayback : Due::kNone;
 }
 
 void Poller::poll_now(std::uint64_t now_ms) {
-  if (in_flight_) {
-    return;
+  const std::uint64_t due_ms = std::max(now_ms, retry_until_ms_);
+  if (!in_flight_) {
+    next_poll_ms_ = std::min(next_poll_ms_, due_ms);
   }
-  next_poll_ms_ = std::min(next_poll_ms_, std::max(now_ms, retry_until_ms_));
+  if (!devices_in_flight_) {
+    next_devices_ms_ = std::min(next_devices_ms_, due_ms);
+  }
 }
 
 void Poller::poll_sent(std::uint64_t /*now_ms*/) { in_flight_ = true; }
@@ -81,9 +96,7 @@ void Poller::poll_finished(const PlayerReply& reply, std::uint64_t now_ms, std::
       }
       return;
     case Kind::kRateLimited:
-      retry_after_s_ = std::clamp(reply.retry_after_s, kMinRetryAfterS, kMaxRetryAfterS);
-      retry_until_ms_ = now_ms + retry_after_s_ * kMsPerS;
-      settle(now_ms, std::max(kPollDelayMs, retry_after_s_ * kMsPerS));
+      settle(now_ms, std::max(kPollDelayMs, rate_limit(reply.retry_after_s, now_ms)));
       return;
     case Kind::kFailed:
       break;
@@ -95,7 +108,37 @@ void Poller::poll_failed(std::uint64_t now_ms, std::uint32_t random) {
   settle(now_ms, std::max<std::uint64_t>(kPollDelayMs, backoff_.next_delay_ms(random)));
 }
 
+void Poller::devices_sent(std::uint64_t /*now_ms*/) { devices_in_flight_ = true; }
+
+void Poller::devices_finished(const DevicesReply& reply, std::uint64_t now_ms,
+                              std::uint32_t random) {
+  switch (reply.kind) {
+    case DevicesReply::Kind::kDevices:
+      devices_backoff_.reset();
+      settle_devices(now_ms, kDevicesDelayMs);
+      if (!blocked()) {
+        store_discovered(reply);
+      }
+      return;
+    case DevicesReply::Kind::kRateLimited:
+      settle_devices(now_ms, std::max(kDevicesDelayMs, rate_limit(reply.retry_after_s, now_ms)));
+      return;
+    case DevicesReply::Kind::kFailed:
+      break;
+  }
+  devices_failed(now_ms, random);
+}
+
+void Poller::devices_failed(std::uint64_t now_ms, std::uint32_t random) {
+  settle_devices(now_ms,
+                 std::max<std::uint64_t>(kDevicesDelayMs, devices_backoff_.next_delay_ms(random)));
+}
+
 void Poller::authorization_expired() {
+  for (std::size_t i = 0; i < discovered_count_; ++i) {
+    clear_device(discovered_[i]);
+  }
+  discovered_count_ = 0;
   store(Status::kAuthExpired, nullptr, 0, nullptr, std::nullopt);
 }
 
@@ -103,9 +146,25 @@ bool Poller::blocked() const {
   return model_.status_ == Status::kUnprovisioned || model_.status_ == Status::kAuthExpired;
 }
 
+bool Poller::reading(std::uint64_t now_ms) const {
+  return has_reader_ && now_ms < last_read_ms_ + kReaderWindowMs;
+}
+
 void Poller::settle(std::uint64_t now_ms, std::uint64_t wait_ms) {
   in_flight_ = false;
   next_poll_ms_ = now_ms + wait_ms;
+}
+
+void Poller::settle_devices(std::uint64_t now_ms, std::uint64_t wait_ms) {
+  devices_in_flight_ = false;
+  next_devices_ms_ = now_ms + wait_ms;
+}
+
+std::uint64_t Poller::rate_limit(std::uint32_t retry_after_s, std::uint64_t now_ms) {
+  retry_after_s_ = std::clamp(retry_after_s, kMinRetryAfterS, kMaxRetryAfterS);
+  const std::uint64_t wait_ms = std::uint64_t{retry_after_s_} * kMsPerS;
+  retry_until_ms_ = now_ms + wait_ms;
+  return wait_ms;
 }
 
 void Poller::apply(const PlayerReply& reply) {
@@ -135,7 +194,12 @@ void Poller::store(Status status, const Track* track, std::uint32_t progress_ms,
     changed = true;
   }
   changed |= update(model_.progress_ms_, progress_ms);
-  changed |= store_device(device);
+  if (device == nullptr) {
+    player_device_.reset();
+  } else {
+    player_device_ = *device;
+  }
+  changed |= merge_devices();
   const bool active = device != nullptr && device->active;
   changed |= update_text(model_.active_device_id_, active ? device->id.view() : std::string_view());
   const Volume volume =
@@ -146,12 +210,47 @@ void Poller::store(Status status, const Track* track, std::uint32_t progress_ms,
   }
 }
 
-bool Poller::store_device(const Device* device) {
-  const std::size_t count = device != nullptr ? 1 : 0;
-  bool changed = model_.device_count_ != count;
-  if (device != nullptr) {
-    changed |= update(model_.devices_[0], *device);
+void Poller::store_discovered(const DevicesReply& reply) {
+  const std::size_t count = std::min(reply.count, discovered_.size());
+  for (std::size_t i = 0; i < count; ++i) {
+    discovered_[i] = reply.devices[i];
+    discovered_[i].active = false;  // Only the playback poll says which device is active.
   }
+  for (std::size_t i = count; i < discovered_count_; ++i) {
+    clear_device(discovered_[i]);
+  }
+  discovered_count_ = count;
+  if (merge_devices()) {
+    ++model_.seq_;
+  }
+}
+
+bool Poller::discovered_lists(std::string_view id) const {
+  for (std::size_t i = 0; i < discovered_count_; ++i) {
+    if (discovered_[i].id == id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The device poll's list, with the playback poll's device in place of the
+// entry with its ID, or first when none has it; the list is then cut to 16.
+// A device without an ID is never listed by the device poll, so the playback
+// poll's goes first.
+bool Poller::merge_devices() {
+  const Device* player = player_device_ ? &*player_device_ : nullptr;
+  const bool listed = player != nullptr && !player->id.empty() && discovered_lists(player->id.view());
+  std::size_t count = 0;
+  bool changed = false;
+  if (player != nullptr && !listed) {
+    changed |= update(model_.devices_[count++], *player);
+  }
+  for (std::size_t i = 0; i < discovered_count_ && count < model_.devices_.size(); ++i) {
+    const Device& entry = discovered_[i];
+    changed |= update(model_.devices_[count++], listed && entry.id == player->id ? *player : entry);
+  }
+  changed |= model_.device_count_ != count;
   for (std::size_t i = count; i < model_.device_count_; ++i) {
     clear_device(model_.devices_[i]);
   }

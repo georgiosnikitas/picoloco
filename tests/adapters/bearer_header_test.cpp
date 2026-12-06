@@ -1,8 +1,10 @@
-// The Authorization header line for Web API requests.
+// The Authorization header line for Web API requests, and the lines that
+// may follow it.
 
 #include "adapters/spotify/bearer_header.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <string>
 #include <string_view>
 
@@ -33,18 +35,47 @@ TEST(BearerHeaderTest, IsOneHeaderLineWithTheToken) {
   EXPECT_EQ(header.data(), buffer.data());
 }
 
-TEST(BearerHeaderTest, LongestTokenFitsExactly) {
+TEST(BearerHeaderTest, ExtraLinesFollowTheBearerLine) {
+  BearerHeader buffer{};
+  const std::string_view header =
+      build_bearer_header(token_of("fake-access-token-marker-1"), buffer, kJsonContentType);
+  EXPECT_EQ(header,
+            "Authorization: Bearer fake-access-token-marker-1\r\n"
+            "Content-Type: application/json\r\n");
+  EXPECT_EQ(header.data(), buffer.data());
+  EXPECT_TRUE(std::all_of(buffer.begin() + static_cast<std::ptrdiff_t>(header.size()), buffer.end(),
+                          [](char c) { return c == '\0'; }));
+}
+
+TEST(BearerHeaderTest, LongestTokenFitsExactlyWithTheJsonLine) {
   BearerHeader buffer{};
   const std::string token(AccessToken::kCapacity, 'x');
-  const std::string_view header = build_bearer_header(token_of(token), buffer);
+  const std::string_view header = build_bearer_header(token_of(token), buffer, kJsonContentType);
   EXPECT_EQ(header.size(), kBearerHeaderCapacity);
-  EXPECT_EQ(header, "Authorization: Bearer " + token + "\r\n");
+  EXPECT_EQ(header, "Authorization: Bearer " + token + "\r\n" + std::string(kJsonContentType));
+  EXPECT_EQ(build_bearer_header(token_of(token), buffer),
+            "Authorization: Bearer " + token + "\r\n");
+}
+
+TEST(BearerHeaderTest, ExtraLinesThatDoNotFitGiveNoHeaderAndAZeroedBuffer) {
+  BearerHeader buffer{};
+  const std::string token(AccessToken::kCapacity, 'x');
+  const std::string lines = std::string(kJsonContentType) + "X: y\r\n";
+  EXPECT_TRUE(build_bearer_header(token_of(token), buffer, lines).empty());
+  EXPECT_TRUE(all_zero(buffer));
 }
 
 TEST(BearerHeaderTest, EmptyTokenGivesNoHeaderAndAZeroedBuffer) {
   BearerHeader buffer{};
   ASSERT_FALSE(build_bearer_header(token_of("fake-access-token-marker-1"), buffer).empty());
   EXPECT_TRUE(build_bearer_header(AccessToken{}, buffer).empty());
+  EXPECT_TRUE(all_zero(buffer));
+
+  // With extra lines too: they never go out without the bearer line.
+  ASSERT_FALSE(
+      build_bearer_header(token_of("fake-access-token-marker-1"), buffer, kJsonContentType)
+          .empty());
+  EXPECT_TRUE(build_bearer_header(AccessToken{}, buffer, kJsonContentType).empty());
   EXPECT_TRUE(all_zero(buffer));
 }
 

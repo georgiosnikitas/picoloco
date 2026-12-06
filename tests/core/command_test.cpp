@@ -1,9 +1,12 @@
 #include "core/command.hpp"
 
+#include <initializer_list>
 #include <optional>
+#include <string_view>
 
 #include <gtest/gtest.h>
 
+#include "core/devices_reply.hpp"
 #include "core/playback_model.hpp"
 #include "core/player_reply.hpp"
 #include "core/poller.hpp"
@@ -126,6 +129,85 @@ TEST(CommandTest, ActiveDeviceIsTheFirstDeviceWithActive) {
   poller.poll_finished(reply, 2500, 0);
   ASSERT_NE(active_device(model), nullptr);
   EXPECT_EQ(active_device(model), &model.devices()[0]);
+}
+
+// A model listing `devices` from a device poll, with nothing playing.
+void list_devices(Poller& poller, std::initializer_list<Device> devices) {
+  DevicesReply reply;
+  reply.kind = DevicesReply::Kind::kDevices;
+  for (const Device& listed : devices) {
+    reply.devices[reply.count++] = listed;
+  }
+  poller.state_read(0);
+  poller.devices_sent(0);
+  poller.devices_finished(reply, 0, 0);
+}
+
+Device named(std::string_view id, bool restricted = false) {
+  Device result;
+  EXPECT_TRUE(result.id.assign(id));
+  EXPECT_TRUE(result.name.assign("Placeholder Speaker"));
+  result.restricted = restricted;
+  return result;
+}
+
+TEST(CommandTest, FindDeviceMatchesTheExactIdOfAListedDevice) {
+  PlaybackModel model;
+  Poller poller(model, Status::kStarting);
+  list_devices(poller, {named("device-a"), named("device-b", true)});
+  ASSERT_EQ(model.devices().size(), 2U);
+  EXPECT_EQ(find_device(model, "device-a"), &model.devices()[0]);
+  EXPECT_EQ(find_device(model, "device-b"), &model.devices()[1]);
+  for (const std::string_view id : {"device", "device-a ", "DEVICE-A", "device-c"}) {
+    EXPECT_EQ(find_device(model, id), nullptr) << id;
+  }
+  EXPECT_EQ(find_device(model, std::string_view("device-a\0", 9)), nullptr);
+}
+
+TEST(CommandTest, FindDeviceNeverMatchesAnEmptyId) {
+  PlaybackModel model;
+  Poller poller(model, Status::kStarting);
+  EXPECT_EQ(find_device(model, ""), nullptr);
+
+  // The playback poll lists an active device without an ID.
+  PlayerReply reply;
+  reply.kind = PlayerReply::Kind::kPlayback;
+  reply.device = device(true, false);
+  reply.device->id.clear();
+  poller.state_read(0);
+  poller.poll_sent(0);
+  poller.poll_finished(reply, 0, 0);
+  ASSERT_EQ(model.devices().size(), 1U);
+  ASSERT_TRUE(model.devices()[0].id.empty());
+  EXPECT_EQ(find_device(model, ""), nullptr);
+}
+
+TEST(CommandTest, DeviceStatusesThatAreNotReadyRejectWhateverTheTarget) {
+  const Device usable = named("device-a");
+  const Device restricted = named("device-b", true);
+  for (const Device* target : {&usable, &restricted, static_cast<const Device*>(nullptr)}) {
+    EXPECT_EQ(check_device(Status::kUnprovisioned, target), ApiError::kUnprovisioned);
+    EXPECT_EQ(check_device(Status::kAuthExpired, target), ApiError::kAuthExpired);
+    EXPECT_EQ(check_device(Status::kStarting, target), ApiError::kStarting);
+    EXPECT_EQ(check_device(Status::kOffline, target), ApiError::kOffline);
+    EXPECT_EQ(check_device(Status::kRateLimited, target), ApiError::kRateLimited);
+  }
+}
+
+TEST(CommandTest, OtherStatusesAcceptAListedTargetThatIsNotRestricted) {
+  const Device usable = named("device-a");
+  const Device restricted = named("device-b", true);
+  Device active = named("device-c");
+  active.active = true;
+  for (const Status status : {Status::kIdle, Status::kNoActiveDevice, Status::kSpotifyUnavailable,
+                              Status::kPaused, Status::kPlaying}) {
+    SCOPED_TRACE(to_string(status));
+    EXPECT_EQ(check_device(status, &usable), std::nullopt);
+    EXPECT_EQ(check_device(status, &active), std::nullopt) << "already active still passes";
+    EXPECT_EQ(check_device(status, nullptr), ApiError::kNoActiveDevice) << "unknown";
+    EXPECT_EQ(check_device(status, &restricted), ApiError::kRestrictedDevice);
+  }
+  static_assert(kStatusCount == 10);  // Five statuses here, and five in the test before.
 }
 
 }  // namespace

@@ -3,10 +3,12 @@
 #include <cstdint>
 
 #include "adapters/spotify/bearer_header.hpp"
+#include "adapters/spotify/player_endpoint.hpp"
 #include "adapters/spotify/token_endpoint.hpp"
 #include "adapters/spotify/upstream_sender.hpp"
 #include "core/command.hpp"
 #include "core/command_queue.hpp"
+#include "core/devices_reply.hpp"
 #include "core/player_reply.hpp"
 #include "core/poller.hpp"
 #include "core/token_manager.hpp"
@@ -21,17 +23,19 @@ namespace picoloco::adapters::spotify {
 // Acts on the decisions of core::UpstreamScheduler, core::TokenManager,
 // core::CommandQueue and core::Poller (AD-4, AD-6, AD-3), and is the only
 // code that sends upstream. It sends the token renewal when the scheduler
-// says kRefresh, the oldest queued command when it says kCommand, the
-// playback poll when it says kPoll, and whichever request it holds when it
-// says kReplay. A command is revalidated against the model before its first
-// send and fails, unsent, once it has waited 5 s since its acceptance, even
-// while held for its replay; a command Spotify accepts makes a poll due at
-// once. It finishes each request from the sender's callback, by what is in
-// flight, saves a rotated refresh token from the main loop, and prints one
-// fixed line per outcome that needs one: never a token, the client ID or a
-// body. The sender keeps it as the listener of each accepted request, so it
-// must outlive the manager's connections. It holds the request secrets and
-// the parsed reply, so it belongs in static storage.
+// says kRefresh, the oldest queued command when it says kCommand, the poll
+// the poller says is next, the device poll before the playback poll, when it
+// says kPoll, and whichever request it holds when it says kReplay. A command
+// is revalidated against the model before its first send and fails, unsent,
+// once it has waited 5 s since its acceptance, even while held for its
+// replay; a device command is sent as a transfer to its target. A command
+// Spotify accepts makes both polls due at once. It finishes each request from
+// the sender's callback, by what is in flight, saves a rotated refresh token
+// from the main loop, and prints one fixed line per outcome that needs one:
+// never a token, the client ID or a body. The sender keeps it as the
+// listener of each accepted request, so it must outlive the manager's
+// connections. It holds the request secrets, the transfer body and the
+// parsed replies, so it belongs in static storage.
 class UpstreamDispatcher final : public UpstreamSender::Listener {
  public:
   // `store` supplies the client ID.
@@ -52,19 +56,22 @@ class UpstreamDispatcher final : public UpstreamSender::Listener {
   void on_failure(UpstreamSender::Failure failure) override;
 
  private:
-  enum class InFlight : std::uint8_t { kNone, kRefresh, kPoll, kCommand };
+  enum class InFlight : std::uint8_t { kNone, kRefresh, kPoll, kDevices, kCommand };
 
   void save_if_due();
   void expire_commands(std::uint64_t now_ms);
   void send_refresh(std::uint64_t now_ms);
   void send_poll(std::uint64_t now_ms, bool replay);
+  void send_devices(std::uint64_t now_ms, bool replay);
   void send_command(bool replay);
   void finish_refresh(const core::TokenManager::Reply& reply, int http_status);
   void finish_poll(const mg_http_message& response);
+  void finish_devices(const mg_http_message& response);
   void finish_command(const mg_http_message& response);
   void settle_renewal(core::TokenManager::Renewal renewal, std::uint64_t now_ms);
   void fail_refresh(const char* reason);
   void fail_poll(const char* reason);
+  void fail_devices(const char* reason);
   // Ends the command in flight, or held, as failed with `error`.
   void fail_command(core::ApiError error, const char* reason);
   // Fails the oldest queued command with `error` without sending it.
@@ -79,14 +86,17 @@ class UpstreamDispatcher final : public UpstreamSender::Listener {
   ports::ConfigWriter& writer_;
   const ports::Clock& clock_;
   InFlight in_flight_ = InFlight::kNone;
-  // What the scheduler holds for a replay after a 401: kNone, kPoll or
-  // kCommand.
+  // What the scheduler holds for a replay after a 401: kNone, kPoll,
+  // kDevices or kCommand.
   InFlight held_ = InFlight::kNone;
   // Hold the secrets of a request only until send() has copied it.
   RefreshBody body_{};
   BearerHeader header_{};
-  // Refilled in place for each poll reply.
+  // The body of the last transfer.
+  TransferBody transfer_body_{};
+  // Refilled in place for each poll reply of its kind.
   core::PlayerReply reply_;
+  core::DevicesReply devices_reply_;
 };
 
 }  // namespace picoloco::adapters::spotify

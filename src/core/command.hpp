@@ -164,4 +164,16 @@ std::optional<ApiError> check_transport(Status status, const PlaybackModel::Devi
 // it must not be restricted.
 std::optional<ApiError> check_transport_target(const PlaybackModel::Device* active);
 
+// The listed device whose ID is exactly `id`, or nullptr for an empty `id`
+// or when none has it.
+const PlaybackModel::Device* find_device(const PlaybackModel& model, std::string_view id);
+
+// Whether a device command for `target`, the listed device it names or
+// nullptr, may be accepted against the cached model (AD-4, AD-5): none for
+// yes, else why not. A status that is not ready or is rate limited answers
+// as for transport, and every other status passes, no_active_device
+// included; then check_transport_target(target) decides. A target that is
+// already active passes too.
+std::optional<ApiError> check_device(Status status, const PlaybackModel::Device* target);
+
 }  // namespace picoloco::core

@@ -1,0 +1,184 @@
+{
+  "devices": [
+    {
+      "id": "0000000000000000000000000000000000000101",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 01",
+      "supports_volume": true,
+      "type": "Computer",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000102",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 02",
+      "supports_volume": true,
+      "type": "Smartphone",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000103",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 03",
+      "supports_volume": true,
+      "type": "Speaker",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000104",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 04",
+      "supports_volume": true,
+      "type": "TV",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000105",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 05",
+      "supports_volume": true,
+      "type": "AVR",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000106",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 06",
+      "supports_volume": true,
+      "type": "CastAudio",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000107",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 07",
+      "supports_volume": true,
+      "type": "Computer",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000108",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 08",
+      "supports_volume": true,
+      "type": "Smartphone",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000109",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 09",
+      "supports_volume": true,
+      "type": "Speaker",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000110",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 10",
+      "supports_volume": true,
+      "type": "TV",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000111",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 11",
+      "supports_volume": true,
+      "type": "AVR",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000112",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 12",
+      "supports_volume": true,
+      "type": "CastAudio",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000113",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 13",
+      "supports_volume": true,
+      "type": "Computer",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000114",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 14",
+      "supports_volume": true,
+      "type": "Smartphone",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000115",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 15",
+      "supports_volume": true,
+      "type": "Speaker",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000116",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 16",
+      "supports_volume": true,
+      "type": "TV",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000117",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 17",
+      "supports_volume": true,
+      "type": "AVR",
+      "volume_percent": 50
+    },
+    {
+      "id": "0000000000000000000000000000000000000118",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device 18",
+      "supports_volume": true,
+      "type": "CastAudio",
+      "volume_percent": 50
+    }
+  ]
+}

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <string_view>
 
 #include "adapters/http/api_error.hpp"
 #include "adapters/http/state_json.hpp"
@@ -111,6 +112,9 @@ void ConsoleServer::answer(mg_connection* c, mg_http_message& request) {
     mg_http_reply(c, kOk, kJsonHeaders, "%M", print_state_json, &state);
   } else if (transport && mg_strcmp(request.method, mg_str("POST")) == 0) {
     queue_transport(c, *transport);
+  } else if (mg_strcmp(request.uri, mg_str("/api/device")) == 0 &&
+             mg_strcmp(request.method, mg_str("POST")) == 0) {
+    queue_device(c, request);
   } else {
     mg_http_serve_opts opts{};
     opts.root_dir = kWebRoot;
@@ -133,6 +137,30 @@ void ConsoleServer::queue_transport(mg_connection* c, core::CommandKind kind) {
     return;
   }
   const core::CommandQueue::Accepted accepted = commands_.enqueue(kind, clock_.now_ms());
+  mg_http_reply(c, kAccepted, kJsonHeaders, "{\"v\":1,\"command_id\":%lu}",
+                static_cast<unsigned long>(accepted.id));
+}
+
+// Reads the target from the query and validates it against the cached model,
+// in AD-5's order; the body is ignored. Only the dispatcher ever sends the
+// command.
+void ConsoleServer::queue_device(mg_connection* c, const mg_http_message& request) {
+  std::array<char, core::PlaybackModel::kDeviceIdCapacity + 1> id{};
+  // At most 0 for a missing, empty, undecodable or over-long value. The
+  // length counts any decoded NUL, which then matches no device.
+  const int length = mg_http_get_var(&request.query, "id", id.data(), id.size());
+  if (length <= 0) {
+    reply_error(c, core::ApiError::kBadRequest, 0);
+    return;
+  }
+  const std::string_view target(id.data(), static_cast<std::size_t>(length));
+  const std::optional<core::ApiError> refused =
+      core::check_device(model_.status(), core::find_device(model_, target));
+  if (refused) {
+    reply_error(c, *refused, model_.retry_after_s());
+    return;
+  }
+  const core::CommandQueue::Accepted accepted = commands_.enqueue_device(target, clock_.now_ms());
   mg_http_reply(c, kAccepted, kJsonHeaders, "{\"v\":1,\"command_id\":%lu}",
                 static_cast<unsigned long>(accepted.id));
 }

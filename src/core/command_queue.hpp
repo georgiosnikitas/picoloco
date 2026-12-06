@@ -4,8 +4,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 #include "core/command.hpp"
+#include "core/fixed_string.hpp"
+#include "core/playback_model.hpp"
 
 namespace picoloco::core {
 
@@ -13,9 +16,10 @@ namespace picoloco::core {
 // wins, and one that was sent is never cancelled. Each class keeps its latest
 // command, the queued one whenever one is queued, until a newer one replaces
 // it; the command in flight is kept apart, so a newer one can wait behind
-// it. IDs come from one counter for every class and start at 1 each boot. It
-// decides nothing about sending: the dispatcher asks it what is next and
-// reports each outcome. It lives in static storage.
+// it. A device command carries its target's ID with it. IDs come from one
+// counter for every class and start at 1 each boot. It decides nothing about
+// sending: the dispatcher asks it what is next and reports each outcome. It
+// lives in static storage.
 class CommandQueue {
  public:
   // A command not sent within this long of its acceptance fails with
@@ -29,6 +33,8 @@ class CommandQueue {
     // Set once it failed.
     std::optional<ApiError> error;
     std::uint64_t accepted_ms = 0;
+    // A device command's target; empty for every other kind.
+    FixedString<PlaybackModel::kDeviceIdCapacity> device_id;
   };
 
   struct Accepted {
@@ -46,6 +52,9 @@ class CommandQueue {
   // queued command of that class is dropped unsent and reported as
   // Accepted::superseded_id; one in flight finishes all the same.
   Accepted enqueue(CommandKind kind, std::uint64_t now_ms);
+
+  // enqueue() for a device command that moves playback to `device_id`.
+  Accepted enqueue_device(std::string_view device_id, std::uint64_t now_ms);
 
   // The latest command of `command_class`, or nullptr before its first.
   const Command* latest(CommandClass command_class) const;

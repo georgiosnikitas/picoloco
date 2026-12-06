@@ -1,4 +1,4 @@
-// The console's browser rows (stories 1.6 and 1.7), run by ctest as
+// The console's browser rows (stories 1.6, 1.7 and 1.8), run by ctest as
 // `web_console` with `node --test`. The console runs against a small fake
 // DOM, fake timers and a fake fetch, so no browser is needed.
 
@@ -8,6 +8,23 @@ import test from "node:test";
 
 import { FETCH_TIMEOUT_MS, POLL_DELAY_MS, STATE_URL, TICK_MS, TOAST_MS, createConsole, fetchSnapshot } from "../../web/app.mjs";
 import { DEFAULT_AMBIENT_RGB, DESIGNS, coverDataUri, coverKey, coverSvg, designFor, fnv1a32 } from "../../web/cover.mjs";
+import {
+  DEVICE_COPY,
+  DEVICE_ICONS,
+  LOCK_ICON,
+  canSelect,
+  cardView,
+  countText,
+  deviceIcon,
+  deviceOutcomeOf,
+  deviceUrl,
+  gridState,
+  playingOnText,
+  restrictedText,
+  switchFailedText,
+  switchingText,
+  unconfirmedText,
+} from "../../web/devices.mjs";
 import { elapsedMs, formatClock, progressView, spokenClock } from "../../web/progress.mjs";
 import { COPY, activeDevice, viewOf } from "../../web/snapshot.mjs";
 import {
@@ -23,6 +40,7 @@ import {
   outcomeOf,
   playPauseFace,
   playPauseKind,
+  postCommand,
   sendCommand,
   shortcutFor,
   showsChange,
@@ -49,6 +67,9 @@ const ELEMENT_IDS = [
   "btnPlayPause",
   "btnNext",
   "failureNote",
+  "deviceCountBadge",
+  "deviceGrid",
+  "deviceState",
   "hwToast",
   "toastLed",
   "toastText",
@@ -58,11 +79,16 @@ const KEY_IDS = ["btnPrev", "btnPlayPause", "btnNext"];
 class FakeElement {
   constructor(classes = [], tagName = "DIV") {
     this.tagName = tagName;
+    this.id = "";
+    this.type = "";
     this.textContent = "";
+    this.innerHTML = "";
     this.className = "";
     this.disabled = false;
     this.hidden = false;
     this.isContentEditable = false;
+    this.children = [];
+    this.parentElement = null;
     this.listeners = new Map();
     this.classes = new Set(classes);
     this.classList = {
@@ -95,6 +121,47 @@ class FakeElement {
 
   removeAttribute(name) {
     this.attributes.delete(name);
+  }
+
+  hasAttribute(name) {
+    return this.attributes.has(name);
+  }
+
+  append(...nodes) {
+    for (const node of nodes) {
+      node.parentElement = this;
+      this.children.push(node);
+    }
+  }
+
+  // As in a browser, focus inside a removed child goes back to the body.
+  replaceChildren(...nodes) {
+    const doc = this.ownerDocument;
+    for (const child of this.children) {
+      if (doc && child.contains(doc.activeElement)) {
+        doc.activeElement = doc.body;
+      }
+      child.parentElement = null;
+    }
+    this.children = [];
+    this.append(...nodes);
+  }
+
+  contains(node) {
+    for (let current = node; current; current = current.parentElement) {
+      if (current === this) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // The element itself and every descendant, depth first.
+  *walk() {
+    yield this;
+    for (const child of this.children) {
+      yield* child.walk();
+    }
   }
 
   addEventListener(type, listener) {
@@ -140,6 +207,7 @@ function fakeDocument() {
     elements.get(id).disabled = true;
   }
   elements.get("failureNote").hidden = true;
+  elements.get("deviceState").textContent = "Looking for devices…";
   const root = new FakeElement([], "HTML");
   const body = new FakeElement([], "BODY");
   const doc = {
@@ -147,6 +215,11 @@ function fakeDocument() {
     body,
     activeElement: body,
     getElementById: (id) => elements.get(id) ?? null,
+    createElement: (tag) => {
+      const element = new FakeElement([], tag.toUpperCase());
+      element.ownerDocument = doc;
+      return element;
+    },
     addEventListener: (type, listener) => root.addEventListener(type, listener),
     el: Object.fromEntries(elements),
     // Dispatches a keydown at the document and returns the event, to check
@@ -1246,6 +1319,507 @@ test("sendCommand answers an id only for a v1 202 with an integer command_id", a
   assert.ok(env.timeouts.filter((timer) => timer.ms === COMMAND_TIMEOUT_MS).every((timer) => timer.cleared));
 });
 
+// --- Devices ------------------------------------------------------------------
+
+const SPEAKER = snapshot().devices[0];
+const PHONE = { id: "device-2", name: "Placeholder Phone", type: "Smartphone", active: false, restricted: false, supports_volume: false };
+const KITCHEN = { id: "device-3", name: "Kitchen Speaker", type: "Speaker", active: false, restricted: true, supports_volume: false };
+// The playing speaker, then the phone, then the restricted kitchen speaker.
+const LISTED = snapshot({ devices: [SPEAKER, PHONE, KITCHEN] });
+const NO_ACTIVE_DEVICE = "Spotify has no active device.";
+
+function cards(el) {
+  return el.deviceGrid.children;
+}
+
+// What a card shows and says about itself.
+function face(card) {
+  const [icon, info, led, lock] = card.children;
+  const [name, meta] = info.children;
+  return {
+    icon: icon.innerHTML,
+    name: name.textContent,
+    meta: meta.textContent,
+    led: led.hidden ? null : led.className,
+    lock: !lock.hidden,
+    pressed: card.getAttribute("aria-pressed"),
+    busy: card.getAttribute("aria-busy"),
+    disabled: card.disabled,
+  };
+}
+
+function metaOf(card) {
+  return face(card).meta;
+}
+
+// A snapshot of `overrides` whose device command is `id` in `state`.
+function withTransfer(overrides, id, state, error = null) {
+  return snapshot({
+    devices: [SPEAKER, PHONE, KITCHEN],
+    ...overrides,
+    commands: { transport: null, volume: null, device: { id, kind: "device", state, error } },
+  });
+}
+
+// PHONE active instead of SPEAKER.
+const ON_PHONE = { devices: [{ ...SPEAKER, active: false }, { ...PHONE, active: true }, KITCHEN], active_device_id: PHONE.id };
+
+function deviceRequests(env) {
+  return env.requests.filter((request) => request.url.startsWith("/api/device"));
+}
+
+// A started console showing LISTED whose tap on the phone was accepted as
+// command `id`.
+async function transferring(id = 1) {
+  const console = await started(LISTED);
+  console.env.repliesTo(deviceUrl(PHONE.id)).push(accepts(id));
+  cards(console.el)[1].click();
+  await flush();
+  return console;
+}
+
+test("the Devices card says Looking for devices… before the first snapshot and while starting", async () => {
+  const doc = fakeDocument();
+  const env = fakeEnv();
+  env.replies.push(hangs());
+  createConsole(doc, env).start();
+  for (const el of [doc.el, (await started(snapshot({ status: "starting", devices: [SPEAKER] }))).el]) {
+    assert.equal(el.deviceState.textContent, "Looking for devices…");
+    assert.equal(el.deviceState.hidden, false);
+    assert.equal(el.deviceCountBadge.textContent, "");
+    assert.equal(cards(el).length, 0);
+  }
+});
+
+test("with no devices the card says how to find one and the badge says 0 available", async () => {
+  const { el, env } = await started(IDLE);
+  assert.equal(el.deviceState.textContent, "No devices found — open Spotify on your phone, computer, or speaker.");
+  assert.equal(el.deviceState.hidden, false);
+  assert.equal(el.deviceCountBadge.textContent, "0 available");
+  assert.equal(cards(el).length, 0);
+
+  // Cards that were shown go when the devices do.
+  env.replies.push(answers(LISTED));
+  await nextPoll(env);
+  assert.equal(cards(el).length, 3);
+  env.replies.push(answers(IDLE));
+  await nextPoll(env);
+  assert.equal(cards(el).length, 0);
+  assert.equal(el.deviceState.hidden, false);
+});
+
+test("each device gets a card in snapshot order with its icon, name, meta and LED or lock", async () => {
+  const { el } = await started(LISTED);
+  assert.equal(el.deviceState.hidden, true);
+  assert.equal(el.deviceCountBadge.textContent, "3 available");
+  assert.equal(cards(el).length, 3);
+  for (const card of cards(el)) {
+    assert.equal(card.tagName, "BUTTON");
+    assert.equal(card.type, "button");
+    assert.equal(card.className, "device-card");
+  }
+  assert.deepEqual(cards(el).map(face), [
+    { icon: DEVICE_ICONS.speaker, name: "Placeholder Speaker", meta: "Active", led: "led led-green", lock: false, pressed: "true", busy: null, disabled: false },
+    { icon: DEVICE_ICONS.phone, name: "Placeholder Phone", meta: "Smartphone", led: "led led-off", lock: false, pressed: "false", busy: null, disabled: false },
+    { icon: DEVICE_ICONS.speaker, name: "Kitchen Speaker", meta: "Restricted", led: null, lock: true, pressed: "false", busy: null, disabled: false },
+  ]);
+  const [, info, led, lock] = cards(el)[2].children;
+  assert.equal(lock.innerHTML, LOCK_ICON);
+  assert.equal(lock.getAttribute("aria-hidden"), "true");
+  assert.equal(led.getAttribute("aria-hidden"), "true");
+  assert.equal(cards(el)[2].children[0].getAttribute("aria-hidden"), "true");
+  assert.equal(info.children[0].className, "device-name");
+  assert.equal(info.children[1].className, "device-meta");
+});
+
+test("a restricted card is aria-disabled and described by its Restricted meta line", async () => {
+  const { el } = await started(LISTED);
+  const kitchen = cards(el)[2];
+  assert.equal(kitchen.getAttribute("aria-disabled"), "true");
+  const describedBy = kitchen.getAttribute("aria-describedby");
+  assert.ok(describedBy, "the card has a description");
+  const description = [...kitchen.walk()].filter((part) => part.id === describedBy);
+  assert.equal(description.length, 1);
+  assert.equal(description[0].textContent, "Restricted");
+  // Ids are unique, and only a restricted card has the two attributes.
+  const ids = cards(el).map((card) => card.children[1].children[1].id);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const card of cards(el).slice(0, 2)) {
+    assert.equal(card.hasAttribute("aria-disabled"), false);
+    assert.equal(card.hasAttribute("aria-describedby"), false);
+  }
+});
+
+test("each type gets its icon, in any case, and anything else is a speaker", () => {
+  const expected = {
+    Computer: "computer",
+    computer: "computer",
+    Smartphone: "phone",
+    TV: "tv",
+    AVR: "avr",
+    CastAudio: "cast",
+    CastVideo: "cast",
+    castaudio: "cast",
+    Speaker: "speaker",
+    Tablet: "speaker",
+    GameConsole: "speaker",
+    "": "speaker",
+  };
+  for (const [type, icon] of Object.entries(expected)) {
+    assert.equal(deviceIcon(type), icon, type);
+  }
+  assert.equal(deviceIcon(undefined), "speaker");
+  assert.equal(deviceIcon(7), "speaker");
+  assert.deepEqual(Object.keys(DEVICE_ICONS).sort(), ["avr", "cast", "computer", "phone", "speaker", "tv"]);
+  for (const svg of [...Object.values(DEVICE_ICONS), LOCK_ICON]) {
+    assert.match(svg, /^<svg [^>]*viewBox="0 0 24 24"[^>]*>.*<\/svg>$/);
+  }
+});
+
+test("cards are disabled unless the status lets a device be picked, and without an ID unless active", async () => {
+  const selectable = ["idle", "no_active_device", "paused", "playing", "spotify_unavailable"];
+  for (const status of [...selectable, "offline", "rate_limited", "auth_expired", "unprovisioned"]) {
+    const { el } = await started(snapshot({ status, devices: [SPEAKER, PHONE, KITCHEN] }));
+    const enabled = selectable.includes(status);
+    assert.deepEqual(cards(el).map((card) => card.disabled), [!enabled, !enabled, !enabled], status);
+    assert.equal(canSelect(snapshot({ status })), enabled, status);
+  }
+  assert.equal(canSelect(null), false);
+
+  const noId = { ...PHONE, id: "" };
+  const { el } = await started(snapshot({ devices: [{ ...SPEAKER, id: "" }, noId] }));
+  assert.deepEqual(cards(el).map((card) => card.disabled), [false, true], "only the active one is enabled");
+});
+
+test("a tap on a restricted card only says it can't be controlled", async () => {
+  const { el, env } = await started(LISTED);
+  cards(el)[2].click(1);
+  assert.deepEqual(toast(el), { text: "Kitchen Speaker can't be controlled from here.", led: "led led-mauve", visible: true });
+  assert.deepEqual(deviceRequests(env), []);
+  assert.deepEqual(cards(el).map(face).map((card) => card.pressed), ["true", "false", "false"]);
+  assert.equal(face(cards(el)[2]).busy, null);
+});
+
+test("a tap on the active card, the pending target or a disabled card does nothing", async () => {
+  const { el, env } = await started(LISTED);
+  const before = toast(el);
+  cards(el)[0].click();
+  assert.deepEqual(toast(el), before);
+  assert.deepEqual(deviceRequests(env), []);
+
+  env.repliesTo(deviceUrl(PHONE.id)).push(hangs());
+  cards(el)[1].click();
+  const switching = toast(el);
+  assert.equal(deviceRequests(env).length, 1);
+  cards(el)[1].click();
+  assert.equal(deviceRequests(env).length, 1, "the pending target again");
+  assert.deepEqual(toast(el), switching);
+
+  const offline = await started(snapshot({ status: "offline", devices: [SPEAKER, PHONE, KITCHEN] }));
+  for (const card of cards(offline.el)) {
+    card.click();
+  }
+  assert.deepEqual(deviceRequests(offline.env), []);
+  assert.equal(offline.el.toastText.textContent, "");
+});
+
+test("a tap marks the card Connecting…, says Switching to <name>… and posts the transfer", async () => {
+  const { el, env } = await started(LISTED);
+  env.repliesTo(deviceUrl(PHONE.id)).push(hangs());
+  cards(el)[1].click();
+  const request = deviceRequests(env)[0];
+  assert.equal(request.url, "/api/device?id=device-2");
+  assert.equal(request.options.method, "POST");
+  assert.equal(request.options.cache, "no-store");
+  assert.deepEqual(face(cards(el)[1]), {
+    icon: DEVICE_ICONS.phone,
+    name: "Placeholder Phone",
+    meta: "Connecting…",
+    led: "led led-peach",
+    lock: false,
+    pressed: "false",
+    busy: "true",
+    disabled: false,
+  });
+  assert.equal(face(cards(el)[0]).meta, "Active", "the active card stays Active");
+  assert.deepEqual(toast(el), { text: "Switching to Placeholder Phone…", led: "led led-peach", visible: true });
+
+  // Without an answer within 5 s the POST is abandoned and the tap fails.
+  await fire(env, COMMAND_TIMEOUT_MS);
+  assert.ok(request.options.signal.aborted);
+  assert.deepEqual(toast(el), { text: "Couldn't switch to Placeholder Phone — PicoLoco didn't answer.", led: "led led-red", visible: true });
+  assert.equal(metaOf(cards(el)[1]), "Smartphone");
+});
+
+test("the transfer's ID is URL-encoded", async () => {
+  const odd = { ...PHONE, id: "a b/c?d&e=f#g\"h" };
+  assert.equal(deviceUrl(odd.id), "/api/device?id=a%20b%2Fc%3Fd%26e%3Df%23g%22h");
+  const { el, env } = await started(snapshot({ devices: [SPEAKER, odd] }));
+  env.repliesTo(deviceUrl(odd.id)).push(hangs());
+  cards(el)[1].click();
+  assert.equal(deviceRequests(env)[0].url, "/api/device?id=a%20b%2Fc%3Fd%26e%3Df%23g%22h");
+});
+
+test("an accepted transfer asks for a read at once and keeps waiting", async () => {
+  const { el, env } = await transferring(1);
+  assert.equal(pendingPolls(env).length, 0, "the 2.5 s read was replaced");
+  assert.equal(liveTimers(env, 0).length, 1);
+  assert.equal(liveTimers(env, COMMAND_TIMEOUT_MS).length, 0, "the POST's timeout was cleared");
+  assert.equal(toast(el).text, "Switching to Placeholder Phone…");
+  env.replies.push(answers(withTransfer({}, 1, "sent")));
+  await fire(env, 0);
+  assert.equal(metaOf(cards(el)[1]), "Connecting…");
+  assert.equal(face(cards(el)[0]).pressed, "true");
+});
+
+test("a snapshot with its command done and the target active confirms Playing on <name>", async () => {
+  const { el, env } = await transferring(1);
+  const renamed = { ...ON_PHONE, devices: [ON_PHONE.devices[0], { ...ON_PHONE.devices[1], name: "Phone, Renamed" }, KITCHEN] };
+  env.replies.push(answers(withTransfer(renamed, 1, "done")));
+  await fire(env, 0);
+  assert.deepEqual(toast(el), { text: "Playing on Phone, Renamed", led: "led led-green", visible: true });
+  assert.deepEqual(face(cards(el)[1]), {
+    icon: DEVICE_ICONS.phone,
+    name: "Phone, Renamed",
+    meta: "Active",
+    led: "led led-green",
+    lock: false,
+    pressed: "true",
+    busy: null,
+    disabled: false,
+  });
+  assert.equal(face(cards(el)[0]).pressed, "false");
+  assert.equal(el.activeDeviceLabel.textContent, "Phone, Renamed");
+  assert.equal(liveTimers(env, UNCONFIRMED_MS).length, 0);
+});
+
+test("done while another device is still active keeps waiting, and the prior device stays Active", async () => {
+  const { el, env } = await transferring(1);
+  env.replies.push(answers(withTransfer({}, 1, "done")));
+  await fire(env, 0);
+  assert.equal(metaOf(cards(el)[1]), "Connecting…");
+  assert.equal(face(cards(el)[1]).busy, "true");
+  assert.equal(face(cards(el)[0]).meta, "Active");
+  assert.equal(face(cards(el)[0]).pressed, "true");
+  assert.equal(el.activeDeviceLabel.textContent, "Placeholder Speaker");
+  assert.equal(toast(el).text, "Switching to Placeholder Phone…");
+});
+
+test("a snapshot showing the transfer failed says why and the card reverts", async () => {
+  const { el, env } = await transferring(4);
+  env.replies.push(answers(withTransfer({}, 4, "failed", { code: "NO_ACTIVE_DEVICE", message: NO_ACTIVE_DEVICE })));
+  await fire(env, 0);
+  assert.deepEqual(toast(el), { text: `Couldn't switch to Placeholder Phone — ${NO_ACTIVE_DEVICE}`, led: "led led-red", visible: true });
+  assert.equal(metaOf(cards(el)[1]), "Smartphone");
+  assert.equal(face(cards(el)[1]).busy, null);
+  assert.equal(face(cards(el)[1]).led, "led led-off");
+  assert.equal(liveTimers(env, UNCONFIRMED_MS).length, 0);
+  assert.equal(note(el), null, "the transport failure note is not touched");
+});
+
+test("a refused transfer fails at once with the Pico's message, or PicoLoco didn't answer", async () => {
+  const restricted = refuses(409, "RESTRICTED_DEVICE", RESTRICTED);
+  const replies = [
+    [restricted, `Couldn't switch to Placeholder Phone — ${RESTRICTED}`],
+    [refuses(404, "NO_ACTIVE_DEVICE", NO_ACTIVE_DEVICE), `Couldn't switch to Placeholder Phone — ${NO_ACTIVE_DEVICE}`],
+    [rejects(), "Couldn't switch to Placeholder Phone — PicoLoco didn't answer."],
+    [failsWith(500), "Couldn't switch to Placeholder Phone — PicoLoco didn't answer."],
+    [() => Promise.resolve({ status: 200, json: () => Promise.resolve({ v: 1, command_id: 3 }) }), "Couldn't switch to Placeholder Phone — PicoLoco didn't answer."],
+  ];
+  for (const [reply, text] of replies) {
+    const { el, env } = await started(LISTED);
+    env.repliesTo(deviceUrl(PHONE.id)).push(reply);
+    cards(el)[1].click();
+    await flush();
+    assert.deepEqual(toast(el), { text, led: "led led-red", visible: true });
+    assert.equal(metaOf(cards(el)[1]), "Smartphone");
+    assert.equal(face(cards(el)[1]).busy, null);
+    assert.equal(liveTimers(env, UNCONFIRMED_MS).length, 0);
+    assert.equal(liveTimers(env, 0).length, 0, "no read is requested");
+  }
+});
+
+test("a transfer not confirmed within 10 s fails and the card reverts", async () => {
+  const { el, env } = await transferring(1);
+  env.replies.push(answers(withTransfer({}, 1, "done")));
+  await fire(env, 0);
+  await fire(env, UNCONFIRMED_MS);
+  assert.deepEqual(toast(el), { text: "Couldn't switch to Placeholder Phone.", led: "led led-red", visible: true });
+  assert.equal(metaOf(cards(el)[1]), "Smartphone");
+  assert.equal(face(cards(el)[1]).busy, null);
+  assert.equal(face(cards(el)[0]).pressed, "true", "the old device is still Active");
+});
+
+test("a higher device command ID clears the pending transfer silently", async () => {
+  const { el, env } = await transferring(4);
+  env.replies.push(answers(withTransfer({}, 5, "queued")));
+  await fire(env, 0);
+  assert.equal(metaOf(cards(el)[1]), "Smartphone");
+  assert.equal(face(cards(el)[1]).busy, null);
+  assert.equal(toast(el).text, "Switching to Placeholder Phone…");
+  assert.equal(liveTimers(env, UNCONFIRMED_MS).length, 0);
+});
+
+test("a tap on another card replaces the pending transfer, and a late reply to the older is ignored", async () => {
+  const cast = { id: "device-4", name: "Placeholder Cast", type: "CastAudio", active: false, restricted: false, supports_volume: true };
+  const { el, env } = await started(snapshot({ devices: [SPEAKER, PHONE, cast] }));
+  const older = gated(accepts(1));
+  env.repliesTo(deviceUrl(PHONE.id)).push(older.reply);
+  cards(el)[1].click();
+  env.repliesTo(deviceUrl(cast.id)).push(accepts(2));
+  cards(el)[2].click();
+  await flush();
+  assert.deepEqual(cards(el).map(metaOf), ["Active", "Smartphone", "Connecting…"]);
+  assert.deepEqual(toast(el), { text: "Switching to Placeholder Cast…", led: "led led-peach", visible: true });
+  assert.equal(liveTimers(env, UNCONFIRMED_MS).length, 1, "the older tap's timer stopped");
+
+  older.open();
+  await flush();
+  assert.deepEqual(cards(el).map(metaOf), ["Active", "Smartphone", "Connecting…"]);
+  // Had the late reply taken over, command 2 would supersede it silently.
+  const onCast = { devices: [{ ...SPEAKER, active: false }, PHONE, { ...cast, active: true }] };
+  env.replies.push(answers(withTransfer(onCast, 2, "done")));
+  await fire(env, 0);
+  assert.equal(toast(el).text, "Playing on Placeholder Cast");
+});
+
+test("a snapshot with the same IDs updates the cards in place and focus stays", async () => {
+  const { doc, el, env } = await started(LISTED);
+  const before = [...cards(el)];
+  cards(el)[1].focus();
+  env.replies.push(answers(snapshot({ devices: [{ ...SPEAKER, name: "Renamed Speaker" }, PHONE, KITCHEN] })));
+  await nextPoll(env);
+  assert.deepEqual([...cards(el)], before);
+  assert.equal(face(cards(el)[0]).name, "Renamed Speaker");
+  assert.equal(doc.activeElement, before[1]);
+});
+
+test("a snapshot with other IDs rebuilds the grid and focus follows the same ID", async () => {
+  const { doc, el, env } = await started(LISTED);
+  const phone = cards(el)[1];
+  phone.focus();
+  const cast = { id: "device-4", name: "Placeholder Cast", type: "CastAudio", active: false, restricted: false, supports_volume: true };
+  env.replies.push(answers(snapshot({ devices: [cast, PHONE, SPEAKER] })));
+  await nextPoll(env);
+  assert.deepEqual(cards(el).map((card) => face(card).name), ["Placeholder Cast", "Placeholder Phone", "Placeholder Speaker"]);
+  assert.notEqual(cards(el)[1], phone, "the grid was rebuilt");
+  assert.equal(doc.activeElement, cards(el)[1], "focus is back on the phone");
+
+  // A focused card whose ID is gone leaves focus on the body.
+  cards(el)[0].focus();
+  env.replies.push(answers(snapshot({ devices: [PHONE, SPEAKER] })));
+  await nextPoll(env);
+  assert.equal(doc.activeElement, doc.body);
+});
+
+test("a pointer click blurs the card; Space or Enter on a focused card taps it and keeps focus", async () => {
+  const { doc, el, env } = await started(LISTED);
+  env.repliesTo(deviceUrl(PHONE.id)).push(hangs());
+  cards(el)[1].focus();
+  cards(el)[1].click(1);
+  assert.equal(deviceRequests(env).length, 1);
+  assert.equal(doc.activeElement, doc.body);
+
+  // A focused card keeps Space for its own click, which the keyboard fires
+  // with detail 0.
+  const fresh = await started(LISTED);
+  fresh.env.repliesTo(deviceUrl(PHONE.id)).push(hangs());
+  cards(fresh.el)[1].focus();
+  assert.equal(fresh.doc.keydown({ key: " ", code: "Space" }).defaultPrevented, false);
+  assert.deepEqual(commandRequests(fresh.env), []);
+  cards(fresh.el)[1].click(0);
+  assert.equal(deviceRequests(fresh.env).length, 1);
+  assert.equal(fresh.doc.activeElement, cards(fresh.el)[1]);
+});
+
+test("a pending transfer leaves the transport keys and their shortcuts alone", async () => {
+  const { doc, el, env } = await transferring(1);
+  assert.deepEqual(KEY_IDS.map((id) => el[id].disabled), [false, false, false]);
+  assert.deepEqual(busy(el), []);
+  env.repliesTo("/api/next").push(accepts(2));
+  assert.ok(doc.keydown({ key: "ArrowRight", code: "ArrowRight" }).defaultPrevented);
+  await flush();
+  assert.deepEqual(busy(el), ["btnNext"]);
+  assert.equal(metaOf(cards(el)[1]), "Connecting…", "the transfer is still pending");
+});
+
+test("names and other snapshot text never become markup", async () => {
+  const markup = { ...PHONE, name: "<img src=x onerror=alert(1)>", type: "<b>Speaker</b>" };
+  const { el } = await started(snapshot({ devices: [SPEAKER, markup] }));
+  assert.equal(face(cards(el)[1]).name, "<img src=x onerror=alert(1)>");
+  assert.equal(face(cards(el)[1]).meta, "<b>Speaker</b>");
+  for (const card of cards(el)) {
+    for (const part of card.walk()) {
+      assert.ok(["", LOCK_ICON, ...Object.values(DEVICE_ICONS)].includes(part.innerHTML), part.className);
+    }
+  }
+  for (const name of readdirSync(WEB_DIR).filter((file) => file.endsWith(".mjs"))) {
+    const text = readFileSync(new URL(name, WEB_DIR), "utf8");
+    for (const line of text.split("\n").filter((source) => source.includes("innerHTML"))) {
+      assert.match(line, /\.innerHTML = (DEVICE_ICONS\[[^\]]+\]|LOCK_ICON);$/, `${name}: ${line.trim()}`);
+    }
+  }
+});
+
+test("the card's state rules", () => {
+  assert.deepEqual(gridState(null), { kind: "loading", text: DEVICE_COPY.looking, badge: "" });
+  assert.deepEqual(gridState(snapshot({ status: "starting" })), { kind: "loading", text: DEVICE_COPY.looking, badge: "" });
+  assert.deepEqual(gridState(IDLE), { kind: "empty", text: DEVICE_COPY.none, badge: "0 available" });
+  assert.deepEqual(gridState(snapshot({ devices: undefined })), { kind: "empty", text: DEVICE_COPY.none, badge: "0 available" });
+  assert.deepEqual(gridState(LISTED), { kind: "cards", text: "", badge: "3 available" });
+  assert.equal(countText(1), "1 available");
+
+  // The meta line is the first that applies: Restricted, Connecting…, Active, the type.
+  const view = (device, pendingId = null, state = LISTED) => cardView(device, state, pendingId);
+  assert.equal(view({ ...KITCHEN, active: true }, KITCHEN.id).meta, "Restricted");
+  assert.equal(view({ ...PHONE, active: true }, PHONE.id).meta, "Connecting…");
+  assert.equal(view({ ...PHONE, active: true }, PHONE.id).led, "peach");
+  assert.equal(view(SPEAKER).meta, "Active");
+  assert.equal(view(SPEAKER).led, "green");
+  assert.equal(view(PHONE).meta, "Smartphone");
+  assert.equal(view(PHONE).led, "off");
+  assert.equal(view(PHONE, SPEAKER.id).busy, false);
+  assert.equal(view({ ...PHONE, id: "" }, "").busy, false, "an empty ID is never the pending target");
+  assert.equal(view(PHONE, null, snapshot({ status: "offline" })).disabled, true);
+});
+
+test("a transfer settles by its command and the active device, in the spec's order", () => {
+  const pending = (id = 3) => ({ id, deviceId: PHONE.id, name: "Placeholder Phone" });
+  assert.deepEqual(deviceOutcomeOf(withTransfer(ON_PHONE, 3, "done"), pending()), { kind: "confirmed", name: "Placeholder Phone" });
+  assert.deepEqual(deviceOutcomeOf(withTransfer({}, 3, "done"), pending()), { kind: "waiting" });
+  assert.deepEqual(deviceOutcomeOf(withTransfer(ON_PHONE, 3, "sent"), pending()), { kind: "waiting" }, "active, but not done");
+  assert.deepEqual(deviceOutcomeOf(withTransfer({}, 3, "failed", { code: "OFFLINE", message: "PicoLoco can't reach the internet." }), pending()), {
+    kind: "failed",
+    message: "PicoLoco can't reach the internet.",
+  });
+  assert.deepEqual(deviceOutcomeOf(withTransfer({}, 3, "failed"), pending()), { kind: "failed", message: "Spotify didn't confirm it." });
+  assert.deepEqual(deviceOutcomeOf(withTransfer({}, 4, "queued"), pending()), { kind: "superseded" });
+  assert.deepEqual(deviceOutcomeOf(withTransfer(ON_PHONE, 2, "done"), pending()), { kind: "waiting" });
+  assert.deepEqual(deviceOutcomeOf(LISTED, pending()), { kind: "waiting" });
+  assert.deepEqual(deviceOutcomeOf(withTransfer(ON_PHONE, 3, "done"), pending(null)), { kind: "waiting" }, "not accepted yet");
+});
+
+test("device copy", () => {
+  assert.equal(switchingText("Kitchen"), "Switching to Kitchen…");
+  assert.equal(playingOnText("Kitchen"), "Playing on Kitchen");
+  assert.equal(restrictedText("Kitchen"), "Kitchen can't be controlled from here.");
+  assert.equal(switchFailedText("Kitchen", "x"), "Couldn't switch to Kitchen — x");
+  assert.equal(unconfirmedText("Kitchen"), "Couldn't switch to Kitchen.");
+  assert.equal(DEVICE_COPY.none, "No devices found — open Spotify on your phone, computer, or speaker.");
+});
+
+test("postCommand answers as sendCommand does, for any URL", async () => {
+  const env = fakeEnv();
+  env.repliesTo("/api/device?id=a").push(accepts(9), refuses(409, "RESTRICTED_DEVICE", RESTRICTED), hangs());
+  assert.deepEqual(await postCommand(env, "/api/device?id=a"), { id: 9 });
+  assert.deepEqual(await postCommand(env, "/api/device?id=a"), { message: RESTRICTED });
+  const abandoned = postCommand(env, "/api/device?id=a");
+  const timeout = env.timeouts.find((timer) => timer.ms === COMMAND_TIMEOUT_MS && !timer.cleared);
+  timeout.callback();
+  assert.deepEqual(await abandoned, { message: "PicoLoco didn't answer." });
+  assert.ok(env.requests.every((request) => request.options.method === "POST" && request.options.cache === "no-store"));
+});
+
 // --- Local only and page structure -------------------------------------------
 
 test("the console loads nothing from outside the Pico", () => {
@@ -1255,6 +1829,7 @@ test("the console loads nothing from outside the Pico", () => {
     "app.mjs",
     "console.css",
     "cover.mjs",
+    "devices.mjs",
     "index.html",
     "progress.mjs",
     "snapshot.mjs",
@@ -1287,6 +1862,28 @@ test("the controls bay holds the three keys, disabled until a snapshot, with the
   assert.match(html, /<svg class="icon-play"/);
   assert.match(html, /<svg class="icon-pause"/);
   assert.match(html, /<p class="failure-note" id="failureNote" hidden><\/p>/);
+});
+
+test("the Devices card follows the failure note at the end of the controls bay", () => {
+  const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
+  assert.match(
+    html,
+    new RegExp(
+      [
+        '<p class="failure-note" id="failureNote" hidden></p>',
+        '<div class="control-card">',
+        '<div class="card-label-row">',
+        "<span>Devices</span>",
+        '<span class="card-sub-meta" id="deviceCountBadge"></span>',
+        "</div>",
+        '<div class="devices-grid" id="deviceGrid"></div>',
+        '<p class="devices-empty-state" id="deviceState">Looking for devices…</p>',
+        "</div>",
+        "</div>",
+        "</section>",
+      ].join("\\s*"),
+    ),
+  );
 });
 
 test("the toast is a polite status region outside main", () => {

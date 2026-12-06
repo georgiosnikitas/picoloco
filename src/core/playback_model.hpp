@@ -15,7 +15,9 @@ class Poller;
 
 // The single cached snapshot of Spotify playback (AD-3). core::Poller is its
 // only writer; everything else reads it as const. It lives in static storage
-// and is updated in place.
+// and is updated in place. Its device list merges both polls: the device
+// poll's list, with the device the playback poll reports, the only one that
+// can be active, in place of its entry or first.
 class PlaybackModel {
  public:
   static constexpr std::size_t kTitleCapacity = 256;

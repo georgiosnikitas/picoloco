@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 #include <gtest/gtest.h>
 
@@ -214,6 +215,59 @@ TEST_F(CommandQueueTest, ACommandIsOverdueFiveSecondsAfterItsAcceptance) {
   EXPECT_FALSE(CommandQueue::overdue(command, 5999));
   EXPECT_TRUE(CommandQueue::overdue(command, 6000));
   EXPECT_TRUE(CommandQueue::overdue(command, 60000));
+}
+
+TEST_F(CommandQueueTest, ADeviceCommandCarriesItsTargetThroughSentAndFinished) {
+  const CommandQueue::Accepted accepted = queue_.enqueue_device("device-b", 10);
+  EXPECT_EQ(accepted.id, 1U);
+  EXPECT_EQ(accepted.superseded_id, 0U);
+  EXPECT_EQ(latest(CommandClass::kDevice).kind, CommandKind::kDevice);
+  EXPECT_EQ(latest(CommandClass::kDevice).state, CommandState::kQueued);
+  EXPECT_EQ(latest(CommandClass::kDevice).accepted_ms, 10U);
+  EXPECT_EQ(latest(CommandClass::kDevice).device_id, std::string_view("device-b"));
+  ASSERT_NE(queue_.next(), nullptr);
+  EXPECT_EQ(queue_.next()->device_id, std::string_view("device-b"));
+
+  queue_.sent();
+  ASSERT_NE(queue_.in_flight(), nullptr);
+  EXPECT_EQ(queue_.in_flight()->device_id, std::string_view("device-b"));
+  EXPECT_EQ(latest(CommandClass::kDevice).device_id, std::string_view("device-b"));
+  queue_.finished(std::nullopt);
+  EXPECT_EQ(latest(CommandClass::kDevice).state, CommandState::kDone);
+  EXPECT_EQ(latest(CommandClass::kDevice).device_id, std::string_view("device-b"));
+
+  // Other kinds carry no target.
+  queue_.enqueue(CommandKind::kNext, 20);
+  EXPECT_TRUE(latest(CommandClass::kTransport).device_id.empty());
+}
+
+TEST_F(CommandQueueTest, ANewerDeviceCommandSupersedesAQueuedOneWithItsOwnTarget) {
+  ASSERT_EQ(queue_.enqueue_device("device-a", 10).id, 1U);
+  const CommandQueue::Accepted newer = queue_.enqueue_device("device-b", 20);
+  EXPECT_EQ(newer.id, 2U);
+  EXPECT_EQ(newer.superseded_id, 1U);
+  EXPECT_EQ(latest(CommandClass::kDevice).id, 2U);
+  EXPECT_EQ(latest(CommandClass::kDevice).device_id, std::string_view("device-b"));
+  ASSERT_EQ(next_id(), 2U);
+  EXPECT_EQ(queue_.next()->device_id, std::string_view("device-b"));
+}
+
+TEST_F(CommandQueueTest, ADeviceCommandInFlightKeepsItsTargetBehindANewerOne) {
+  ASSERT_EQ(queue_.enqueue_device("device-a", 10).id, 1U);
+  queue_.sent();
+  EXPECT_EQ(queue_.enqueue_device("device-b", 20).superseded_id, 0U);
+  ASSERT_NE(queue_.in_flight(), nullptr);
+  EXPECT_EQ(queue_.in_flight()->id, 1U);
+  EXPECT_EQ(queue_.in_flight()->device_id, std::string_view("device-a"));
+  EXPECT_EQ(latest(CommandClass::kDevice).device_id, std::string_view("device-b"));
+
+  // The newer one keeps its target once the older one finishes.
+  queue_.finished(ApiError::kNoActiveDevice);
+  EXPECT_EQ(latest(CommandClass::kDevice).id, 2U);
+  EXPECT_EQ(latest(CommandClass::kDevice).state, CommandState::kQueued);
+  EXPECT_EQ(latest(CommandClass::kDevice).device_id, std::string_view("device-b"));
+  queue_.sent();
+  EXPECT_EQ(queue_.in_flight()->device_id, std::string_view("device-b"));
 }
 
 }  // namespace

@@ -1,8 +1,8 @@
 // The transport keys' rules (AD-4, AD-5, EXPERIENCE.md transport keys): what
 // each key sends and when it may, what a press compares later snapshots
 // with, how a snapshot settles a pending command, and the copy for each
-// outcome. Pure apart from sendCommand(), so the rules can be tested without
-// a browser.
+// outcome. Pure apart from postCommand() and sendCommand(), so the rules can
+// be tested without a browser.
 
 import { elapsedMs } from "./progress.mjs";
 import { activeDevice } from "./snapshot.mjs";
@@ -175,15 +175,15 @@ export function shortcutFor(event, focused) {
   return null;
 }
 
-// Sends one command: { id } for a 202 with v:1 and an integer command_id;
-// otherwise { message }, the error envelope's message, or "PicoLoco didn't
-// answer." for anything else, including a failed request or none within
-// 5 s. `env` supplies fetch and the timers.
-export async function sendCommand(env, kind) {
+// Posts one command to `url`: { id } for a 202 with v:1 and an integer
+// command_id; otherwise { message }, the error envelope's message, or
+// "PicoLoco didn't answer." for anything else, including a failed request
+// or none within 5 s. `env` supplies fetch and the timers.
+export async function postCommand(env, url) {
   const controller = new AbortController();
   const timer = env.setTimeout(() => controller.abort(), COMMAND_TIMEOUT_MS);
   try {
-    const response = await env.fetch(commandUrl(kind), {
+    const response = await env.fetch(url, {
       method: "POST",
       cache: "no-store",
       signal: controller.signal,
@@ -201,4 +201,9 @@ export async function sendCommand(env, kind) {
   } finally {
     env.clearTimeout(timer);
   }
+}
+
+// Sends one transport command of `kind`, as postCommand() answers.
+export function sendCommand(env, kind) {
+  return postCommand(env, commandUrl(kind));
 }

@@ -15,6 +15,8 @@ namespace {
 using Answer = core::UpstreamScheduler::Answer;
 using ApiError = core::ApiError;
 using Command = core::CommandQueue::Command;
+using DevicesKind = core::DevicesReply::Kind;
+using Due = core::Poller::Due;
 using Failure = UpstreamSender::Failure;
 using Host = UpstreamSender::Host;
 using Kind = core::PlayerReply::Kind;
@@ -67,22 +69,35 @@ void UpstreamDispatcher::poll(bool upstream_ready) {
   if (!upstream_ready) {
     return;
   }
-  switch (scheduler_.next(now, commands_.waiting(), poller_.poll_due(now))) {
+  const Due due = poller_.next_due(now);
+  switch (scheduler_.next(now, commands_.waiting(), due != Due::kNone)) {
     case Next::kRefresh:
       send_refresh(now);
       break;
     case Next::kReplay:
-      if (held_ == InFlight::kCommand) {
-        send_command(true);
-      } else {
-        send_poll(now, true);
+      switch (held_) {
+        case InFlight::kCommand:
+          send_command(true);
+          break;
+        case InFlight::kDevices:
+          send_devices(now, true);
+          break;
+        case InFlight::kNone:
+        case InFlight::kRefresh:
+        case InFlight::kPoll:
+          send_poll(now, true);
+          break;
       }
       break;
     case Next::kCommand:
       send_command(false);
       break;
     case Next::kPoll:
-      send_poll(now, false);
+      if (due == Due::kDevices) {
+        send_devices(now, false);
+      } else {
+        send_poll(now, false);
+      }
       break;
     case Next::kWait:
       break;
@@ -96,6 +111,9 @@ void UpstreamDispatcher::on_response(const mg_http_message& response) {
       break;
     case InFlight::kPoll:
       finish_poll(response);
+      break;
+    case InFlight::kDevices:
+      finish_devices(response);
       break;
     case InFlight::kCommand:
       finish_command(response);
@@ -113,6 +131,10 @@ void UpstreamDispatcher::on_failure(UpstreamSender::Failure failure) {
     case InFlight::kPoll:
       scheduler_.request_failed();
       fail_poll(reason_for(failure));
+      break;
+    case InFlight::kDevices:
+      scheduler_.request_failed();
+      fail_devices(reason_for(failure));
       break;
     case InFlight::kCommand:
       scheduler_.request_failed();
@@ -199,6 +221,33 @@ void UpstreamDispatcher::send_poll(std::uint64_t now_ms, bool replay) {
   }
 }
 
+void UpstreamDispatcher::send_devices(std::uint64_t now_ms, bool replay) {
+  const std::string_view header = build_bearer_header(tokens_.access_token(), header_);
+  const SendResult sent =
+      header.empty() ? SendResult::kNoConnection
+                     : sender_.send(Host::kApi, "GET", kDevicesTarget, header, {}, *this);
+  header_.fill('\0');
+  switch (sent) {
+    case SendResult::kAccepted:
+      scheduler_.request_sent();
+      held_ = InFlight::kNone;
+      if (!replay) {
+        poller_.devices_sent(now_ms);  // A replay continues the poll already in flight.
+      }
+      in_flight_ = InFlight::kDevices;
+      break;
+    case SendResult::kNoConnection:
+      scheduler_.request_sent();
+      scheduler_.request_failed();
+      held_ = InFlight::kNone;
+      fail_devices("connection");
+      break;
+    case SendResult::kNotTrusted:
+    case SendResult::kBusy:
+      break;  // Not an attempt: the poll stays due.
+  }
+}
+
 void UpstreamDispatcher::send_command(bool replay) {
   const Command* command = replay ? commands_.in_flight() : commands_.next();
   if (command == nullptr) {
@@ -212,26 +261,36 @@ void UpstreamDispatcher::send_command(bool replay) {
       fail_unsent(error, reason);
     }
   };
-  const std::optional<TransportRequest> request = transport_request(command->kind);
+  const bool transfer = command->kind == core::CommandKind::kDevice;
+  const std::optional<TransportRequest> request =
+      transfer ? std::optional<TransportRequest>(TransportRequest{"PUT", kTransferTarget})
+               : transport_request(command->kind);
   if (!request) {
     fail(ApiError::kUpstreamRejected, "unsupported");
     return;
   }
   if (!replay) {
-    // The active device may have changed since the command was accepted.
-    const std::optional<ApiError> invalid =
-        core::check_transport_target(core::active_device(poller_.model()));
+    // The target, or the active device, may have changed since the command
+    // was accepted.
+    const std::optional<ApiError> invalid = core::check_transport_target(
+        transfer ? core::find_device(poller_.model(), command->device_id.view())
+                 : core::active_device(poller_.model()));
     if (invalid) {
-      fail(*invalid,
-           *invalid == ApiError::kNoActiveDevice ? "no_active_device" : "restricted_device");
+      const char* missing = transfer ? "device_gone" : "no_active_device";
+      fail(*invalid, *invalid == ApiError::kNoActiveDevice ? missing : "restricted_device");
       return;
     }
   }
-  const std::string_view header = build_bearer_header(tokens_.access_token(), header_);
-  const SendResult sent =
-      header.empty()
-          ? SendResult::kNoConnection
-          : sender_.send(Host::kApi, request->method, request->target, header, {}, *this);
+  // Only a transfer has a body: the JSON that names its target.
+  const std::string_view body =
+      transfer ? build_transfer_body(command->device_id.view(), transfer_body_)
+               : std::string_view();
+  const std::string_view header = build_bearer_header(
+      tokens_.access_token(), header_, transfer ? kJsonContentType : std::string_view());
+  const SendResult sent = header.empty() || (transfer && body.empty())
+                              ? SendResult::kNoConnection
+                              : sender_.send(Host::kApi, request->method, request->target,
+                                             header, body, *this);
   header_.fill('\0');
   switch (sent) {
     case SendResult::kAccepted:
@@ -305,6 +364,31 @@ void UpstreamDispatcher::finish_poll(const mg_http_message& response) {
   }
 }
 
+void UpstreamDispatcher::finish_devices(const mg_http_message& response) {
+  const int status = mg_http_status(&response);
+  if (scheduler_.request_answered(status) == Answer::kAwaitRefresh) {
+    held_ = InFlight::kDevices;
+    return;  // Held for one renewal and one replay.
+  }
+  parse_devices_reply(response, devices_reply_);
+  poller_.devices_finished(devices_reply_, clock_.now_ms(), random_u32());
+  switch (devices_reply_.kind) {
+    case DevicesKind::kDevices:
+      break;
+    case DevicesKind::kRateLimited:
+      std::printf("picoloco: spotify device poll rate limited retry_after_s=%lu\n",
+                  static_cast<unsigned long>(poller_.retry_after_s()));
+      break;
+    case DevicesKind::kFailed:
+      if (status == kOk) {
+        std::printf("picoloco: spotify device poll failed reason=unusable_reply\n");
+      } else {
+        std::printf("picoloco: spotify device poll failed reason=http_%d\n", status);
+      }
+      break;
+  }
+}
+
 void UpstreamDispatcher::finish_command(const mg_http_message& response) {
   const int status = mg_http_status(&response);
   if (scheduler_.request_answered(status) == Answer::kAwaitRefresh) {
@@ -314,7 +398,7 @@ void UpstreamDispatcher::finish_command(const mg_http_message& response) {
   const std::optional<ApiError> error = command_reply_error(status);
   if (!error) {
     commands_.finished(std::nullopt);
-    // Spotify accepted it; only a poll can show whether playback changed.
+    // Spotify accepted it; only the polls can show whether playback changed.
     poller_.poll_now(clock_.now_ms());
     return;
   }
@@ -324,14 +408,17 @@ void UpstreamDispatcher::finish_command(const mg_http_message& response) {
 }
 
 // Runs after the renewal's own line. Unless it renewed, the scheduler dropped
-// whatever it held: a held poll fails silently, since that line says why, and
-// a held command prints its own line. Once authorization has expired, no
-// queued command can ever be sent.
+// whatever it held: a held poll of either kind fails silently, since that
+// line says why, and a held command prints its own line. Once authorization
+// has expired, no queued command can ever be sent.
 void UpstreamDispatcher::settle_renewal(Renewal renewal, std::uint64_t now_ms) {
   if (renewal != Renewal::kRenewed) {
     switch (std::exchange(held_, InFlight::kNone)) {
       case InFlight::kPoll:
         poller_.poll_failed(now_ms, random_u32());
+        break;
+      case InFlight::kDevices:
+        poller_.devices_failed(now_ms, random_u32());
         break;
       case InFlight::kCommand:
         if (renewal == Renewal::kAuthExpired) {
@@ -365,6 +452,11 @@ void UpstreamDispatcher::fail_refresh(const char* reason) {
 void UpstreamDispatcher::fail_poll(const char* reason) {
   poller_.poll_failed(clock_.now_ms(), random_u32());
   std::printf("picoloco: spotify playback poll failed reason=%s\n", reason);
+}
+
+void UpstreamDispatcher::fail_devices(const char* reason) {
+  poller_.devices_failed(clock_.now_ms(), random_u32());
+  std::printf("picoloco: spotify device poll failed reason=%s\n", reason);
 }
 
 void UpstreamDispatcher::fail_command(ApiError error, const char* reason) {

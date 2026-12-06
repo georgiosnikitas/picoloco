@@ -1,14 +1,16 @@
 // The console server over loopback: the packed assets generated from web/,
-// the connection cap, the transport command endpoints, and end-to-end state
-// reads and commands through a real Poller, model, command queue and
-// dispatcher with a fake upstream sender.
+// the connection cap, the transport and device command endpoints, and
+// end-to-end state reads and commands through a real Poller, model, command
+// queue and dispatcher with a fake upstream sender.
 
 #include "adapters/http/console_server.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <deque>
 #include <fstream>
+#include <initializer_list>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -22,6 +24,7 @@
 #include "adapters/spotify/upstream_dispatcher.hpp"
 #include "core/command.hpp"
 #include "core/command_queue.hpp"
+#include "core/devices_reply.hpp"
 #include "core/playback_model.hpp"
 #include "core/player_reply.hpp"
 #include "core/poller.hpp"
@@ -126,7 +129,9 @@ class Response {
 
 class ConsoleServerTest : public ::testing::Test {
  protected:
-  ConsoleServerTest() {
+  ConsoleServerTest() : ConsoleServerTest(core::Status::kStarting) {}
+
+  explicit ConsoleServerTest(core::Status boot_status) : poller_(model_, boot_status) {
     mg_log_set(MG_LL_NONE);
     mg_mgr_init(&mgr_);
     started_ = server_.start(picoloco_web_files, "http://127.0.0.1:0");
@@ -195,6 +200,24 @@ class ConsoleServerTest : public ::testing::Test {
     return device;
   }
 
+  // Settles one device poll at `now_ms` that lists `ids`, in order; the IDs
+  // in `restricted` are restricted.
+  void list_devices(std::initializer_list<std::string_view> ids,
+                    std::initializer_list<std::string_view> restricted = {},
+                    std::uint64_t now_ms = 0) {
+    devices_reply_.clear();
+    devices_reply_.kind = core::DevicesReply::Kind::kDevices;
+    for (const std::string_view id : ids) {
+      core::PlaybackModel::Device& device = devices_reply_.devices[devices_reply_.count++];
+      EXPECT_TRUE(device.id.assign(id));
+      EXPECT_TRUE(device.name.assign("Placeholder Device"));
+      device.restricted = std::find(restricted.begin(), restricted.end(), id) != restricted.end();
+    }
+    poller_.state_read(now_ms);
+    poller_.devices_sent(now_ms);
+    poller_.devices_finished(devices_reply_, now_ms, 0);
+  }
+
   // Checks that `response` is an API reply with `status` and `body`.
   static void expect_api_reply(Response& response, int status, std::string_view body) {
     ASSERT_TRUE(response.parsed()) << response.text();
@@ -221,11 +244,12 @@ class ConsoleServerTest : public ::testing::Test {
   mg_mgr mgr_{};
   tests::FakeClock clock_;
   core::PlaybackModel model_;
-  core::Poller poller_{model_, core::Status::kStarting};
+  core::Poller poller_;
   core::CommandQueue commands_;
   ConsoleServer server_{mgr_, model_, poller_, commands_, clock_};
   bool started_ = false;
   std::deque<RawClient> clients_;
+  core::DevicesReply devices_reply_;
 };
 
 TEST_F(ConsoleServerTest, ListensOnTheRequestedAddress) {
@@ -466,6 +490,207 @@ TEST_F(ConsoleServerTest, OnlyPostQueuesACommand) {
   EXPECT_EQ(commands_.latest(core::CommandClass::kTransport), nullptr);
 }
 
+// --- Device commands ---------------------------------------------------------
+
+constexpr std::string_view kBadRequest =
+    R"({"v":1,"error":{"code":"BAD_REQUEST","message":"PicoLoco didn't understand the request."}})";
+constexpr std::string_view kRestrictedDevice =
+    R"({"v":1,"error":{"code":"RESTRICTED_DEVICE",)"
+    R"("message":"Spotify won't let PicoLoco control this device."}})";
+
+TEST_F(ConsoleServerTest, AcceptedDeviceCommandIsQueuedWithItsTarget) {
+  list_devices({"device-a", "device-b"});
+  poll_with(speaker(true, false));
+  ASSERT_EQ(model_.status(), core::Status::kPlaying);
+  ASSERT_EQ(model_.devices().size(), 3U);
+  clock_.set(1000);
+  // The body is ignored.
+  Response response(post("/api/device?id=device-b", R"({"id":"device-a"})"));
+  expect_api_reply(response, 202, R"({"v":1,"command_id":1})");
+  const core::CommandQueue::Command* latest = commands_.latest(core::CommandClass::kDevice);
+  ASSERT_NE(latest, nullptr);
+  EXPECT_EQ(latest->kind, core::CommandKind::kDevice);
+  EXPECT_EQ(latest->state, core::CommandState::kQueued);
+  EXPECT_EQ(latest->device_id, std::string_view("device-b"));
+  EXPECT_EQ(latest->accepted_ms, 1000U);
+  EXPECT_FALSE(commands_.in_flight()) << "the handler never sends";
+
+  // The snapshot shows it without its target, and its seq counts it.
+  const std::uint32_t seq = model_.seq();
+  Response state(get("/api/state"));
+  ASSERT_EQ(state.status(), 200);
+  EXPECT_EQ(spotify::json_token(state.body(), "$.commands.device"),
+            R"({"id":1,"kind":"device","state":"queued","error":null})");
+  EXPECT_EQ(spotify::json_token(state.body(), "$.seq"), std::to_string(seq + 1));
+  EXPECT_EQ(spotify::json_token(state.body(), "$.commands.transport"), "null");
+
+  // The target that is already active is accepted too.
+  Response active(post("/api/device?id=device-id-1"));
+  expect_api_reply(active, 202, R"({"v":1,"command_id":2})");
+  EXPECT_EQ(commands_.latest(core::CommandClass::kDevice)->device_id,
+            std::string_view("device-id-1"));
+}
+
+TEST_F(ConsoleServerTest, DeviceIdIsUrlDecodedAndMatchedExactly) {
+  const std::string longest(core::PlaybackModel::kDeviceIdCapacity, 'x');
+  list_devices({"dev\"ice\\1 +", longest, "device-a"});
+  poll_with(speaker(true, false));
+  Response escaped(post("/api/device?id=dev%22ice%5C1%20%2B"));
+  expect_api_reply(escaped, 202, R"({"v":1,"command_id":1})");
+  EXPECT_EQ(commands_.latest(core::CommandClass::kDevice)->device_id,
+            std::string_view("dev\"ice\\1 +"));
+  Response full(post("/api/device?id=" + longest));
+  expect_api_reply(full, 202, R"({"v":1,"command_id":2})");
+  EXPECT_EQ(commands_.latest(core::CommandClass::kDevice)->device_id, std::string_view(longest));
+
+  // A decoded NUL is part of the ID, so it matches nothing.
+  for (const std::string_view target :
+       {"/api/device?id=device-a%00", "/api/device?id=DEV%22ICE%5C1%20%2B", "/api/device?id=dev",
+        "/api/device?id=device-id"}) {
+    Response response(post(target));
+    expect_api_reply(response, 404, kNoActiveDevice);
+  }
+  EXPECT_EQ(commands_.latest(core::CommandClass::kDevice)->id, 2U);
+}
+
+TEST_F(ConsoleServerTest, MalformedDeviceIdIsABadRequestBeforeAnythingElse) {
+  // Even while starting, with nothing listed.
+  const std::string too_long = "/api/device?id=" + std::string(65, 'x');
+  for (const std::string_view target :
+       {std::string_view("/api/device"), std::string_view("/api/device?id="),
+        std::string_view("/api/device?id=%zz"), std::string_view("/api/device?id=%4"),
+        std::string_view("/api/device?ids=device-a"), std::string_view(too_long)}) {
+    Response response(post(target));
+    expect_api_reply(response, 400, kBadRequest);
+  }
+  EXPECT_EQ(commands_.latest(core::CommandClass::kDevice), nullptr);
+  EXPECT_EQ(commands_.revision(), 0U);
+}
+
+TEST_F(ConsoleServerTest, UnlistedOrRestrictedTargetIsRefused) {
+  list_devices({"device-a", "device-b"}, {"device-b"});
+  poll_with(speaker(true, false));
+  Response unknown(post("/api/device?id=device-c"));
+  expect_api_reply(unknown, 404, kNoActiveDevice);
+  Response restricted(post("/api/device?id=device-b"));
+  expect_api_reply(restricted, 409, kRestrictedDevice);
+  EXPECT_EQ(commands_.latest(core::CommandClass::kDevice), nullptr);
+}
+
+TEST_F(ConsoleServerTest, OnlyPostQueuesADeviceCommand) {
+  list_devices({"device-a"});
+  poll_with(speaker(true, false));
+  for (const std::string_view method : {"GET", "PUT", "DELETE"}) {
+    Response response(request(method, "/api/device?id=device-a"));
+    ASSERT_TRUE(response.parsed()) << response.text();
+    EXPECT_EQ(response.status(), 404) << method;
+    EXPECT_EQ(response.header("Cache-Control"), "no-cache") << method;
+  }
+  for (const std::string_view target : {"/api/device/?id=device-a", "/api/devices?id=device-a"}) {
+    Response response(post(target));
+    EXPECT_EQ(response.status(), 404) << target;
+  }
+  EXPECT_EQ(commands_.latest(core::CommandClass::kDevice), nullptr);
+}
+
+// The AD-5 status rules for a device command against a listed device that is
+// not restricted, from each boot status that the device poll leaves alone.
+struct DeviceStatusCase {
+  core::Status status;
+  int http_status;
+  std::string_view body;
+  std::string_view retry_after;  // The Retry-After header, or "<none>".
+};
+
+void PrintTo(const DeviceStatusCase& c, std::ostream* out) { *out << core::to_string(c.status); }
+
+class ConsoleDeviceStatusTest : public ConsoleServerTest,
+                                public ::testing::WithParamInterface<DeviceStatusCase> {
+ protected:
+  ConsoleDeviceStatusTest() : ConsoleServerTest(GetParam().status) {}
+};
+
+TEST_P(ConsoleDeviceStatusTest, AnswersAsAd5Says) {
+  const DeviceStatusCase& c = GetParam();
+  list_devices({"device-a"});
+  ASSERT_EQ(model_.status(), c.status) << "a device poll never changes the status";
+  Response response(post("/api/device?id=device-a"));
+  expect_api_reply(response, c.http_status, c.body);
+  EXPECT_EQ(response.header("Retry-After"), c.retry_after);
+  EXPECT_EQ(commands_.latest(core::CommandClass::kDevice) != nullptr, c.http_status == 202);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Statuses, ConsoleDeviceStatusTest,
+    ::testing::Values(
+        DeviceStatusCase{core::Status::kStarting, 503, kStarting, "<none>"},
+        DeviceStatusCase{core::Status::kUnprovisioned, 503,
+                         R"({"v":1,"error":{"code":"UNPROVISIONED",)"
+                         R"("message":"PicoLoco isn't set up for Spotify yet."}})",
+                         "<none>"},
+        DeviceStatusCase{core::Status::kAuthExpired, 503,
+                         R"({"v":1,"error":{"code":"AUTH_EXPIRED",)"
+                         R"("message":"Spotify needs re-authorizing."}})",
+                         "<none>"},
+        DeviceStatusCase{core::Status::kOffline, 503,
+                         R"({"v":1,"error":{"code":"OFFLINE",)"
+                         R"("message":"PicoLoco can't reach the internet."}})",
+                         "<none>"},
+        DeviceStatusCase{core::Status::kRateLimited, 429,
+                         R"({"v":1,"error":{"code":"RATE_LIMITED",)"
+                         R"("message":"Spotify asked PicoLoco to slow down.","retry_after_s":0}})",
+                         "0"},
+        DeviceStatusCase{core::Status::kNoActiveDevice, 202, R"({"v":1,"command_id":1})",
+                         "<none>"},
+        DeviceStatusCase{core::Status::kSpotifyUnavailable, 202, R"({"v":1,"command_id":1})",
+                         "<none>"}),
+    [](const ::testing::TestParamInfo<DeviceStatusCase>& info) {
+      return std::string(core::to_string(info.param.status));
+    });
+
+TEST_F(ConsoleServerTest, IdlePausedAndPlayingAcceptDeviceCommands) {
+  list_devices({"device-a"});
+  core::PlayerReply reply;
+  reply.kind = core::PlayerReply::Kind::kNoPlayback;
+  poller_.poll_sent(0);
+  poller_.poll_finished(reply, 0, 0);
+  ASSERT_EQ(model_.status(), core::Status::kIdle);
+  ASSERT_EQ(core::active_device(model_), nullptr);
+  Response idle(post("/api/device?id=device-a"));
+  expect_api_reply(idle, 202, R"({"v":1,"command_id":1})");
+
+  reply.kind = core::PlayerReply::Kind::kPlayback;
+  reply.track.emplace().duration_ms = 1000;
+  reply.device = speaker(true, false);
+  poller_.poll_sent(2500);
+  poller_.poll_finished(reply, 2500, 0);
+  ASSERT_EQ(model_.status(), core::Status::kPaused);
+  Response paused(post("/api/device?id=device-a"));
+  expect_api_reply(paused, 202, R"({"v":1,"command_id":2})");
+
+  poll_with(speaker(true, false), 5000);
+  ASSERT_EQ(model_.status(), core::Status::kPlaying);
+  Response playing(post("/api/device?id=device-a"));
+  expect_api_reply(playing, 202, R"({"v":1,"command_id":3})");
+}
+
+constexpr std::string_view kPlayerTarget = "/v1/me/player?market=from_token&additional_types=track";
+constexpr std::string_view kDevicesTarget = "/v1/me/player/devices";
+// A device poll's reply that lists nothing, so the device list is only the
+// playback poll's device.
+constexpr std::string_view kNoDevices = R"({"devices":[]})";
+// In devices_list.json: A, the device player_playing.json plays on, and B.
+constexpr std::string_view kDeviceA = "0000000000000000000000000000000000000001";
+constexpr std::string_view kDeviceB = "0000000000000000000000000000000000000002";
+// A track playing on B.
+constexpr std::string_view kPlayingOnB =
+    R"({"is_playing":true,"progress_ms":1000,"item":null,"device":{)"
+    R"("id":"0000000000000000000000000000000000000002","is_active":true,"is_restricted":false,)"
+    R"("name":"Placeholder Phone","type":"Smartphone","supports_volume":false,)"
+    R"("volume_percent":null}})";
+
+std::string quoted(std::string_view text) { return "\"" + std::string(text) + "\""; }
+
 // The browser's view of a poll: the state before Spotify answers and after.
 class ConsoleEndToEndTest : public ConsoleServerTest {
  protected:
@@ -497,9 +722,10 @@ class ConsoleEndToEndTest : public ConsoleServerTest {
     return testing::internal::GetCapturedStdout();
   }
 
-  // A token at 0, then a first read at 1000 whose poll Spotify answers at
-  // 1200 with a track playing on an active device.
-  void start_playing() {
+  // A token at 0, then a first read at 1000. The device poll goes first and
+  // Spotify answers it at 1100 with `devices`; the playback poll follows and
+  // is answered at 1200 with a track playing on an active device, A.
+  void start_playing(std::string_view devices = kNoDevices) {
     ASSERT_EQ(loop(0), "");
     ASSERT_EQ(respond(0, 200, fixture("token_granted.json")), "picoloco: spotify token renewed\n");
     clock_.set(1000);
@@ -507,8 +733,24 @@ class ConsoleEndToEndTest : public ConsoleServerTest {
     ASSERT_EQ(first.status(), 200);
     ASSERT_EQ(loop(1000), "");
     ASSERT_EQ(sender_.sends, 2);
+    ASSERT_EQ(sender_.last_target, kDevicesTarget);
+    ASSERT_EQ(respond(1100, 200, devices), "");
+    ASSERT_EQ(loop(1100), "");
+    ASSERT_EQ(sender_.sends, 3);
+    ASSERT_EQ(sender_.last_target, kPlayerTarget);
     ASSERT_EQ(respond(1200, 200, fixture("player_playing.json")), "");
     ASSERT_EQ(model_.status(), core::Status::kPlaying);
+  }
+
+  // The device poll goes on the loop pass at `now_ms`, and Spotify answers it
+  // with `devices`.
+  void answer_device_poll(std::uint64_t now_ms, std::string_view devices = kNoDevices) {
+    const int sends = sender_.sends;
+    ASSERT_EQ(loop(now_ms), "");
+    ASSERT_EQ(sender_.sends, sends + 1);
+    ASSERT_EQ(sender_.last_method, "GET");
+    ASSERT_EQ(sender_.last_target, kDevicesTarget);
+    ASSERT_EQ(respond(now_ms, 200, devices), "") << "a successful device poll prints nothing";
   }
 
   // The snapshot's value at `path`, read at `now_ms`.
@@ -548,10 +790,12 @@ TEST_F(ConsoleEndToEndTest, AReadServesTheCacheAndTheNextLoopPassPolls) {
             R"("devices":[],"commands":{"transport":null,"volume":null,"device":null}})");
   EXPECT_EQ(sender_.sends, sends) << "a read sent something upstream";
 
-  // The next main-loop pass sends the poll, and Spotify answers it.
+  // The next main-loop passes send the device poll, then the playback poll,
+  // and Spotify answers both.
+  answer_device_poll(1000);
   ASSERT_EQ(loop(1000), "");
-  ASSERT_EQ(sender_.sends, sends + 1);
-  EXPECT_EQ(sender_.last_target, "/v1/me/player?market=from_token&additional_types=track");
+  ASSERT_EQ(sender_.sends, sends + 2);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
   EXPECT_EQ(respond(1200, 200, fixture("player_playing.json")), "")
       << "a successful poll prints nothing";
 
@@ -573,23 +817,23 @@ TEST_F(ConsoleEndToEndTest, AReadServesTheCacheAndTheNextLoopPassPolls) {
             R"("name":"Placeholder Speaker","type":"Speaker","active":true,"restricted":false,)"
             R"("supports_volume":true}],)"
             R"("commands":{"transport":null,"volume":null,"device":null}})");
-  EXPECT_EQ(sender_.sends, sends + 1);
+  EXPECT_EQ(sender_.sends, sends + 2);
   EXPECT_EQ(second.text().find("marker"), std::string::npos) << "the snapshot carries a token";
 }
 
 // AC 2: a Next is accepted, queued, sent and done while the track is
-// unchanged; the poll that follows at once shows the new track.
+// unchanged; the polls that follow at once show the new track.
 TEST_F(ConsoleEndToEndTest, NextIsAcceptedThenSentThenDoneThenPolledAtOnce) {
   start_playing();
   clock_.set(1300);
   Response accepted(post("/api/next"));
   expect_api_reply(accepted, 202, R"({"v":1,"command_id":1})");
-  EXPECT_EQ(sender_.sends, 2) << "the handler sent something upstream";
+  EXPECT_EQ(sender_.sends, 3) << "the handler sent something upstream";
   EXPECT_EQ(state_at(1400, "$.commands.transport"),
             R"({"id":1,"kind":"next","state":"queued","error":null})");
 
   ASSERT_EQ(loop(1500), "");
-  ASSERT_EQ(sender_.sends, 3);
+  ASSERT_EQ(sender_.sends, 4);
   EXPECT_EQ(sender_.last_method, "POST");
   EXPECT_EQ(sender_.last_target, "/v1/me/player/next");
   EXPECT_EQ(state_at(1600, "$.commands.transport"),
@@ -600,11 +844,13 @@ TEST_F(ConsoleEndToEndTest, NextIsAcceptedThenSentThenDoneThenPolledAtOnce) {
             R"({"id":1,"kind":"next","state":"done","error":null})");
   EXPECT_EQ(state_at(1800, "$.track.title"), R"("Placeholder Track")") << "done is no change yet";
 
-  // The poll goes on the following pass, 0.7 s after the last one settled.
-  ASSERT_EQ(loop(1900), "");
-  ASSERT_EQ(sender_.sends, 4);
+  // The polls go on the following passes, 0.7 s after the last one settled:
+  // the device poll, then the playback poll.
+  answer_device_poll(1900);
+  ASSERT_EQ(loop(1950), "");
+  ASSERT_EQ(sender_.sends, 6);
   EXPECT_EQ(sender_.last_method, "GET");
-  EXPECT_EQ(sender_.last_target, "/v1/me/player?market=from_token&additional_types=track");
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
   ASSERT_EQ(respond(2000, 200, fixture("player_no_images.json")), "");
   EXPECT_EQ(state_at(2100, "$.track.title"), R"("Placeholder Track Without Art")");
   EXPECT_EQ(state_at(2100, "$.commands.transport"),
@@ -622,16 +868,87 @@ TEST_F(ConsoleEndToEndTest, ANewerNextSupersedesAQueuedOneAndOnlyItIsSent) {
             R"({"id":2,"kind":"next","state":"queued","error":null})");
 
   ASSERT_EQ(loop(1500), "");
-  ASSERT_EQ(sender_.sends, 3);
+  ASSERT_EQ(sender_.sends, 4);
   EXPECT_EQ(sender_.last_target, "/v1/me/player/next");
   ASSERT_EQ(loop(1600), "");
-  EXPECT_EQ(sender_.sends, 3) << "one request at a time";
+  EXPECT_EQ(sender_.sends, 4) << "one request at a time";
   ASSERT_EQ(respond(1700, 204, ""), "");
   EXPECT_EQ(state_at(1800, "$.commands.transport"),
             R"({"id":2,"kind":"next","state":"done","error":null})");
   ASSERT_EQ(loop(1900), "");
-  ASSERT_EQ(sender_.sends, 4);
+  ASSERT_EQ(sender_.sends, 5);
   EXPECT_EQ(sender_.last_method, "GET") << "the superseded next is never sent";
+}
+
+// AC 3: a transfer to B is accepted, queued, sent and done while A is still
+// active; the polls that follow at once show B active.
+TEST_F(ConsoleEndToEndTest, TransferIsAcceptedThenSentThenDoneThenShownByThePlaybackPoll) {
+  start_playing(fixture("devices_list.json"));
+  ASSERT_EQ(state_at(1250, "$.active_device_id"), quoted(kDeviceA));
+  ASSERT_EQ(state_at(1250, "$.devices[1].id"), quoted(kDeviceB));
+  clock_.set(1300);
+  Response accepted(post("/api/device?id=" + std::string(kDeviceB)));
+  expect_api_reply(accepted, 202, R"({"v":1,"command_id":1})");
+  EXPECT_EQ(sender_.sends, 3) << "the handler sent something upstream";
+  EXPECT_EQ(state_at(1400, "$.commands.device"),
+            R"({"id":1,"kind":"device","state":"queued","error":null})");
+
+  ASSERT_EQ(loop(1500), "");
+  ASSERT_EQ(sender_.sends, 4);
+  EXPECT_EQ(sender_.last_method, "PUT");
+  EXPECT_EQ(sender_.last_target, "/v1/me/player");
+  EXPECT_EQ(sender_.last_headers,
+            "Authorization: Bearer fake-access-token-marker-1\r\n"
+            "Content-Type: application/json\r\n");
+  EXPECT_EQ(sender_.last_body,
+            R"({"device_ids":["0000000000000000000000000000000000000002"],"play":true})");
+  EXPECT_EQ(state_at(1600, "$.commands.device"),
+            R"({"id":1,"kind":"device","state":"sent","error":null})");
+
+  ASSERT_EQ(respond(1700, 204, ""), "") << "a transfer that succeeds prints nothing";
+  EXPECT_EQ(state_at(1800, "$.commands.device"),
+            R"({"id":1,"kind":"device","state":"done","error":null})");
+  EXPECT_EQ(state_at(1800, "$.active_device_id"), quoted(kDeviceA)) << "done is no change yet";
+  EXPECT_EQ(state_at(1800, "$.devices[1].active"), "false");
+
+  // The next passes send the device poll, then the playback poll.
+  answer_device_poll(1900, fixture("devices_list.json"));
+  EXPECT_EQ(state_at(1950, "$.active_device_id"), quoted(kDeviceA));
+  ASSERT_EQ(loop(2000), "");
+  ASSERT_EQ(sender_.sends, 6);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+  ASSERT_EQ(respond(2050, 200, kPlayingOnB), "");
+  EXPECT_EQ(state_at(2100, "$.active_device_id"), quoted(kDeviceB));
+  EXPECT_EQ(state_at(2100, "$.devices[0].id"), quoted(kDeviceA));
+  EXPECT_EQ(state_at(2100, "$.devices[0].active"), "false");
+  EXPECT_EQ(state_at(2100, "$.devices[1].id"), quoted(kDeviceB));
+  EXPECT_EQ(state_at(2100, "$.devices[1].active"), "true");
+  EXPECT_EQ(state_at(2100, "$.commands.device"),
+            R"({"id":1,"kind":"device","state":"done","error":null})");
+}
+
+// AC 4: while a console reads the state, a device poll goes 10 s after the
+// last one settled, and no read ever sends anything upstream.
+TEST_F(ConsoleEndToEndTest, ADevicePollGoes10sAfterTheLastAndNoReadSendsAnything) {
+  start_playing();  // The device poll settled at 1100.
+  for (std::uint64_t now_ms = 1300; now_ms < 11100; now_ms += 700) {
+    const int sends = sender_.sends;
+    clock_.set(now_ms);
+    Response state(get("/api/state"));
+    ASSERT_EQ(state.status(), 200);
+    EXPECT_EQ(sender_.sends, sends) << "a read sent something upstream at " << now_ms;
+    // Meanwhile the loop sends only the playback polls, every 2.5 s.
+    ASSERT_EQ(loop(now_ms), "");
+    if (sender_.sends > sends) {
+      ASSERT_EQ(sender_.last_target, kPlayerTarget);
+      ASSERT_EQ(respond(now_ms, 200, fixture("player_playing.json")), "");
+    }
+  }
+  const int sends = sender_.sends;
+  EXPECT_EQ(sends, 6);
+  ASSERT_EQ(loop(11099), "");
+  EXPECT_EQ(sender_.sends, sends);
+  answer_device_poll(11100);
 }
 
 }  // namespace

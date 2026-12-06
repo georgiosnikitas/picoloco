@@ -9,8 +9,20 @@ CommandQueue::Accepted CommandQueue::enqueue(CommandKind kind, std::uint64_t now
     accepted.superseded_id = latest->id;  // Replaced before it was sent.
   }
   accepted.id = next_id_++;
-  latest = Command{.id = accepted.id, .kind = kind, .accepted_ms = now_ms};
+  // Built in place: a Command is too big to copy through the stack.
+  Command& command = latest.emplace();
+  command.id = accepted.id;
+  command.kind = kind;
+  command.accepted_ms = now_ms;
   ++revision_;
+  return accepted;
+}
+
+CommandQueue::Accepted CommandQueue::enqueue_device(std::string_view device_id,
+                                                    std::uint64_t now_ms) {
+  const Accepted accepted = enqueue(CommandKind::kDevice, now_ms);
+  // An ID that does not fit is cut, and then names no listed device.
+  static_cast<void>(slot(CommandClass::kDevice)->device_id.assign(device_id));
   return accepted;
 }
 

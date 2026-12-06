@@ -254,6 +254,18 @@ TEST_F(StateJsonTest, CommandsShowTheLatestOfEachClassAndItsState) {
   EXPECT_EQ(text_at(text, "$.commands.volume.error.message"), "Spotify didn't accept it.");
 }
 
+TEST_F(StateJsonTest, DeviceCommandsPrintWithoutTheirTarget) {
+  ASSERT_EQ(commands_.enqueue_device("device-target-b", 0).id, 1U);
+  EXPECT_EQ(token_at(print(0), "$.commands.device"),
+            R"({"id":1,"kind":"device","state":"queued","error":null})");
+  commands_.fail_next(core::ApiError::kNoActiveDevice);
+  const std::string text = print(0);
+  EXPECT_EQ(token_at(text, "$.commands.device"),
+            R"({"id":1,"kind":"device","state":"failed","error":)"
+            R"({"code":"NO_ACTIVE_DEVICE","message":"Spotify has no active device."}})");
+  EXPECT_EQ(text.find("device-target-b"), std::string::npos);
+}
+
 TEST_F(StateJsonTest, SeqAddsTheQueueRevisionToTheModelSeq) {
   playing();
   finish(1000);

@@ -94,8 +94,10 @@ Besides the status line, the firmware prints these lines on USB serial:
 | `picoloco: refresh token saved` | Spotify replaced the refresh token, and the new one was saved to flash |
 | `picoloco: refresh token save failed` | The replacement refresh token could not be saved; it stays in use, and the next successful renewal saves it again |
 | `picoloco: spotify playback poll failed reason=<timeout\|connection\|http_<code>\|unusable_reply>` | A playback poll failed: no complete reply within 10 seconds, a DNS, connection or TLS failure, an HTTP error status (including a `401` on the retry after a renewal), or a `200` reply the Pico cannot use; the console keeps the last state, and the next poll waits at least 2.5 seconds (see [Console](#console)) |
-| `picoloco: spotify playback poll rate limited retry_after_s=<wait>` | Spotify answered a playback poll with `429` and a `Retry-After`; the next poll waits `<wait>` seconds, and at least 2.5 |
-| `picoloco: spotify <play\|pause\|next\|prev\|volume\|device> command failed reason=<http_<code>\|timeout\|connection\|expired\|no_active_device\|restricted_device\|renewal_failed\|auth_expired\|unsupported>` | A command from the console failed: Spotify answered with an HTTP error status (including a `401` on the retry after a renewal), no complete reply came within 10 seconds, a DNS, connection or TLS failure, it was still waiting to be sent 5 seconds after the Pico accepted it, there was no active output or a restricted one when it was about to be sent, the renewal it waited for after a `401` failed or found the authorization expired, or the authorization expired while it was queued; `unsupported` is a `volume` or `device` command, which this version cannot send. The console shows the failure (see [Console](#console)); a command that succeeds prints nothing |
+| `picoloco: spotify playback poll rate limited retry_after_s=<wait>` | Spotify answered a playback poll with `429` and a `Retry-After`; the next poll waits `<wait>` seconds, and at least 2.5, and the device poll waits for the same `Retry-After` |
+| `picoloco: spotify device poll failed reason=<timeout\|connection\|http_<code>\|unusable_reply>` | A device poll, which lists the outputs Spotify can play on, failed for the same reasons as a playback poll; the console keeps the last list, and the next device poll waits at least 10 seconds |
+| `picoloco: spotify device poll rate limited retry_after_s=<wait>` | Spotify answered a device poll with `429` and a `Retry-After`; the next device poll waits `<wait>` seconds, and at least 10, and the playback poll waits for the same `Retry-After` |
+| `picoloco: spotify <play\|pause\|next\|prev\|volume\|device> command failed reason=<http_<code>\|timeout\|connection\|expired\|no_active_device\|restricted_device\|device_gone\|renewal_failed\|auth_expired\|unsupported>` | A command from the console failed: Spotify answered with an HTTP error status (including a `401` on the retry after a renewal), no complete reply came within 10 seconds, a DNS, connection or TLS failure, it was still waiting to be sent 5 seconds after the Pico accepted it, there was no active output or a restricted one when it was about to be sent, the output a `device` command picked was no longer listed (`device_gone`) or had become restricted when it was about to be sent, the renewal it waited for after a `401` failed or found the authorization expired, or the authorization expired while it was queued; `unsupported` is a `volume` command, which this version cannot send. The console shows the failure (see [Console](#console)); a command that succeeds prints nothing |
 | `picoloco: console listen failed` | At boot, the console's web server could not listen on port 80; the console stays unavailable until the next restart |
 
 Mongoose's own log messages never reach USB serial on the firmware, and
@@ -106,7 +108,7 @@ setting (`MG_ENABLE_POSIX_FS`) is ever switched on. Its log level is also set
 to INFO, which keeps out its debug output, such as the SSID while joining.
 PicoLoco itself never prints credentials, tokens, the client ID, the config
 generation, the `Authorization` header, or any upstream request or response
-body. A successful playback poll prints nothing.
+body. A successful playback or device poll prints nothing.
 
 ### TLS trust bundle
 
@@ -330,20 +332,56 @@ Play/Pause again before the first press is confirmed sends the same command
 twice, which Spotify may refuse, so the note can say `Pause didn't go
 through` while the music is paused.
 
+Below the controls, the Devices card lists the outputs Spotify can play on,
+such as phones, computers and speakers with Spotify open, under a count such
+as `3 available`. Each card shows the output's type icon, its name, and a
+line that says `Active` for the one playing, `Restricted` for one Spotify
+won't let PicoLoco control, or otherwise its type; the active card is mauve
+with a green light. Before the first state arrives the card says `Looking for
+devices…`, and with no outputs `No devices found — open Spotify on your
+phone, computer, or speaker.` Click or tap a card, or press `Space` or
+`Enter` on a focused one, to move playback to that output and start it
+playing there: the card turns peach and says `Connecting…`, and the message
+at the bottom says `Switching to <name>…`. The card becomes `Active`, and the
+message says `Playing on <name>`, only once a later poll shows Spotify
+playing on it. If the Pico refuses the switch or Spotify rejects it, the
+message says why, as in `Couldn't switch to Kitchen — Spotify won't let
+PicoLoco control this device.`; with no confirmation within 10 seconds it
+says `Couldn't switch to <name>.` Either way the card goes back to how it
+was, and the output that was playing stays `Active`. A click on the active
+card, or on the one already connecting, does nothing, and one on another
+card replaces the switch in progress. A restricted card shows a lock instead
+of a light, and a click on it only says `<name> can't be controlled from
+here.` The cards can't be used while the Pico is offline, rate limited or
+not authorized.
+
+The list is only as fresh as the Pico's last device poll: an output where
+Spotify was just opened can take up to 10 seconds to appear, and one that
+closed as long to go. Spotify can list an output without an ID, which
+playback cannot be moved to; the console leaves it out unless it is the
+active output. And when Spotify gives an output a new ID, as some do when
+they restart, a switch to it is never confirmed and ends with `Couldn't
+switch to <name>.` even if the music moved.
+
 Each open console asks the Pico for the current state about every 2.5
 seconds, each time after the previous answer arrived, and once more straight
 away when the Pico accepts one of its commands. Browsers never talk to
-Spotify themselves: the Pico polls Spotify's playback state, one request at
-a time and about 2.5 seconds after the previous poll finished, and only
-while a console has asked for the state in the last 60 seconds. With no
-console open it stops polling; the next console to open starts it again, and
-shows the last state the Pico had until the first new poll a moment later.
-A failed poll is retried after the same jittered backoff as renewals, but
-never sooner than 2.5 seconds, and a `429` waits for Spotify's
-`Retry-After`. Once Spotify accepts a command, though, the next poll is due
-at once, cutting short the 2.5 seconds or a backoff but never a
-`Retry-After`, and goes after any renewal or command already waiting. While
-polls fail, the console keeps showing the last state.
+Spotify themselves: the Pico polls Spotify's playback state about 2.5
+seconds after the previous playback poll finished, and the list of outputs
+about 10 seconds after the previous device poll finished, one request at a
+time and only while a console has asked for the state in the last 60
+seconds. When both are due, the device poll goes first. With no console
+open it stops polling; the next console to open starts it again, and shows
+the last state the Pico had until the first new polls a moment later. A
+failed poll is retried after the same jittered backoff as renewals, but
+never sooner than 2.5 seconds, or 10 for the device poll, and a `429` to
+either poll holds both until Spotify's `Retry-After` has passed. Once
+Spotify accepts a command, though, both polls are due at once, the device
+poll first, cutting short their waits or a backoff but never a
+`Retry-After`, and they go after any renewal or command already waiting.
+Only the playback poll says which output is active, so a switch shows up
+with the playback poll right after the device poll. While polls fail, the
+console keeps showing the last state.
 Once a poll has succeeded, the USB serial status line follows playback too,
 as `status=playing`, `status=paused` or `status=idle`, but only while a
 console has asked for the state in the last 60 seconds; with no console
@@ -363,19 +401,24 @@ serves at most 6 connections at once and closes each one after its
 response.
 
 `GET /api/state` returns the Pico's cached snapshot as JSON, version 1 of the
-console API (`"v":1`): `status` (`starting` until the first successful poll,
-then `playing`, `paused` or `idle`, or `unprovisioned` or `auth_expired`),
-`seq` (goes up whenever the snapshot changes, commands included), `age_ms`
-(milliseconds since the last successful poll), `retry_after_s`, `track`
-(`title`, `artist`, `cover_url` and `duration_ms`, or `null`),
-`progress_ms`, `active_device_id`, `volume` (`supported` and `percent`),
-`devices` (the output Spotify reports) and `commands` (the newest
-`transport`, `volume` and `device` command, each `null` before the first).
-In this version `retry_after_s` is always `0`, `commands.volume` and
-`commands.device` are always `null`, and `age_ms` is `0` until the first
-successful poll. It answers only `GET`, any other method gets `404`, and a
-`GET` always answers `200` with `Cache-Control: no-store`, never makes the
-Pico contact Spotify, and never contains tokens or other credentials.
+console API (`"v":1`): `status` (`starting` until the first successful
+playback poll, then `playing`, `paused` or `idle`, or `unprovisioned` or
+`auth_expired`), `seq` (goes up whenever the snapshot changes, commands
+included), `age_ms` (milliseconds since the last successful playback poll),
+`retry_after_s`, `track` (`title`, `artist`, `cover_url` and `duration_ms`,
+or `null`), `progress_ms`, `active_device_id`, `volume` (`supported` and
+`percent`), `devices` and `commands` (the newest `transport`, `volume` and
+`device` command, each `null` before the first). `devices` is the device
+poll's list, at most 16 outputs in Spotify's order, each `{"id","name",
+"type","active","restricted","supports_volume"}`; the output the playback
+poll reports takes the place of the entry with its ID, or goes first when
+none has it, and is the only one that can be `active`. With nothing playing,
+none is active. In this version `retry_after_s` is always `0`,
+`commands.volume` is always `null`, and `age_ms` is `0` until the first
+successful playback poll. It answers only `GET`, any other method gets
+`404`, and a `GET` always answers `200` with `Cache-Control: no-store`, never
+makes the Pico contact Spotify, and never contains tokens or other
+credentials.
 
 `POST /api/play`, `/api/pause`, `/api/next` and `/api/prev` ask Spotify to
 play, pause, skip to the next track or go back, on whichever output is active
@@ -402,10 +445,31 @@ only a later poll shows that. A `failed` command's `error` is
 one that is still queued, which is then never sent, while one already sent
 always finishes. The Pico sends one request to Spotify at a time: a due
 token renewal first, then the retry of a request that got a `401` and waited
-for that renewal, then commands, oldest first, then the playback poll. A
-command not sent within 5 seconds of being accepted fails with
-`UPSTREAM_TIMEOUT` rather than change playback late, even one waiting for
-its retry after a `401`.
+for that renewal, then commands, oldest first, then the device poll, then
+the playback poll. A command not sent within 5 seconds of being accepted
+fails with `UPSTREAM_TIMEOUT` rather than change playback late, even one
+waiting for its retry after a `401`.
+
+`POST /api/device?id=<id>` asks Spotify to move playback to the listed
+output whose ID is exactly `<id>`, URL-encoded as in
+`encodeURIComponent()`, and to start playing there; the body is ignored. The
+Pico checks it against its cached snapshot in this order and answers at
+once, without contacting Spotify: `400` `BAD_REQUEST` when `id` is missing,
+empty, badly encoded or longer than 64 bytes; then the status, as for the
+other commands, with `503` `STARTING`, `UNPROVISIONED`, `AUTH_EXPIRED` or
+`OFFLINE`, or `429` `RATE_LIMITED`; then `404` `NO_ACTIVE_DEVICE` when no
+listed output has that ID, or `409` `RESTRICTED_DEVICE` when it is
+restricted; otherwise `202` with `{"v":1,"command_id":<n>}`. Unlike the
+other commands it needs no active output, and the output that is already
+active is accepted too. Any other method on this path gets `404`. In the
+state, `commands.device` is `{"id","kind","state","error"}`, with `kind`
+`device` and no ID of its own target, and goes through the same states as
+`commands.transport`. Just before sending it, the Pico checks that the
+output is still listed and not restricted, else it fails unsent with
+`NO_ACTIVE_DEVICE` or `RESTRICTED_DEVICE`; then it sends Spotify's Transfer
+Playback, `PUT /v1/me/player` with `{"device_ids":["<id>"],"play":true}`.
+`done` means Spotify took the transfer; only a later playback poll shows the
+output active.
 
 ## License
 

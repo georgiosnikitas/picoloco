@@ -1,9 +1,12 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <optional>
 #include <string_view>
 
 #include "core/command.hpp"
+#include "core/devices_reply.hpp"
 #include "core/player_reply.hpp"
 #include "mongoose.h"
 
@@ -29,6 +32,21 @@ inline constexpr std::string_view kPlayerTarget =
 //  - kFailed: anything else.
 void parse_player_reply(const mg_http_message& response, core::PlayerReply& reply);
 
+// Spotify's Get Available Devices (AD-3): "GET <kDevicesTarget>" to
+// api.spotify.com, authorized with the bearer header, with no body.
+inline constexpr std::string_view kDevicesTarget = "/v1/me/player/devices";
+
+// Fills `reply` in place from a /v1/me/player/devices response:
+//  - kDevices: a 200 whose body is a JSON object with a devices array. Each
+//    element that is an object whose id is a JSON string of 1 to 64 decoded
+//    bytes becomes a device, in Spotify's order, until 16 are kept; any other
+//    element is skipped. name and type are decoded and cut to their
+//    capacity, is_restricted and supports_volume count only as booleans, and
+//    is_active is never read: none of the devices is active.
+//  - kRateLimited: a 429 with a Retry-After of 1 to 9 digits.
+//  - kFailed: anything else.
+void parse_devices_reply(const mg_http_message& response, core::DevicesReply& reply);
+
 // One of Spotify's player commands (AD-4), sent to api.spotify.com with the
 // bearer header and an empty body. There is no query, so no device_id: the
 // command acts on whichever device is active when it reaches Spotify.
@@ -38,8 +56,23 @@ struct TransportRequest {
 };
 
 // The request for a transport kind: play and pause are PUTs, next and prev
-// POSTs. Volume and device have none yet.
+// POSTs. Volume has none yet, and device commands use the transfer below.
 std::optional<TransportRequest> transport_request(core::CommandKind kind);
+
+// Spotify's Transfer Playback (AD-4): "PUT <kTransferTarget>" to
+// api.spotify.com, with the bearer header and kJsonContentType, and a body
+// that names exactly one device and starts playback there.
+inline constexpr std::string_view kTransferTarget = "/v1/me/player";
+
+// Fits the body for a 64-byte ID whose every byte is escaped.
+inline constexpr std::size_t kTransferBodyCapacity = 192;
+using TransferBody = std::array<char, kTransferBodyCapacity>;
+
+// Writes {"device_ids":["<device_id>"],"play":true}, the ID escaped as a JSON
+// string, into `buffer` and returns a view of it; an empty view for an empty
+// ID, one that would not fit, or one holding a control character, which no
+// decoded ID does.
+std::string_view build_transfer_body(std::string_view device_id, TransferBody& buffer);
 
 // What a command's reply means: none for a 2xx, which Spotify uses to accept
 // it; a 404 is NO_ACTIVE_DEVICE, a 429 RATE_LIMITED, and anything else

@@ -33,16 +33,9 @@ static_assert(vocabulary_is_complete_and_unique<CommandState>(kCommandStateCount
 static_assert(vocabulary_is_complete_and_unique<ApiError>(kApiErrorCount),
               "ApiError and kApiErrorCount must cover every AD-5 code exactly once");
 
-}  // namespace
-
-const PlaybackModel::Device* active_device(const PlaybackModel& model) {
-  const std::span<const PlaybackModel::Device> devices = model.devices();
-  const auto found = std::find_if(devices.begin(), devices.end(),
-                                  [](const auto& device) { return device.active; });
-  return found == devices.end() ? nullptr : &*found;
-}
-
-std::optional<ApiError> check_transport(Status status, const PlaybackModel::Device* active) {
+// The statuses that refuse every command, whatever its target: the ones that
+// are not ready, and a rate limit.
+std::optional<ApiError> check_ready(Status status) {
   switch (status) {
     case Status::kUnprovisioned:
       return ApiError::kUnprovisioned;
@@ -55,14 +48,30 @@ std::optional<ApiError> check_transport(Status status, const PlaybackModel::Devi
     case Status::kRateLimited:
       return ApiError::kRateLimited;
     case Status::kNoActiveDevice:
-      return ApiError::kNoActiveDevice;
     case Status::kSpotifyUnavailable:
     case Status::kIdle:
     case Status::kPaused:
     case Status::kPlaying:
       break;
   }
-  return check_transport_target(active);
+  return std::nullopt;
+}
+
+}  // namespace
+
+const PlaybackModel::Device* active_device(const PlaybackModel& model) {
+  const std::span<const PlaybackModel::Device> devices = model.devices();
+  const auto found = std::find_if(devices.begin(), devices.end(),
+                                  [](const auto& device) { return device.active; });
+  return found == devices.end() ? nullptr : &*found;
+}
+
+std::optional<ApiError> check_transport(Status status, const PlaybackModel::Device* active) {
+  if (status == Status::kNoActiveDevice) {
+    return ApiError::kNoActiveDevice;
+  }
+  const std::optional<ApiError> not_ready = check_ready(status);
+  return not_ready ? not_ready : check_transport_target(active);
 }
 
 std::optional<ApiError> check_transport_target(const PlaybackModel::Device* active) {
@@ -73,6 +82,21 @@ std::optional<ApiError> check_transport_target(const PlaybackModel::Device* acti
     return ApiError::kRestrictedDevice;
   }
   return std::nullopt;
+}
+
+const PlaybackModel::Device* find_device(const PlaybackModel& model, std::string_view id) {
+  if (id.empty()) {
+    return nullptr;
+  }
+  const std::span<const PlaybackModel::Device> devices = model.devices();
+  const auto found = std::find_if(devices.begin(), devices.end(),
+                                  [id](const auto& device) { return device.id == id; });
+  return found == devices.end() ? nullptr : &*found;
+}
+
+std::optional<ApiError> check_device(Status status, const PlaybackModel::Device* target) {
+  const std::optional<ApiError> not_ready = check_ready(status);
+  return not_ready ? not_ready : check_transport_target(target);
 }
 
 }  // namespace picoloco::core

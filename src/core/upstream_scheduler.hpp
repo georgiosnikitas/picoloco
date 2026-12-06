@@ -17,7 +17,7 @@ class UpstreamScheduler {
     kRefresh,  // Send the token renewal.
     kReplay,   // Send the held request again.
     kCommand,  // Send the oldest waiting command.
-    kPoll,     // Send the playback poll.
+    kPoll,     // Send a due poll, of either kind.
   };
 
   enum class Answer : std::uint8_t {
@@ -30,9 +30,10 @@ class UpstreamScheduler {
   UpstreamScheduler& operator=(const UpstreamScheduler&) = delete;
 
   // What to send at `now_ms`, given whether a command waits and whether a
-  // poll is due. The first that applies: kWait while something is in flight
-  // or authorization has expired; kRefresh when a renewal is due; kWait while
-  // not authorized; kReplay while a request is held; kCommand; kPoll; kWait.
+  // poll of either kind is due. The first that applies: kWait while something
+  // is in flight or authorization has expired; kRefresh when a renewal is
+  // due; kWait while not authorized; kReplay while a request is held;
+  // kCommand; kPoll; kWait.
   [[nodiscard]] Next next(std::uint64_t now_ms, bool command_waiting, bool poll_due) const;
 
   // The renewal went out at `now_ms`; it is in flight until refresh_finished().

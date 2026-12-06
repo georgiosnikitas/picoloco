@@ -1,10 +1,27 @@
 // The PicoLoco console: polls GET /api/state, renders the stage, the
-// progress card and the transport keys, and advances progress locally every
-// second. A press sends one command and stays pending until a later snapshot
-// confirms the change, reports a failure, or 10 s pass. Everything it loads
-// comes from the Pico, except track artwork.
+// progress card, the transport keys and the Devices card, and advances
+// progress locally every second. A press sends one command and stays pending
+// until a later snapshot confirms the change, reports a failure, or 10 s
+// pass; a tap on a device card sends a transfer that stays pending until a
+// later snapshot shows that device active, reports a failure, or 10 s pass.
+// Everything it loads comes from the Pico, except track artwork.
 
 import { DEFAULT_AMBIENT_RGB, coverDataUri, designFor } from "./cover.mjs";
+import {
+  DEVICE_ICONS,
+  LOCK_ICON,
+  cardView,
+  deviceIdOf,
+  deviceOutcomeOf,
+  deviceUrl,
+  devicesOf,
+  gridState,
+  playingOnText,
+  restrictedText,
+  switchFailedText,
+  switchingText,
+  unconfirmedText,
+} from "./devices.mjs";
 import { progressView } from "./progress.mjs";
 import { viewOf } from "./snapshot.mjs";
 import {
@@ -18,6 +35,7 @@ import {
   outcomeOf,
   playPauseFace,
   playPauseKind,
+  postCommand,
   sendCommand,
   shortcutFor,
 } from "./transport.mjs";
@@ -72,6 +90,9 @@ export function createConsole(doc, env) {
     elapsed: byId("timeElapsed"),
     total: byId("timeTotal"),
     failureNote: byId("failureNote"),
+    deviceBadge: byId("deviceCountBadge"),
+    deviceGrid: byId("deviceGrid"),
+    deviceState: byId("deviceState"),
     toast: byId("hwToast"),
     toastLed: byId("toastLed"),
     toastText: byId("toastText"),
@@ -89,6 +110,11 @@ export function createConsole(doc, env) {
   // This console's one pending transport command, or null.
   let pending = null;
   let presses = 0;
+  // The device cards in grid order, each with its device's ID and its parts.
+  let cards = [];
+  // This console's one pending transfer, or null.
+  let transfer = null;
+  let taps = 0;
 
   function setAmbient(rgb) {
     doc.documentElement.style.setProperty("--ambient-rgb", rgb);
@@ -169,6 +195,90 @@ export function createConsole(doc, env) {
     renderArtwork(view.track);
     renderProgress();
     renderControls();
+    renderDevices();
+  }
+
+  function span(className) {
+    const part = doc.createElement("span");
+    part.className = className;
+    return part;
+  }
+
+  function setOptionalAttribute(element, name, value) {
+    if (value === null) {
+      element.removeAttribute(name);
+    } else {
+      element.setAttribute(name, value);
+    }
+  }
+
+  // A card for the device with `id`: an icon box, the name and meta lines,
+  // and an LED or a lock. Snapshot text only ever goes in as text.
+  function buildCard(id, index) {
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = "device-card";
+    const icon = span("device-icon-box");
+    icon.setAttribute("aria-hidden", "true");
+    const info = span("device-info");
+    const name = span("device-name");
+    const meta = span("device-meta");
+    meta.id = `deviceMeta${index}`;
+    info.append(name, meta);
+    const led = span("led led-off");
+    led.setAttribute("aria-hidden", "true");
+    const lock = span("device-lock");
+    lock.setAttribute("aria-hidden", "true");
+    lock.hidden = true;
+    lock.innerHTML = LOCK_ICON;
+    button.append(icon, info, led, lock);
+    button.addEventListener("click", (event) => {
+      // As for the transport keys: a pointer click leaves no card focused.
+      if (event.detail > 0) {
+        button.blur();
+      }
+      tap(id);
+    });
+    return { id, button, icon, iconKey: null, name, meta, led, lock };
+  }
+
+  function updateCard(card, device) {
+    const view = cardView(device, snapshot, transfer?.deviceId ?? null);
+    if (card.iconKey !== view.icon) {
+      card.icon.innerHTML = DEVICE_ICONS[view.icon];
+      card.iconKey = view.icon;
+    }
+    card.name.textContent = view.name;
+    card.meta.textContent = view.meta;
+    card.led.className = `led led-${view.led}`;
+    card.led.hidden = view.restricted;
+    card.lock.hidden = !view.restricted;
+    card.button.setAttribute("aria-pressed", String(view.pressed));
+    setOptionalAttribute(card.button, "aria-disabled", view.restricted ? "true" : null);
+    setOptionalAttribute(card.button, "aria-describedby", view.restricted ? card.meta.id : null);
+    setOptionalAttribute(card.button, "aria-busy", view.busy ? "true" : null);
+    card.button.disabled = view.disabled;
+  }
+
+  // The same IDs in the same order keep their cards; any other list rebuilds
+  // the grid, and the card that had focus gets it back if its ID is still
+  // listed.
+  function renderDevices() {
+    const state = gridState(snapshot);
+    el.deviceBadge.textContent = state.badge;
+    el.deviceState.textContent = state.text;
+    el.deviceState.hidden = state.kind === "cards";
+    const devices = state.kind === "cards" ? devicesOf(snapshot) : [];
+    const ids = devices.map(deviceIdOf);
+    let refocus;
+    if (ids.length !== cards.length || ids.some((id, i) => id !== cards[i].id)) {
+      const focused = cards.find((card) => card.button === doc.activeElement);
+      cards = ids.map(buildCard);
+      el.deviceGrid.replaceChildren(...cards.map((card) => card.button));
+      refocus = focused === undefined ? undefined : cards.find((card) => card.id === focused.id);
+    }
+    devices.forEach((device, i) => updateCard(cards[i], device));
+    refocus?.button.focus({ preventScroll: true });
   }
 
   // One toast at a time: a newer one replaces the text and tone and restarts
@@ -278,6 +388,92 @@ export function createConsole(doc, env) {
     requestPoll();
   }
 
+  // Stops the pending transfer's timer and renders the cards without it.
+  function clearTransfer() {
+    if (transfer === null) {
+      return;
+    }
+    env.clearTimeout(transfer.timer);
+    transfer = null;
+    renderDevices();
+  }
+
+  function failTransfer(text) {
+    clearTransfer();
+    showToast(text, "red");
+  }
+
+  // Settles the pending transfer against the snapshot that just arrived.
+  function settleTransfer() {
+    if (transfer === null) {
+      return;
+    }
+    const outcome = deviceOutcomeOf(snapshot, transfer);
+    switch (outcome.kind) {
+      case "confirmed":
+        clearTransfer();
+        showToast(playingOnText(outcome.name), "green");
+        break;
+      case "failed":
+        failTransfer(switchFailedText(transfer.name, outcome.message));
+        break;
+      case "superseded":
+        clearTransfer();
+        break;
+      default:
+        break;
+    }
+  }
+
+  // A tap on the card for the device with `id`, as the last snapshot shows
+  // it. The active card and this console's pending target do nothing, and a
+  // restricted card only says so. Any other sends a transfer that replaces
+  // the pending one; a late reply to an older tap is ignored.
+  async function tap(id) {
+    const card = cards.find((candidate) => candidate.id === id);
+    const device = devicesOf(snapshot).find((candidate) => deviceIdOf(candidate) === id);
+    if (card === undefined || device === undefined || card.button.disabled) {
+      return;
+    }
+    if (device.active === true || transfer?.deviceId === id) {
+      return;
+    }
+    const name = typeof device.name === "string" ? device.name : "";
+    if (device.restricted === true) {
+      showToast(restrictedText(name), "mauve");
+      return;
+    }
+    if (transfer !== null) {
+      env.clearTimeout(transfer.timer);
+    }
+    taps += 1;
+    const token = taps;
+    const isCurrent = () => transfer?.token === token;
+    transfer = {
+      token,
+      id: null,
+      deviceId: id,
+      name,
+      timer: env.setTimeout(() => {
+        if (isCurrent()) {
+          failTransfer(unconfirmedText(name));
+        }
+      }, UNCONFIRMED_MS),
+    };
+    renderDevices();
+    showToast(switchingText(name), "peach");
+    const reply = await postCommand(env, deviceUrl(id));
+    if (!isCurrent()) {
+      return;
+    }
+    if (reply.id === undefined) {
+      failTransfer(switchFailedText(name, reply.message));
+      return;
+    }
+    transfer.id = reply.id;
+    requestPoll();
+  }
+
   // A failed read keeps the last render; either way the next read goes
   // 2.5 s after this one settles, or at once when one was requested.
   async function poll() {
@@ -290,6 +486,7 @@ export function createConsole(doc, env) {
       receivedAt = env.now();
       render();
       settle();
+      settleTransfer();
     }
     readTimer = env.setTimeout(poll, readSoon ? 0 : POLL_DELAY_MS);
     readSoon = false;

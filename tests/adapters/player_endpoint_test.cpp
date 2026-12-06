@@ -1,18 +1,23 @@
-// The playback poll's reply parsing, against the fixtures in
-// tests/fixtures/spotify/player_*.json. They follow Spotify's documented Get
-// Playback State response and hold only placeholder values.
+// The playback and device polls' reply parsing, against the fixtures in
+// tests/fixtures/spotify/player_*.json and devices_*.json, and the requests
+// for player commands. The fixtures follow Spotify's documented Get Playback
+// State and Get Available Devices responses and hold only placeholder values.
 
 #include "adapters/spotify/player_endpoint.hpp"
 
+#include <algorithm>
+#include <cstddef>
 #include <fstream>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <gtest/gtest.h>
 
 #include "core/command.hpp"
+#include "core/devices_reply.hpp"
 #include "core/playback_model.hpp"
 #include "core/player_reply.hpp"
 #include "fakes/fake_upstream_sender.hpp"
@@ -315,9 +320,8 @@ TEST(PlayerCommandTest, TransportKindsAreSpotifysPlayerCommandsWithoutAQuery) {
   }
 }
 
-TEST(PlayerCommandTest, VolumeAndDeviceHaveNoRequestYet) {
+TEST(PlayerCommandTest, VolumeHasNoRequestYet) {
   EXPECT_FALSE(transport_request(core::CommandKind::kVolume));
-  EXPECT_FALSE(transport_request(core::CommandKind::kDevice));
 }
 
 TEST(PlayerCommandTest, A2xxAcceptsTheCommandAndAnythingElseFailsIt) {
@@ -329,6 +333,183 @@ TEST(PlayerCommandTest, A2xxAcceptsTheCommandAndAnythingElseFailsIt) {
   for (const int status : {0, 100, 199, 300, 304, 400, 401, 403, 405, 409, 411, 500, 502, 503}) {
     EXPECT_EQ(command_reply_error(status), core::ApiError::kUpstreamRejected) << status;
   }
+}
+
+// --- Device poll ------------------------------------------------------------
+
+using DevicesKind = core::DevicesReply::Kind;
+
+class DevicesEndpointTest : public ::testing::Test {
+ protected:
+  const core::DevicesReply& parse(int status, std::string_view body,
+                                  std::string_view headers = {}) {
+    const tests::HttpResponse response(status, body, headers);
+    EXPECT_TRUE(response.parsed());
+    parse_devices_reply(response.message(), reply_);
+    return reply_;
+  }
+
+  // The IDs of the parsed devices, in order.
+  std::vector<std::string> ids() const {
+    std::vector<std::string> result;
+    for (std::size_t i = 0; i < reply_.count; ++i) {
+      result.emplace_back(reply_.devices[i].id.view());
+    }
+    return result;
+  }
+
+  core::DevicesReply reply_;
+};
+
+TEST_F(DevicesEndpointTest, TargetIsSpotifysDeviceList) {
+  EXPECT_EQ(kDevicesTarget, "/v1/me/player/devices");
+}
+
+TEST_F(DevicesEndpointTest, ListKeepsEachUsableDeviceInOrderWithNoneActive) {
+  const core::DevicesReply& reply = parse(200, fixture("devices_list.json"));
+  ASSERT_EQ(reply.kind, DevicesKind::kDevices);
+  ASSERT_EQ(reply.count, 4U) << "the null ID, the 65-byte ID and the string are skipped";
+  EXPECT_EQ(ids(), (std::vector<std::string>{"0000000000000000000000000000000000000001",
+                                             "0000000000000000000000000000000000000002",
+                                             "0000000000000000000000000000000000000003",
+                                             "0000000000000000000000000000000000000004"}));
+  const core::PlaybackModel::Device& computer = reply.devices[0];
+  EXPECT_EQ(computer.name.view(), "Placeholder Computer");
+  EXPECT_EQ(computer.type.view(), "Computer");
+  EXPECT_FALSE(computer.active) << "only the playback poll says which device is active";
+  EXPECT_FALSE(computer.restricted);
+  EXPECT_TRUE(computer.supports_volume);
+  EXPECT_EQ(reply.devices[1].type.view(), "Smartphone");
+  EXPECT_FALSE(reply.devices[1].supports_volume);
+  EXPECT_EQ(reply.devices[2].name.view(), "Placeholder Kitchen Speaker");
+  EXPECT_TRUE(reply.devices[2].restricted);
+  EXPECT_EQ(reply.devices[3].name.view(), "Caf\xC3\xA9 \"Cast\" \\ Living Room");
+  EXPECT_EQ(reply.devices[3].type.view(), "CastAudio");
+  for (std::size_t i = 0; i < reply.count; ++i) {
+    EXPECT_FALSE(reply.devices[i].active) << i;
+  }
+}
+
+TEST_F(DevicesEndpointTest, OnlyTheFirstSixteenUsableDevicesAreKept) {
+  const core::DevicesReply& reply = parse(200, fixture("devices_many.json"));
+  ASSERT_EQ(reply.kind, DevicesKind::kDevices);
+  ASSERT_EQ(reply.count, core::PlaybackModel::kMaxDevices);
+  EXPECT_EQ(reply.devices[0].id.view(), "0000000000000000000000000000000000000101");
+  EXPECT_EQ(reply.devices[0].name.view(), "Placeholder Device 01");
+  EXPECT_EQ(reply.devices[15].id.view(), "0000000000000000000000000000000000000116");
+  EXPECT_EQ(reply.devices[15].name.view(), "Placeholder Device 16");
+}
+
+TEST_F(DevicesEndpointTest, EmptyListIsUsable) {
+  const core::DevicesReply& reply = parse(200, fixture("devices_empty.json"));
+  EXPECT_EQ(reply.kind, DevicesKind::kDevices);
+  EXPECT_EQ(reply.count, 0U);
+}
+
+TEST_F(DevicesEndpointTest, UnusableEntriesAreSkipped) {
+  const std::string id64(64, 'i');
+  const std::string escaped64 = [] {
+    std::string text;
+    for (int i = 0; i < 64; ++i) {
+      text += "\\u0041";  // One decoded byte each.
+    }
+    return text;
+  }();
+  const std::string body =
+      R"({"devices":[{"id":""},{"id":5},{"id":true},{"id":["x"]},{"name":"no id"},null,[],7,)"
+      R"({"id":"bad \q escape"},{"id":")" + std::string(65, 'x') + R"("},{"id":")" + id64 +
+      R"(","is_restricted":"yes","supports_volume":1},{"id":")" + escaped64 + R"("}]})";
+  const core::DevicesReply& reply = parse(200, body);
+  ASSERT_EQ(reply.kind, DevicesKind::kDevices);
+  EXPECT_EQ(ids(), (std::vector<std::string>{id64, std::string(64, 'A')}));
+  EXPECT_FALSE(reply.devices[0].restricted) << "only a boolean counts";
+  EXPECT_FALSE(reply.devices[0].supports_volume) << "only a boolean counts";
+  EXPECT_EQ(reply.devices[0].name.view(), "");
+  EXPECT_EQ(reply.devices[0].type.view(), "");
+}
+
+TEST_F(DevicesEndpointTest, LongNamesAndTypesAreCut) {
+  const core::DevicesReply& reply = parse(
+      200, R"({"devices":[{"id":"a","name":")" + std::string(80, 'N') + R"(","type":")" +
+               std::string(40, 'Y') + R"("}]})");
+  ASSERT_EQ(reply.count, 1U);
+  EXPECT_EQ(reply.devices[0].name.view(), std::string(64, 'N'));
+  EXPECT_EQ(reply.devices[0].type.view(), std::string(32, 'Y'));
+}
+
+TEST_F(DevicesEndpointTest, AnyOther200IsUnusable) {
+  for (const std::string_view body :
+       {"", " ", "{}", R"({"devices":null})", R"({"devices":{}})", R"({"devices":"[]"})", "[]",
+        "null", "<html>busy</html>", R"({"devices":[)"}) {
+    EXPECT_EQ(parse(200, body).kind, DevicesKind::kFailed) << body;
+    EXPECT_EQ(reply_.count, 0U) << body;
+  }
+}
+
+TEST_F(DevicesEndpointTest, RateLimitNeedsANumericRetryAfter) {
+  const core::DevicesReply& reply = parse(429, "", "Retry-After: 30\r\n");
+  EXPECT_EQ(reply.kind, DevicesKind::kRateLimited);
+  EXPECT_EQ(reply.retry_after_s, 30U);
+  EXPECT_EQ(parse(429, "").kind, DevicesKind::kFailed);
+  EXPECT_EQ(parse(429, "", "Retry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\n").kind,
+            DevicesKind::kFailed);
+}
+
+TEST_F(DevicesEndpointTest, OtherStatusesFail) {
+  for (const int status : {201, 204, 401, 403, 404, 500, 502, 503}) {
+    EXPECT_EQ(parse(status, fixture("devices_list.json")).kind, DevicesKind::kFailed) << status;
+    EXPECT_EQ(reply_.count, 0U) << status;
+  }
+}
+
+TEST_F(DevicesEndpointTest, EachParseResetsTheReplyInPlace) {
+  ASSERT_EQ(parse(200, fixture("devices_list.json")).count, 4U);
+  const core::DevicesReply& reply = parse(200, fixture("devices_empty.json"));
+  EXPECT_EQ(reply.count, 0U);
+  for (const core::PlaybackModel::Device& device : reply.devices) {
+    EXPECT_EQ(device, core::PlaybackModel::Device{});
+  }
+  ASSERT_EQ(parse(429, "", "Retry-After: 5\r\n").retry_after_s, 5U);
+  EXPECT_EQ(parse(503, "").retry_after_s, 0U);
+}
+
+// --- Transfer ---------------------------------------------------------------
+
+TEST(TransferTest, IsAPutOfOneDeviceThatStartsPlayback) {
+  EXPECT_EQ(kTransferTarget, "/v1/me/player");
+  TransferBody buffer{};
+  const std::string_view body = build_transfer_body(kDeviceId, buffer);
+  EXPECT_EQ(body, R"({"device_ids":["0000000000000000000000000000000000000001"],"play":true})");
+  EXPECT_EQ(body.data(), buffer.data());
+}
+
+TEST(TransferTest, IdIsEscapedAsAJsonString) {
+  TransferBody buffer{};
+  EXPECT_EQ(build_transfer_body(R"(id"with\quote)", buffer),
+            R"({"device_ids":["id\"with\\quote"],"play":true})");
+  EXPECT_EQ(build_transfer_body("Caf\xC3\xA9", buffer),
+            "{\"device_ids\":[\"Caf\xC3\xA9\"],\"play\":true}");
+}
+
+TEST(TransferTest, LongestIdFitsEvenWhenEveryByteIsEscaped) {
+  TransferBody buffer{};
+  const std::string id(core::PlaybackModel::kDeviceIdCapacity, '"');
+  std::string escaped;
+  for (std::size_t i = 0; i < id.size(); ++i) {
+    escaped += "\\\"";
+  }
+  EXPECT_EQ(build_transfer_body(id, buffer),
+            R"({"device_ids":[")" + escaped + R"("],"play":true})");
+}
+
+TEST(TransferTest, NoBodyForAnEmptyIdOneTooLongOrAControlCharacter) {
+  TransferBody buffer{};
+  ASSERT_FALSE(build_transfer_body(kDeviceId, buffer).empty());
+  EXPECT_TRUE(build_transfer_body("", buffer).empty());
+  EXPECT_TRUE(build_transfer_body(std::string(100, '"'), buffer).empty());
+  EXPECT_TRUE(build_transfer_body(std::string_view("a\0b", 3), buffer).empty());
+  EXPECT_TRUE(build_transfer_body("a\x01" "b", buffer).empty());
+  EXPECT_TRUE(std::all_of(buffer.begin(), buffer.end(), [](char c) { return c == '\0'; }));
 }
 
 }  // namespace

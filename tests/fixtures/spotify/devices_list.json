@@ -1,0 +1,65 @@
+{
+  "devices": [
+    {
+      "id": "0000000000000000000000000000000000000001",
+      "is_active": true,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Computer",
+      "supports_volume": true,
+      "type": "Computer",
+      "volume_percent": 59
+    },
+    {
+      "id": "0000000000000000000000000000000000000002",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Phone",
+      "supports_volume": false,
+      "type": "Smartphone",
+      "volume_percent": 100
+    },
+    {
+      "id": "0000000000000000000000000000000000000003",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": true,
+      "name": "Placeholder Kitchen Speaker",
+      "supports_volume": false,
+      "type": "Speaker",
+      "volume_percent": null
+    },
+    {
+      "id": "0000000000000000000000000000000000000004",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Caf\u00e9 \"Cast\" \\ Living\tRoom",
+      "supports_volume": true,
+      "type": "CastAudio",
+      "volume_percent": 30
+    },
+    {
+      "id": null,
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device Without An Id",
+      "supports_volume": true,
+      "type": "Speaker",
+      "volume_percent": 50
+    },
+    {
+      "id": "00000000000000000000000000000000000000000000000000000000000000005",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Placeholder Device With A Long Id",
+      "supports_volume": true,
+      "type": "TV",
+      "volume_percent": 50
+    },
+    "Placeholder Not A Device"
+  ]
+}

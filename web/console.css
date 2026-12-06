@@ -1,5 +1,5 @@
 /* PicoLoco console: the Now Playing stage, the progress card, the transport
-   keys and the toast, ported from
+   keys, the Devices card and the toast, ported from
    mockups/picoloco_rp2350_spotify_connect_console.html in the Catppuccin
    Macchiato theme. System fonts only; nothing loads from outside the Pico. */
 
@@ -580,6 +580,12 @@ body {
   margin-bottom: 8px;
 }
 
+.card-sub-meta {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--subtext0);
+}
+
 .progress-well {
   background: var(--well-bg);
   border: 1px solid var(--glass-border);
@@ -774,6 +780,154 @@ body {
 }
 
 /* ==========================================================================
+   Devices card: a grid of glass cards, one per device, two columns wide and
+   one at 350px and narrower. The card's attributes carry its state:
+   aria-pressed is Active, aria-busy Connecting…, and aria-disabled or
+   disabled the disabled look.
+   ========================================================================== */
+.devices-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 350px) {
+  .devices-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.device-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  min-height: 50px;
+  background: var(--glass-control-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 11px;
+  padding: 8px 10px;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  color: var(--text);
+  box-shadow: var(--control-shadow);
+  transition: transform 0.12s var(--ease-tactile), border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.device-card:hover {
+  background: var(--glass-control-hover);
+  border-color: var(--lavender);
+}
+
+.device-card:active {
+  transform: scale(0.98);
+}
+
+/* Active: frosted mauve tint, specular top rim and a green pulsing LED. */
+.device-card[aria-pressed="true"] {
+  background: var(--device-active-bg);
+  border-color: var(--mauve);
+  box-shadow: var(--device-active-shadow);
+}
+
+/* Connecting: a peach border while this console's transfer is pending. */
+.device-card[aria-busy="true"],
+.device-card[aria-busy="true"]:hover {
+  border-color: var(--peach);
+}
+
+.device-icon-box {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--well-bg);
+  border: 1px solid var(--glass-border);
+  display: grid;
+  place-items: center;
+  color: var(--subtext0);
+  flex-shrink: 0;
+}
+
+.device-card[aria-pressed="true"] .device-icon-box {
+  color: var(--mauve);
+  border-color: var(--mauve);
+}
+
+.device-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.device-name {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.device-meta {
+  display: block;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--subtext0);
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.device-card[aria-pressed="true"] .device-meta {
+  color: var(--green);
+  font-weight: 700;
+}
+
+/* Restricted: the lock glyph in place of the LED. */
+.device-lock {
+  display: inline-flex;
+  color: var(--subtext0);
+  flex-shrink: 0;
+}
+
+.device-lock[hidden],
+.device-card .led[hidden] {
+  display: none;
+}
+
+/* Disabled: 40% opacity, no hover or press, not-allowed cursor. */
+.device-card[aria-disabled="true"],
+.device-card:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.device-card[aria-disabled="true"]:not([aria-pressed="true"]):hover,
+.device-card:disabled:not([aria-pressed="true"]):hover {
+  background: var(--glass-control-bg);
+  border-color: var(--glass-border);
+}
+
+.device-card[aria-disabled="true"]:active,
+.device-card:disabled:active {
+  transform: none;
+}
+
+/* Looking for devices, or none found: one line in a dashed box. */
+.devices-empty-state {
+  background: var(--well-bg);
+  border: 1px dashed var(--glass-border);
+  border-radius: 10px;
+  padding: 14px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--subtext0);
+}
+
+/* ==========================================================================
    Toast: one short message at a time, with an LED in its tone
    ========================================================================== */
 .hw-toast {
@@ -820,6 +974,7 @@ body {
   .progress-fill,
   .hw-toast,
   .hw-key,
+  .device-card,
   .led {
     transition: none !important;
   }
