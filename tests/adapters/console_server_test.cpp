@@ -312,7 +312,7 @@ TEST_F(ConsoleServerTest, ServesEveryPackedFileWithItsMimeType) {
       type = "text/html; charset=utf-8";
     } else if (target.ends_with(".css")) {
       type = "text/css; charset=utf-8";
-    } else if (target.ends_with(".mjs")) {
+    } else if (target.ends_with(".mjs") || target.ends_with(".js")) {
       type = "text/javascript; charset=utf-8";
     }
     SCOPED_TRACE(target);
@@ -321,6 +321,7 @@ TEST_F(ConsoleServerTest, ServesEveryPackedFileWithItsMimeType) {
   }
   EXPECT_FALSE(packed("/web/console.css.gz").empty());
   EXPECT_FALSE(packed("/web/app.mjs.gz").empty());
+  EXPECT_FALSE(packed("/web/theme-boot.js.gz").empty());
 }
 
 TEST_F(ConsoleServerTest, MatchingEtagGetsANotModified) {

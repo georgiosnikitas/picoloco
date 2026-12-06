@@ -151,12 +151,26 @@ export function confirmedText(kind, snapshot) {
   }
 }
 
+// The Latin letter a keydown types, lower-cased: its key when that is a–z,
+// else, when it types a letter of another script, as on a Greek or Cyrillic
+// layout, the letter of the physical key its code names; otherwise "".
+function letterOf(event) {
+  const key = typeof event.key === "string" ? event.key : "";
+  if (/^[a-z]$/i.test(key)) {
+    return key.toLowerCase();
+  }
+  const code = typeof event.code === "string" ? event.code : "";
+  return /^\p{L}$/u.test(key) && /^Key[A-Z]$/.test(code) ? code.slice(3).toLowerCase() : "";
+}
+
 // The shortcut a keydown means, or null: Space is Play/Pause, ArrowLeft
-// Previous, ArrowRight Next, and m or M "mute". Ignored with Ctrl, Meta or
-// Alt, on auto-repeat, and while typing in a form field or editable element;
-// Space also while a button has focus, since that button's own click handles
-// it, and the arrows while an element with role="slider" has focus, since
-// the focused fader owns them. M still works while a button has focus.
+// Previous, ArrowRight Next, m or M "mute", and t or T "theme", or the M and
+// T keys on a layout of another script. Ignored with Ctrl, Meta or Alt, on
+// auto-repeat, and while typing in a form field or editable element; Space
+// also while a button has focus, since that button's own click handles it,
+// and the arrows while an element with role="slider" has focus, since the
+// focused fader owns them. M and T still work while a button or the fader
+// has focus.
 export function shortcutFor(event, focused) {
   if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) {
     return null;
@@ -175,8 +189,12 @@ export function shortcutFor(event, focused) {
   if (event.key === "ArrowRight") {
     return slider ? null : "next";
   }
-  if (event.key === "m" || event.key === "M") {
+  const letter = letterOf(event);
+  if (letter === "m") {
     return "mute";
+  }
+  if (letter === "t") {
+    return "theme";
   }
   return null;
 }

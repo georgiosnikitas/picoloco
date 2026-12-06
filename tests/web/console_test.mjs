@@ -1,13 +1,15 @@
-// The console's browser rows (stories 1.6 to 1.12), run by ctest as
+// The console's browser rows (stories 1.6 to 1.13), run by ctest as
 // `web_console` with `node --test`. The console runs against a small fake
 // DOM, fake timers and a fake fetch, so no browser is needed.
 
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
+import vm from "node:vm";
 
+import { SAMPLE_SIZE, ambientOf, backdropImage, sampleArtwork } from "../../web/ambient.mjs";
 import { FETCH_TIMEOUT_MS, POLL_DELAY_MS, STATE_URL, TICK_MS, TOAST_MS, createConsole, fetchSnapshot } from "../../web/app.mjs";
-import { DEFAULT_AMBIENT_RGB, DESIGNS, coverDataUri, coverKey, coverSvg, designFor, fnv1a32 } from "../../web/cover.mjs";
+import { DESIGNS, PALETTES, accentRgb, coverDataUri, coverKey, coverSvg, designFor, fnv1a32 } from "../../web/cover.mjs";
 import {
   DIAG_COPY,
   ERROR_STATUSES,
@@ -49,6 +51,7 @@ import {
 } from "../../web/recovery.mjs";
 import { createSimulator } from "../../web/simulator.mjs";
 import { COPY, activeDevice, restrictedText as stageRestrictedText, viewOf } from "../../web/snapshot.mjs";
+import { THEME_STORAGE_KEY, loadTheme, otherTheme, saveTheme, themeLabel, themeOf } from "../../web/theme.mjs";
 import {
   COMMAND_TIMEOUT_MS,
   RESTART_MARGIN_MS,
@@ -88,6 +91,9 @@ import {
 const WEB_DIR = new URL("../../web/", import.meta.url);
 
 const ELEMENT_IDS = [
+  "ambientBackdrop",
+  "headerStatusLed",
+  "btnThemeToggle",
   "playbackStatusLabel",
   "activeDeviceLabel",
   "vinylCarriage",
@@ -132,7 +138,7 @@ const ELEMENT_IDS = [
 ];
 const KEY_IDS = ["btnPrev", "btnPlayPause", "btnNext"];
 const DRAWER_BUTTON_IDS = ["sysDockToggleBtn", "btnLiveMode", "btnSimMode", "btnSyncState"];
-const BUTTON_IDS = [...KEY_IDS, "btnMute", ...DRAWER_BUTTON_IDS];
+const BUTTON_IDS = ["btnThemeToggle", ...KEY_IDS, "btnMute", ...DRAWER_BUTTON_IDS];
 
 class FakeElement {
   constructor(classes = [], tagName = "DIV") {
@@ -287,6 +293,18 @@ function fakeDocument() {
     ELEMENT_IDS.map((id) => [id, new FakeElement([], BUTTON_IDS.includes(id) ? "BUTTON" : "DIV")]),
   );
   // As in index.html before the console runs.
+  elements.get("ambientBackdrop").setAttribute("aria-hidden", "true");
+  elements.get("headerStatusLed").className = "led led-peach";
+  elements.get("headerStatusLed").setAttribute("aria-hidden", "true");
+  const pill = elements.get("btnThemeToggle");
+  for (const [name, value] of [
+    ["aria-pressed", "false"],
+    ["aria-label", "Theme: Macchiato"],
+    ["title", "Switch theme (T)"],
+    ["aria-keyshortcuts", "T"],
+  ]) {
+    pill.setAttribute(name, value);
+  }
   elements.get("vinylDisc").classes.add("paused");
   elements.get("visualizerStrip").classes.add("paused");
   for (const id of KEY_IDS) {
@@ -371,9 +389,33 @@ function fakeDocument() {
   return doc;
 }
 
+// A Storage over `entries` that records every write.
+function fakeStorage(entries = {}) {
+  const items = new Map(Object.entries(entries));
+  return {
+    items,
+    getItem: (key) => (items.has(key) ? items.get(key) : null),
+    setItem: (key, value) => items.set(key, String(value)),
+  };
+}
+
+// A Storage that throws on every read and write, as a blocked one does.
+function throwingStorage() {
+  return {
+    getItem() {
+      throw new Error("SecurityError: storage is blocked");
+    },
+    setItem() {
+      throw new Error("QuotaExceededError: storage is full");
+    },
+  };
+}
+
 // Timers that run only when a test fires them, and a fetch that answers each
 // URL with its own queued behaviours in order. `replies` is the queue for
-// reads of the state.
+// reads of the state. `storage` is an empty fake Storage, and each call of
+// sampleArtwork(url) adds { url, resolve } to `samples`, for the test to
+// settle.
 function fakeEnv() {
   const queues = new Map();
   const env = {
@@ -382,6 +424,11 @@ function fakeEnv() {
     intervals: [],
     replies: [],
     requests: [],
+    storage: fakeStorage(),
+    samples: [],
+    sampleArtwork(url) {
+      return new Promise((resolve) => env.samples.push({ url, resolve }));
+    },
     repliesTo(url) {
       if (!queues.has(url)) {
         queues.set(url, []);
@@ -485,12 +532,16 @@ async function nextRead(env) {
   return reads[0].ms;
 }
 
-// A started console whose first read answers with `first`. The toast that
-// first snapshot brings is dismissed, so a test sees only the ones after it.
-async function started(first = snapshot(), { at = 0 } = {}) {
+// A started console whose first read answers with `first`, and whose
+// storage is `storage`. The toast that first snapshot brings is dismissed, so
+// a test sees only the ones after it.
+async function started(first = snapshot(), { at = 0, storage } = {}) {
   const doc = fakeDocument();
   const env = fakeEnv();
   env.nowMs = at;
+  if (storage !== undefined) {
+    env.storage = storage;
+  }
   const app = createConsole(doc, env);
   env.replies.push(answers(first));
   await app.start();
@@ -854,50 +905,88 @@ test("the generated cover is picked from the title and artist, mod 4", () => {
   assert.deepEqual([...names].sort(), ["heptagram", "oscilloscope", "peaks", "tuningfork"]);
 });
 
-test("generated covers are local SVG in Macchiato without the mockup's demo text", () => {
-  for (const design of DESIGNS) {
-    const svg = coverSvg(design);
-    assert.doesNotMatch(svg, /<text/);
-    for (const tag of ["FI // 02", "7/8 POLY", "KLON", "DESERT", "KID A", "124 BPM", "CH-A", "ABSOLUTION"]) {
-      assert.ok(!svg.includes(tag), `${design.name} names "${tag}"`);
+test("generated covers are local SVG in either theme's palette without the mockup's demo text", () => {
+  for (const theme of ["macchiato", "latte"]) {
+    const other = PALETTES[otherTheme(theme)];
+    for (const design of DESIGNS) {
+      const svg = coverSvg(design, theme);
+      assert.doesNotMatch(svg, /<text/);
+      for (const tag of ["FI // 02", "7/8 POLY", "KLON", "DESERT", "KID A", "124 BPM", "CH-A", "ABSOLUTION"]) {
+        assert.ok(!svg.includes(tag), `${design.name} names "${tag}"`);
+      }
+      assert.ok(svg.includes(PALETTES[theme][design.accent]), `${theme} ${design.name}`);
+      for (const color of Object.values(other)) {
+        assert.ok(!svg.includes(color), `${theme} ${design.name} uses ${color} of the other theme`);
+      }
+      assert.match(coverDataUri(design, theme), /^data:image\/svg\+xml;charset=utf-8,/);
     }
-    assert.ok(svg.includes(design.accent));
-    assert.match(coverDataUri(design), /^data:image\/svg\+xml;charset=utf-8,/);
   }
+  assert.equal(coverSvg(DESIGNS[0], "dark"), coverSvg(DESIGNS[0], "macchiato"), "any other theme is Macchiato");
+});
+
+test("each design's accent is the mockup's tint for it in either theme", () => {
   assert.deepEqual(
-    DESIGNS.map((design) => design.accentRgb),
+    DESIGNS.map((design) => design.name),
+    ["heptagram", "tuningfork", "peaks", "oscilloscope"],
+  );
+  // The mockup's SIM_TRACKS: macchiatoRgb and latteRgb of each design.
+  assert.deepEqual(
+    DESIGNS.map((design) => accentRgb(design, "macchiato")),
     ["198, 160, 246", "245, 169, 127", "139, 213, 202", "138, 173, 244"],
+  );
+  assert.deepEqual(
+    DESIGNS.map((design) => accentRgb(design, "latte")),
+    ["136, 57, 239", "254, 100, 11", "23, 146, 153", "30, 102, 245"],
   );
 });
 
-test("without a cover URL the sleeve and label show the track's generated cover", async () => {
-  const { el, doc } = await started();
+// What the sleeve, the label and the backdrop show.
+function artworkOf(el) {
+  return {
+    sleeve: el.albumCoverImage.src,
+    label: el.vinylLabelImage.src,
+    backdrop: el.ambientBackdrop.properties.get("background-image"),
+  };
+}
+
+// The sleeve, the label and the backdrop all showing `src`.
+function showing(src) {
+  return { sleeve: src, label: src, backdrop: backdropImage(src) };
+}
+
+function ambient(doc) {
+  return doc.documentElement.properties.get("--ambient-rgb");
+}
+
+const MAUVE = Object.freeze({ macchiato: "198, 160, 246", latte: "136, 57, 239" });
+const COVER_URL = "https://i.scdn.co/image/placeholder-cover-300";
+
+test("without a cover URL the sleeve, the label and the backdrop show the track's generated cover", async () => {
+  const { el, doc, env } = await started();
   const design = designFor(snapshot().track);
-  assert.equal(el.albumCoverImage.src, coverDataUri(design));
-  assert.equal(el.vinylLabelImage.src, coverDataUri(design));
-  assert.equal(doc.documentElement.properties.get("--ambient-rgb"), design.accentRgb);
+  assert.deepEqual(artworkOf(el), showing(coverDataUri(design, "macchiato")));
+  assert.equal(ambient(doc), accentRgb(design, "macchiato"));
+  assert.deepEqual(env.samples, [], "a generated cover is not sampled");
 });
 
-test("real artwork keeps the default ambient color until it fails to load", async () => {
-  const url = "https://i.scdn.co/image/placeholder-cover-300";
-  const playing = snapshot({ track: { ...snapshot().track, cover_url: url } });
+test("real artwork keeps the theme's mauve until it fails to load", async () => {
+  const playing = snapshot({ track: { ...snapshot().track, cover_url: COVER_URL } });
   const { el, doc, env } = await started(playing);
-  assert.equal(el.albumCoverImage.src, url);
-  assert.equal(el.vinylLabelImage.src, url);
-  assert.equal(doc.documentElement.properties.get("--ambient-rgb"), DEFAULT_AMBIENT_RGB);
+  assert.deepEqual(artworkOf(el), showing(COVER_URL));
+  assert.equal(ambient(doc), MAUVE.macchiato);
 
-  // The same artwork on the next poll is not reloaded.
+  // The same artwork on the next poll is neither reloaded nor sampled again.
   el.albumCoverImage.src = "untouched";
   env.replies.push(answers(playing));
   await nextPoll(env);
   assert.equal(el.albumCoverImage.src, "untouched");
-  el.albumCoverImage.src = url;
+  assert.deepEqual(env.samples.map((sample) => sample.url), [COVER_URL]);
+  el.albumCoverImage.src = COVER_URL;
 
   el.albumCoverImage.onerror();
   const design = designFor(playing.track);
-  assert.equal(el.albumCoverImage.src, coverDataUri(design));
-  assert.equal(el.vinylLabelImage.src, coverDataUri(design));
-  assert.equal(doc.documentElement.properties.get("--ambient-rgb"), design.accentRgb);
+  assert.deepEqual(artworkOf(el), showing(coverDataUri(design, "macchiato")));
+  assert.equal(ambient(doc), accentRgb(design, "macchiato"));
 });
 
 test("a late load error from an earlier track's artwork changes nothing", async () => {
@@ -909,12 +998,14 @@ test("a late load error from an earlier track's artwork changes nothing", async 
   );
   await nextPoll(env);
   staleHandler();
-  assert.equal(el.albumCoverImage.src, "https://i.scdn.co/image/second");
+  assert.deepEqual(artworkOf(el), showing("https://i.scdn.co/image/second"));
+  assert.notEqual(el.albumCoverImage.onerror, null, "the shown artwork still falls back when it fails");
 });
 
 test("only https:// cover URLs are loaded", async () => {
-  const { el } = await started(snapshot({ track: { ...snapshot().track, cover_url: "http://example.com/a.jpg" } }));
+  const { el, env } = await started(snapshot({ track: { ...snapshot().track, cover_url: "http://example.com/a.jpg" } }));
   assert.match(el.albumCoverImage.src, /^data:image\/svg\+xml/);
+  assert.deepEqual(env.samples, []);
 });
 
 // A track without artwork whose generated cover is `name`.
@@ -936,14 +1027,13 @@ test("the generated cover and its tint follow the track", async () => {
   assert.notEqual(designFor(null).name, "peaks");
 
   const { el, doc, env } = await started(snapshot({ track: first }));
-  assert.equal(el.albumCoverImage.src, coverDataUri(designFor(first)));
-  assert.equal(doc.documentElement.properties.get("--ambient-rgb"), designFor(first).accentRgb);
+  assert.deepEqual(artworkOf(el), showing(coverDataUri(designFor(first), "macchiato")));
+  assert.equal(ambient(doc), accentRgb(designFor(first), "macchiato"));
 
   env.replies.push(answers(snapshot({ track: second })));
   await nextPoll(env);
-  assert.equal(el.albumCoverImage.src, coverDataUri(designFor(second)));
-  assert.equal(el.vinylLabelImage.src, coverDataUri(designFor(second)));
-  assert.equal(doc.documentElement.properties.get("--ambient-rgb"), designFor(second).accentRgb);
+  assert.deepEqual(artworkOf(el), showing(coverDataUri(designFor(second), "macchiato")));
+  assert.equal(ambient(doc), accentRgb(designFor(second), "macchiato"));
 });
 
 test("tracks that share a failing cover URL each fall back to their own design", async () => {
@@ -951,17 +1041,547 @@ test("tracks that share a failing cover URL each fall back to their own design",
   const first = { ...trackWithDesign("heptagram"), cover_url: url };
   const second = { ...trackWithDesign("peaks"), cover_url: url };
   const { el, doc, env } = await started(snapshot({ track: first }));
-  assert.equal(el.albumCoverImage.src, url);
+  assert.deepEqual(artworkOf(el), showing(url));
   el.albumCoverImage.onerror();
-  assert.equal(el.albumCoverImage.src, coverDataUri(designFor(first)));
+  assert.deepEqual(artworkOf(el), showing(coverDataUri(designFor(first), "macchiato")));
 
   env.replies.push(answers(snapshot({ track: second })));
   await nextPoll(env);
-  assert.equal(el.albumCoverImage.src, url, "the next track tries the shared cover again");
+  assert.deepEqual(artworkOf(el), showing(url), "the next track tries the shared cover again");
   el.albumCoverImage.onerror();
-  assert.equal(el.albumCoverImage.src, coverDataUri(designFor(second)));
-  assert.equal(el.vinylLabelImage.src, coverDataUri(designFor(second)));
-  assert.equal(doc.documentElement.properties.get("--ambient-rgb"), designFor(second).accentRgb);
+  assert.deepEqual(artworkOf(el), showing(coverDataUri(designFor(second), "macchiato")));
+  assert.equal(ambient(doc), accentRgb(designFor(second), "macchiato"));
+});
+
+test("a theme switch redraws a generated cover in the new palette, with its accent", async () => {
+  const track = trackWithDesign("heptagram");
+  const heptagram = designFor(track);
+  const { el, doc } = await started(snapshot({ track }));
+  assert.deepEqual(artworkOf(el), showing(coverDataUri(heptagram, "macchiato")));
+  assert.equal(ambient(doc), MAUVE.macchiato);
+
+  el.btnThemeToggle.click(1);
+  assert.deepEqual(artworkOf(el), showing(coverDataUri(heptagram, "latte")));
+  assert.equal(ambient(doc), MAUVE.latte);
+
+  // Another design's accent follows the theme too.
+  const peaks = { ...trackWithDesign("peaks"), cover_url: "https://i.scdn.co/image/peaks" };
+  const failed = await started(snapshot({ track: peaks }));
+  failed.el.albumCoverImage.onerror();
+  assert.equal(ambient(failed.doc), "139, 213, 202");
+  failed.el.btnThemeToggle.click(1);
+  assert.deepEqual(artworkOf(failed.el), showing(coverDataUri(designFor(peaks), "latte")));
+  assert.equal(ambient(failed.doc), "23, 146, 153");
+});
+
+test("real artwork is sampled for its tint, which survives a theme switch that reloads nothing", async () => {
+  const { el, doc, env } = await started(snapshot({ track: { ...snapshot().track, cover_url: COVER_URL } }));
+  assert.deepEqual(artworkOf(el), showing(COVER_URL));
+  assert.equal(ambient(doc), MAUVE.macchiato);
+  assert.deepEqual(env.samples.map((sample) => sample.url), [COVER_URL]);
+
+  env.samples[0].resolve("12, 34, 56");
+  await flush();
+  assert.equal(ambient(doc), "12, 34, 56");
+
+  el.albumCoverImage.src = "untouched";
+  el.vinylLabelImage.src = "untouched";
+  el.btnThemeToggle.click(1);
+  assert.deepEqual(artworkOf(el), { sleeve: "untouched", label: "untouched", backdrop: backdropImage(COVER_URL) });
+  assert.equal(ambient(doc), "12, 34, 56");
+  assert.equal(env.samples.length, 1, "nor sampled again");
+});
+
+test("a sample that gives no color leaves the theme's mauve, which follows the theme", async () => {
+  const { el, doc, env } = await started(snapshot({ track: { ...snapshot().track, cover_url: COVER_URL } }));
+  env.samples[0].resolve(null);
+  await flush();
+  assert.equal(ambient(doc), MAUVE.macchiato);
+  el.btnThemeToggle.click(1);
+  assert.equal(ambient(doc), MAUVE.latte);
+  assert.deepEqual(artworkOf(el), showing(COVER_URL));
+  el.btnThemeToggle.click(1);
+  assert.equal(ambient(doc), MAUVE.macchiato);
+});
+
+test("artwork that fails shows the generated cover in the current theme everywhere, and a later sample changes nothing", async () => {
+  const track = { ...trackWithDesign("tuningfork"), cover_url: COVER_URL };
+  const latte = fakeStorage({ [THEME_STORAGE_KEY]: "latte" });
+  const { el, doc, env } = await started(snapshot({ track }), { storage: latte });
+  assert.equal(ambient(doc), MAUVE.latte);
+  el.vinylLabelImage.onerror();
+  const design = designFor(track);
+  assert.deepEqual(artworkOf(el), showing(coverDataUri(design, "latte")));
+  assert.equal(ambient(doc), "254, 100, 11");
+  assert.equal(el.albumCoverImage.onerror, null, "the generated cover has no fallback");
+
+  env.samples[0].resolve("12, 34, 56");
+  await flush();
+  assert.equal(ambient(doc), "254, 100, 11");
+});
+
+test("a sample for artwork no longer shown changes nothing", async () => {
+  const first = snapshot({ track: { ...snapshot().track, cover_url: "https://i.scdn.co/image/first" } });
+  const second = snapshot({ track: { title: "Other", artist: "Artist", cover_url: "https://i.scdn.co/image/second", duration_ms: 1000 } });
+  const { doc, env } = await started(first);
+  env.replies.push(answers(second));
+  await nextPoll(env);
+  env.samples[0].resolve("12, 34, 56");
+  await flush();
+  assert.equal(ambient(doc), MAUVE.macchiato);
+
+  // Nor when that artwork shows again: its new sample decides.
+  env.replies.push(answers(first));
+  await nextPoll(env);
+  env.samples[1].resolve("90, 80, 70");
+  await flush();
+  assert.equal(ambient(doc), MAUVE.macchiato);
+  assert.deepEqual(env.samples.map((sample) => sample.url), [
+    "https://i.scdn.co/image/first",
+    "https://i.scdn.co/image/second",
+    "https://i.scdn.co/image/first",
+  ]);
+  env.samples[2].resolve("90, 80, 70");
+  await flush();
+  assert.equal(ambient(doc), "90, 80, 70");
+});
+
+test("ambientOf weighs the opaque pixels by chroma, or takes their plain mean when all are grey", () => {
+  const pixels = (...list) => Uint8ClampedArray.from(list.flat());
+  assert.equal(ambientOf(pixels([200, 100, 0, 255], [128, 128, 128, 255])), "200, 100, 0", "grey weighs nothing");
+  // (100, 50, 50) weighs 50 and (10, 10, 210) weighs 200.
+  assert.equal(ambientOf(pixels([100, 50, 50, 255], [10, 10, 210, 255])), "28, 18, 178");
+  assert.equal(ambientOf(pixels([255, 0, 0, 255], [0, 0, 255, 255])), "128, 0, 128", "rounded");
+  assert.equal(ambientOf(pixels([255, 0, 0, 127], [0, 0, 255, 128])), "0, 0, 255", "at least half opaque");
+  assert.equal(ambientOf(pixels([10, 10, 10, 255], [21, 21, 21, 255], [255, 0, 0, 0])), "16, 16, 16");
+  assert.equal(ambientOf(pixels([255, 0, 0, 0], [0, 255, 0, 127])), null);
+  assert.equal(ambientOf(new Uint8ClampedArray(0)), null);
+  assert.equal(ambientOf(Uint8ClampedArray.from([255, 0, 0, 255, 9, 9, 9])), "255, 0, 0", "a partial pixel is ignored");
+});
+
+test("backdropImage quotes its source, percent-encoding what could end the string", () => {
+  assert.equal(backdropImage(COVER_URL), `url("${COVER_URL}")`);
+  assert.equal(backdropImage('https://x/a"b\\c\nd\re\ff'), 'url("https://x/a%22b%5Cc%0Ad%0De%0Cf")');
+  const uri = coverDataUri(DESIGNS[1], "latte");
+  assert.equal(backdropImage(uri), `url("${uri}")`, "a generated cover needs no escaping");
+});
+
+// A document whose images and canvases the test drives: `made` lists each
+// element sampleArtwork() creates. A canvas reads `data`, or throws as a
+// tainted one does when `blocked`.
+function samplingDocument({ data = [12, 34, 56, 255], blocked = false } = {}) {
+  const made = [];
+  const doc = {
+    createElement(tag) {
+      const element = { tag };
+      if (tag === "canvas") {
+        element.getContext = () => ({
+          drawImage: (...args) => {
+            element.drawn = args;
+          },
+          getImageData: (...args) => {
+            element.read = args;
+            if (blocked) {
+              throw new Error("SecurityError: the canvas has been tainted by cross-origin data");
+            }
+            return { data: Uint8ClampedArray.from(data) };
+          },
+        });
+      }
+      made.push(element);
+      return element;
+    },
+  };
+  return { doc, made };
+}
+
+test("sampleArtwork reads the artwork from its own anonymous-CORS image on a 16 px canvas, else gives null", async () => {
+  const { doc, made } = samplingDocument();
+  const sample = sampleArtwork(doc, COVER_URL);
+  const [image] = made;
+  assert.deepEqual([image.tag, image.crossOrigin, image.src], ["img", "anonymous", COVER_URL]);
+  image.onload();
+  assert.equal(await sample, "12, 34, 56");
+  const canvas = made[1];
+  assert.equal(SAMPLE_SIZE, 16);
+  assert.deepEqual([canvas.tag, canvas.width, canvas.height], ["canvas", SAMPLE_SIZE, SAMPLE_SIZE]);
+  assert.deepEqual(canvas.drawn, [image, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE]);
+  assert.deepEqual(canvas.read, [0, 0, SAMPLE_SIZE, SAMPLE_SIZE]);
+
+  const failing = samplingDocument();
+  const failed = sampleArtwork(failing.doc, COVER_URL);
+  failing.made[0].onerror();
+  assert.equal(await failed, null, "a load failure, as without CORS headers");
+
+  const tainted = samplingDocument({ blocked: true });
+  const blocked = sampleArtwork(tainted.doc, COVER_URL);
+  tainted.made[0].onload();
+  assert.equal(await blocked, null, "a blocked read");
+
+  const clear = samplingDocument({ data: [0, 0, 0, 0] });
+  const empty = sampleArtwork(clear.doc, COVER_URL);
+  clear.made[0].onload();
+  assert.equal(await empty, null, "no opaque pixel");
+});
+
+// --- Header and theme ---------------------------------------------------------
+
+// The theme as <html> and the pill show it.
+function themeView(doc) {
+  const pill = doc.el.btnThemeToggle;
+  return {
+    theme: doc.documentElement.getAttribute("data-theme"),
+    pressed: pill.getAttribute("aria-pressed"),
+    label: pill.getAttribute("aria-label"),
+  };
+}
+
+const MACCHIATO_VIEW = Object.freeze({ theme: "macchiato", pressed: "false", label: "Theme: Macchiato" });
+const LATTE_VIEW = Object.freeze({ theme: "latte", pressed: "true", label: "Theme: Latte" });
+
+// A console started with `storage`, whose first read never answers.
+function startedWith(storage) {
+  const doc = fakeDocument();
+  const env = fakeEnv();
+  env.storage = storage;
+  env.replies.push(hangs());
+  createConsole(doc, env).start();
+  return { doc, el: doc.el, env };
+}
+
+test("a first visit starts in Macchiato with no toast and stores nothing", () => {
+  const { doc, el, env } = startedWith(fakeStorage());
+  assert.deepEqual(themeView(doc), MACCHIATO_VIEW);
+  assert.equal(toast(el).visible, false);
+  assert.deepEqual([...env.storage.items], []);
+});
+
+test("the pill and T flip the theme, store it and name it in a mauve toast", async () => {
+  const { doc, el, env } = await started();
+  assert.equal(doc.documentElement.hasAttribute("data-theme-switched"), false, "a load fades no page color");
+  el.btnThemeToggle.focus();
+  el.btnThemeToggle.click(1);
+  assert.equal(doc.documentElement.hasAttribute("data-theme-switched"), true, "the switch fades them");
+  assert.deepEqual(themeView(doc), LATTE_VIEW);
+  assert.equal(env.storage.items.get(THEME_STORAGE_KEY), "latte");
+  assert.deepEqual(toast(el), { text: "Catppuccin Latte", led: "led led-mauve", visible: true });
+  assert.equal(doc.activeElement, doc.body, "a pointer click leaves the pill unfocused");
+
+  const event = doc.keydown({ key: "T", code: "KeyT", shiftKey: true });
+  assert.ok(event.defaultPrevented);
+  assert.deepEqual(themeView(doc), MACCHIATO_VIEW);
+  assert.equal(env.storage.items.get(THEME_STORAGE_KEY), "macchiato");
+  assert.deepEqual(toast(el), { text: "Catppuccin Macchiato", led: "led led-mauve", visible: true });
+
+  assert.ok(doc.keydown({ key: "t", code: "KeyT" }).defaultPrevented);
+  assert.deepEqual(themeView(doc), LATTE_VIEW);
+  // A keyboard click keeps focus, and the theme never reaches the Pico.
+  el.btnThemeToggle.focus();
+  el.btnThemeToggle.click(0);
+  assert.equal(doc.activeElement, el.btnThemeToggle);
+  assert.deepEqual(themeView(doc), MACCHIATO_VIEW);
+  assert.deepEqual(commandRequests(env), []);
+});
+
+test("a console started with Latte stored starts in Latte, with no toast", () => {
+  const { doc, el } = startedWith(fakeStorage({ [THEME_STORAGE_KEY]: "latte" }));
+  assert.deepEqual(themeView(doc), LATTE_VIEW);
+  assert.equal(toast(el).visible, false);
+  const design = designFor(null);
+  assert.deepEqual(artworkOf(el), showing(coverDataUri(design, "latte")));
+  assert.equal(ambient(doc), accentRgb(design, "latte"));
+});
+
+test("any other stored value, or a storage that throws, gives Macchiato, and toggling still flips the page", () => {
+  for (const storage of [fakeStorage({ [THEME_STORAGE_KEY]: "dark" }), throwingStorage(), null, undefined]) {
+    const { doc, el } = startedWith(storage);
+    assert.deepEqual(themeView(doc), MACCHIATO_VIEW);
+    el.btnThemeToggle.click(1);
+    assert.deepEqual(themeView(doc), LATTE_VIEW);
+    assert.equal(toast(el).text, "Catppuccin Latte");
+    doc.keydown({ key: "t" });
+    assert.deepEqual(themeView(doc), MACCHIATO_VIEW);
+  }
+  // A storage that throws keeps no choice, so the next load is Macchiato.
+  const blocked = throwingStorage();
+  startedWith(blocked).el.btnThemeToggle.click(1);
+  assert.deepEqual(themeView(startedWith(blocked).doc), MACCHIATO_VIEW);
+});
+
+test("T does nothing with Ctrl, Cmd or Alt, on repeat or in a form field, and leaves its default alone", async () => {
+  const { doc, el, env } = await started();
+  for (const init of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { repeat: true }]) {
+    assert.equal(doc.keydown({ key: "t", code: "KeyT", ...init }).defaultPrevented, false, Object.keys(init)[0]);
+  }
+  const editable = new FakeElement([], "DIV");
+  editable.isContentEditable = true;
+  for (const field of [new FakeElement([], "INPUT"), new FakeElement([], "TEXTAREA"), new FakeElement([], "SELECT"), editable]) {
+    field.ownerDocument = doc;
+    field.focus();
+    assert.equal(doc.keydown({ key: "T", code: "KeyT" }).defaultPrevented, false, field.tagName);
+  }
+  assert.deepEqual(themeView(doc), MACCHIATO_VIEW);
+  assert.equal(toast(el).visible, false);
+  assert.deepEqual([...env.storage.items], []);
+});
+
+test("T switches the theme while a key, the mute key, the fader or a card has focus, and focus stays", async () => {
+  const { doc, el } = await started();
+  assert.equal(el.volFader.getAttribute("tabindex"), "0", "the fader can have focus");
+  const focusable = [el.btnPlayPause, el.btnMute, el.volFader, el.btnThemeToggle, el.sysDockToggleBtn, cards(el)[0]];
+  let expected = MACCHIATO_VIEW;
+  for (const element of focusable) {
+    element.focus();
+    assert.ok(doc.keydown({ key: "t", code: "KeyT" }).defaultPrevented, element.tagName);
+    expected = expected === MACCHIATO_VIEW ? LATTE_VIEW : MACCHIATO_VIEW;
+    assert.deepEqual(themeView(doc), expected);
+    assert.equal(doc.activeElement, element);
+  }
+  assert.deepEqual(level(el), ["59%", "mauve", "59%"], "the fader did not move");
+});
+
+test("the pill is never disabled: it works before a snapshot, while unreachable, while blocked and in Simulator", async () => {
+  const toggles = (doc, el) => {
+    assert.equal(el.btnThemeToggle.disabled, false);
+    const before = themeView(doc).theme;
+    el.btnThemeToggle.click(1);
+    assert.notEqual(themeView(doc).theme, before);
+  };
+  const first = startedWith(fakeStorage());
+  toggles(first.doc, first.el);
+  for (const status of ["auth_expired", "unprovisioned", "rate_limited", "offline"]) {
+    const { doc, el } = await started(snapshot({ status }));
+    toggles(doc, el);
+  }
+  const { doc, el, env } = await started();
+  env.replies.push(rejects());
+  await nextRead(env);
+  assert.equal(el.trackTitle.textContent, "Can't reach picoloco");
+  toggles(doc, el);
+  const simulator = await inSimulator();
+  toggles(simulator.doc, simulator.el);
+  assert.equal(simulator.env.requests.filter((request) => request.url !== STATE_URL).length, 0);
+});
+
+test("the header LED follows the stage: red with a failure, green playing, off idle, peach otherwise", async () => {
+  const led = (el) => el.headerStatusLed.className;
+  assert.equal(led(startedWith(fakeStorage()).el), "led led-peach", "before the first snapshot");
+  const expected = {
+    playing: "led led-green",
+    paused: "led led-peach",
+    starting: "led led-peach",
+    rate_limited: "led led-peach",
+    idle: "led led-off",
+    no_active_device: "led led-off",
+    offline: "led led-red",
+    spotify_unavailable: "led led-red",
+    auth_expired: "led led-red",
+    unprovisioned: "led led-red",
+  };
+  for (const [status, className] of Object.entries(expected)) {
+    const { el } = await started(snapshot({ status }));
+    assert.equal(led(el), className, status);
+  }
+
+  // Red while unreachable, then the state's color with the next snapshot.
+  const { el, env } = await started();
+  env.replies.push(rejects());
+  await nextRead(env);
+  assert.equal(led(el), "led led-red");
+  env.replies.push(rejects());
+  await nextRead(env);
+  assert.equal(led(el), "led led-red", "it stays red");
+  env.replies.push(answers(snapshot({ status: "paused" })));
+  await nextRead(env);
+  assert.equal(led(el), "led led-peach");
+
+  // A pending command or transfer leaves it alone.
+  env.repliesTo("/api/play").push(hangs());
+  el.btnPlayPause.click(1);
+  assert.deepEqual(busy(el), ["btnPlayPause"]);
+  assert.equal(led(el), "led led-peach");
+  const transferring = await started(LISTED);
+  transferring.env.repliesTo(deviceUrl(PHONE.id)).push(hangs());
+  cards(transferring.el)[1].click(1);
+  assert.equal(metaOf(cards(transferring.el)[1]), "Connecting…");
+  assert.equal(led(transferring.el), "led led-green");
+});
+
+test("viewOf's LED is red exactly when the artist line is, green while playing, and off idle or with no active device", () => {
+  const view = (overrides, unreachable = false) => viewOf(overrides === null ? null : snapshot(overrides), unreachable);
+  assert.equal(view(null).led, "peach");
+  for (const overrides of [null, {}, { status: "idle" }]) {
+    assert.equal(view(overrides, true).led, "red");
+  }
+  const statuses = ["playing", "paused", "idle", "no_active_device", "starting", "rate_limited", "unknown",
+    "offline", "spotify_unavailable", "auth_expired", "unprovisioned"];
+  for (const status of statuses) {
+    const { led, error, playing } = view({ status });
+    assert.equal(led === "red", error, status);
+    assert.equal(led === "green", playing, status);
+  }
+  assert.deepEqual(statuses.map((status) => view({ status }).led), [
+    "green", "peach", "off", "off", "peach", "peach", "peach", "red", "red", "red", "red",
+  ]);
+  // A restricted active device names itself on the artist line, not in red.
+  const kitchen = { id: "k", name: "Kitchen", type: "Speaker", active: true, restricted: true, supports_volume: false };
+  assert.equal(view({ status: "playing", devices: [kitchen] }).led, "green");
+  assert.equal(view({ status: "idle", track: null, devices: [kitchen] }).led, "off");
+});
+
+test("the theme rules: Latte only for latte, and storage that never throws", () => {
+  assert.equal(themeOf("latte"), "latte");
+  for (const value of [null, undefined, "", "dark", "Latte", "macchiato", 1]) {
+    assert.equal(themeOf(value), "macchiato", String(value));
+  }
+  assert.deepEqual([otherTheme("macchiato"), otherTheme("latte"), otherTheme("dark")], ["latte", "macchiato", "latte"]);
+  assert.deepEqual([themeLabel("macchiato"), themeLabel("latte"), themeLabel("dark")], ["Theme: Macchiato", "Theme: Latte", "Theme: Macchiato"]);
+
+  assert.equal(loadTheme(fakeStorage({ [THEME_STORAGE_KEY]: "latte" })), "latte");
+  for (const storage of [fakeStorage(), fakeStorage({ [THEME_STORAGE_KEY]: "dark" }), fakeStorage({ other: "latte" }), throwingStorage(), null, undefined]) {
+    assert.equal(loadTheme(storage), "macchiato");
+  }
+  const storage = fakeStorage();
+  saveTheme(storage, "latte");
+  assert.equal(storage.items.get(THEME_STORAGE_KEY), "latte");
+  saveTheme(storage, "dark");
+  assert.equal(storage.items.get(THEME_STORAGE_KEY), "macchiato");
+  assert.doesNotThrow(() => saveTheme(throwingStorage(), "latte"));
+  assert.doesNotThrow(() => saveTheme(null, "latte"));
+});
+
+test("theme-boot.js, a classic script, sets data-theme=latte only when theme.mjs's key holds latte", () => {
+  const source = readFileSync(new URL("theme-boot.js", WEB_DIR), "utf8");
+  assert.doesNotMatch(source, /^\s*(import|export)\b/m);
+  // Runs the script as a page would before the stylesheet, and returns the
+  // attributes it put on <html>. `storage` "missing" leaves localStorage
+  // undefined, and "denied" makes reading it throw.
+  const boot = (storage) => {
+    const attributes = {};
+    const context = { document: { documentElement: { setAttribute: (name, value) => (attributes[name] = String(value)) } } };
+    if (storage === "denied") {
+      Object.defineProperty(context, "localStorage", {
+        get() {
+          throw new Error("SecurityError: storage is blocked");
+        },
+      });
+    } else if (storage !== "missing") {
+      context.localStorage = storage;
+    }
+    vm.runInNewContext(source, context);
+    return attributes;
+  };
+  assert.deepEqual(boot(fakeStorage({ [THEME_STORAGE_KEY]: themeOf("latte") })), { "data-theme": "latte" });
+  for (const storage of [fakeStorage(), fakeStorage({ [THEME_STORAGE_KEY]: "dark" }), throwingStorage(), "denied", "missing"]) {
+    assert.deepEqual(boot(storage), {});
+  }
+});
+
+// Runs app.mjs's own bootstrap, as the page does, against a fake window and
+// document, then `check(console)`. `localStorage` is the window's storage,
+// or "denied" for one whose getter throws. The globals stay until `check`
+// ends, since the console reads the window's timers and clock as it goes.
+async function withBootedConsole(name, localStorage, first, check) {
+  const doc = fakeDocument();
+  const made = [];
+  const createElement = doc.createElement;
+  doc.createElement = (tag) => {
+    const element = createElement(tag);
+    made.push(element);
+    return element;
+  };
+  const env = fakeEnv();
+  env.replies.push(answers(first));
+  const win = {
+    fetch: (url, options) => env.fetch(url, options),
+    setTimeout: (callback, ms) => env.setTimeout(callback, ms),
+    clearTimeout: (id) => env.clearTimeout(id),
+    setInterval: (callback, ms) => env.setInterval(callback, ms),
+    performance: { now: () => env.now() },
+  };
+  if (localStorage === "denied") {
+    Object.defineProperty(win, "localStorage", {
+      get() {
+        throw new Error("SecurityError: storage is blocked");
+      },
+    });
+  } else {
+    win.localStorage = localStorage;
+  }
+  globalThis.window = win;
+  globalThis.document = doc;
+  try {
+    await import(`../../web/app.mjs?boot=${name}`);
+    await flush();
+    await check({ doc, el: doc.el, made });
+  } finally {
+    delete globalThis.window;
+    delete globalThis.document;
+  }
+}
+
+test("app.mjs's own bootstrap keeps the theme in the window's storage, survives a blocked one, and samples real artwork", async () => {
+  const latte = fakeStorage({ [THEME_STORAGE_KEY]: "latte" });
+  await withBootedConsole("latte", latte, snapshot(), ({ doc, el }) => {
+    assert.equal(el.trackTitle.textContent, "Placeholder Track", "the console started");
+    assert.equal(doc.documentElement.getAttribute("data-theme"), "latte");
+    el.btnThemeToggle.click(1);
+    assert.equal(latte.items.get(THEME_STORAGE_KEY), "macchiato");
+  });
+
+  await withBootedConsole("denied", "denied", snapshot(), ({ doc, el }) => {
+    assert.equal(el.trackTitle.textContent, "Placeholder Track", "the console started");
+    assert.equal(doc.documentElement.getAttribute("data-theme"), "macchiato");
+    el.btnThemeToggle.click(1);
+    assert.equal(doc.documentElement.getAttribute("data-theme"), "latte");
+  });
+
+  const cover = snapshot({ track: { ...snapshot().track, cover_url: COVER_URL } });
+  await withBootedConsole("cover", fakeStorage(), cover, ({ made }) => {
+    const images = made.filter((element) => element.tagName === "IMG");
+    assert.deepEqual(images.map((image) => [image.crossOrigin, image.src]), [["anonymous", COVER_URL]]);
+  });
+});
+
+test("Latte redefines every theme token, and every var() without a fallback names a defined or registered property", () => {
+  const css = readFileSync(new URL("console.css", WEB_DIR), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const block = (selector) => {
+    const start = css.indexOf(`\n${selector} {`);
+    assert.ok(start >= 0, selector);
+    return css.slice(start, css.indexOf("\n}", start));
+  };
+  const declared = (source) => new Map([...source.matchAll(/(--[\w-]+)\s*:\s*([^;]*);/g)].map(([, name, value]) => [name, value.trim()]));
+  const macchiato = declared(block(":root"));
+  const latte = declared(block(':root[data-theme="latte"]'));
+  const themeIndependent = /^--(radius|space|motion)-|^--(chassis-max|chassis-max-wide|sleeve-size|font-sans|font-mono|ease-tactile)$/;
+  const themeTokens = [...macchiato.keys()].filter((name) => !themeIndependent.test(name));
+  assert.deepEqual([...latte.keys()].sort(), themeTokens.sort());
+  assert.ok(themeTokens.includes("--ambient-rgb") && themeTokens.includes("--theme-icon"));
+  for (const name of ["--surface0", "--overlay2", "--blue"]) {
+    assert.ok(!macchiato.has(name), `${name} is dropped`);
+  }
+
+  // DESIGN.md's palette, crust to pink and play-hover, and each -latte sibling.
+  const design = readFileSync(new URL("../../docs/planning-artifacts/ux-designs/ux-picoloco-2026-11-29/DESIGN.md", import.meta.url), "utf8");
+  const colors = new Map([...design.matchAll(/^  ([\w-]+): '(#[0-9a-f]{6})'$/gm)].map(([, name, value]) => [name, value]));
+  const palette = ["crust", "mantle", "base", "surface1", "surface2", "overlay0", "subtext0", "subtext1", "text",
+    "lavender", "teal", "green", "peach", "red", "mauve", "pink", "play-hover"];
+  for (const name of palette) {
+    assert.equal(macchiato.get(`--${name}`), colors.get(name), name);
+    assert.equal(latte.get(`--${name}`), colors.get(`${name}-latte`), `${name}-latte`);
+  }
+  assert.equal(latte.get("--play-fg"), colors.get("play-fg-latte"));
+  assert.equal(macchiato.get("--play-fg"), colors.get("crust"));
+  assert.equal(macchiato.get("--ambient-rgb"), "198, 160, 246");
+  assert.equal(latte.get("--ambient-rgb"), "136, 57, 239");
+
+  const defined = new Set([...css.matchAll(/(--[\w-]+)\s*:/g)].map(([, name]) => name));
+  const registered = new Set([...css.matchAll(/@property\s+(--[\w-]+)/g)].map(([, name]) => name));
+  const used = [...css.matchAll(/var\(\s*(--[\w-]+)\s*\)/g)].map(([, name]) => name);
+  assert.ok(used.length > 100);
+  for (const name of used) {
+    assert.ok(defined.has(name) || registered.has(name), name);
+  }
 });
 
 // --- Transport keys -----------------------------------------------------------
@@ -1483,8 +2103,11 @@ test("shortcutFor maps keys only outside forms and without modifiers", () => {
   assert.equal(shortcutFor({ key: "ArrowRight" }, { tagName: "BUTTON" }), "next");
   assert.equal(shortcutFor({ key: "ArrowRight" }, { tagName: "input" }), null);
   assert.equal(shortcutFor({ key: "ArrowRight" }, { tagName: "DIV", isContentEditable: true }), null);
+  assert.equal(shortcutFor({ key: "t" }, body), "theme");
+  assert.equal(shortcutFor({ key: "t" }, { tagName: "textarea" }), null);
   for (const modifier of ["ctrlKey", "metaKey", "altKey", "repeat"]) {
     assert.equal(shortcutFor({ key: "ArrowLeft", [modifier]: true }, body), null, modifier);
+    assert.equal(shortcutFor({ key: "T", [modifier]: true }, body), null, modifier);
   }
 });
 
@@ -2798,18 +3421,31 @@ test("a send accepted during a drag keeps its command ID, so a drag that volume 
   assert.equal(liveTimers(env, UNCONFIRMED_MS).length, 0);
 });
 
-test("shortcutFor names mute for m or M, and leaves the arrows to a focused slider", () => {
+test("shortcutFor names mute for m or M and theme for t or T, and leaves the arrows to a focused slider", () => {
   const body = { tagName: "BODY" };
   const slider = new FakeElement([], "DIV");
   slider.setAttribute("role", "slider");
-  assert.equal(shortcutFor({ key: "m" }, body), "mute");
-  assert.equal(shortcutFor({ key: "M", shiftKey: true }, body), "mute");
-  assert.equal(shortcutFor({ key: "m" }, { tagName: "BUTTON" }), "mute");
-  assert.equal(shortcutFor({ key: "m" }, slider), "mute");
-  for (const modifier of ["ctrlKey", "metaKey", "altKey", "repeat"]) {
-    assert.equal(shortcutFor({ key: "m", [modifier]: true }, body), null, modifier);
+  for (const [lower, upper, name] of [["m", "M", "mute"], ["t", "T", "theme"]]) {
+    assert.equal(shortcutFor({ key: lower }, body), name);
+    assert.equal(shortcutFor({ key: upper, shiftKey: true }, body), name);
+    assert.equal(shortcutFor({ key: lower }, { tagName: "BUTTON" }), name);
+    assert.equal(shortcutFor({ key: lower }, slider), name);
+    for (const modifier of ["ctrlKey", "metaKey", "altKey", "repeat"]) {
+      assert.equal(shortcutFor({ key: lower, [modifier]: true }, body), null, modifier);
+    }
+    assert.equal(shortcutFor({ key: lower }, { tagName: "INPUT" }), null);
+    assert.equal(shortcutFor({ key: upper }, { tagName: "DIV", isContentEditable: true }), null);
   }
-  assert.equal(shortcutFor({ key: "m" }, { tagName: "INPUT" }), null);
+  // On a layout of another script the physical M and T keys still work,
+  // under the same rules; a Latin letter is always taken as typed.
+  for (const [key, code, name] of [["μ", "KeyM", "mute"], ["τ", "KeyT", "theme"], ["ь", "KeyM", "mute"], ["е", "KeyT", "theme"]]) {
+    assert.equal(shortcutFor({ key, code }, body), name, key);
+    assert.equal(shortcutFor({ key, code, ctrlKey: true }, body), null, `${key} with Ctrl`);
+    assert.equal(shortcutFor({ key, code }, { tagName: "INPUT" }), null, `${key} in a field`);
+  }
+  assert.equal(shortcutFor({ key: "y", code: "KeyT" }, body), null, "Dvorak's y on the T key");
+  assert.equal(shortcutFor({ key: "t", code: "KeyK" }, body), "theme", "Dvorak's t");
+  assert.equal(shortcutFor({ key: "Dead", code: "KeyT" }, body), null);
   assert.equal(shortcutFor({ key: "ArrowLeft" }, slider), null);
   assert.equal(shortcutFor({ key: "ArrowRight" }, slider), null);
   assert.equal(shortcutFor({ key: " ", code: "Space" }, slider), "playPause");
@@ -4465,9 +5101,10 @@ test("recoveryToast: Back online, then the slow-down toast, else none", () => {
 // --- Local only and page structure -------------------------------------------
 
 test("the console loads nothing from outside the Pico", () => {
-  const external = /(src|href)="https?:|@import|url\(\s*['"]?https?:/;
+  const external = /(src|href)="https?:|@import|@font-face|url\(\s*['"]?https?:/;
   const files = readdirSync(WEB_DIR).filter((name) => !name.startsWith("."));
   assert.deepEqual(files.sort(), [
+    "ambient.mjs",
     "app.mjs",
     "console.css",
     "cover.mjs",
@@ -4479,14 +5116,71 @@ test("the console loads nothing from outside the Pico", () => {
     "recovery.mjs",
     "simulator.mjs",
     "snapshot.mjs",
+    "theme-boot.js",
+    "theme.mjs",
     "transport.mjs",
     "volume.mjs",
   ]);
   for (const name of files) {
     const text = readFileSync(new URL(name, WEB_DIR), "utf8");
     assert.doesNotMatch(text, external, name);
-    assert.doesNotMatch(text, /serviceWorker/, name);
+    assert.doesNotMatch(text, /serviceWorker|prefers-color-scheme/, name);
   }
+});
+
+test("the page loads theme-boot.js before the stylesheet, puts the backdrop first in body, and has no inline script or style", () => {
+  const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
+  assert.match(
+    html,
+    /<title>PicoLoco<\/title>\s*<script src="theme-boot.js"><\/script>\s*<link rel="stylesheet" href="console.css">\s*<script type="module" src="app.mjs"><\/script>\s*<\/head>/,
+  );
+  assert.match(html, /<body>\s*<div class="ambient-backdrop" id="ambientBackdrop" aria-hidden="true"><\/div>\s*<main /);
+  for (const script of html.match(/<script\b[^>]*>/g)) {
+    assert.match(script, /\ssrc="[\w-]+\.m?js"/, script);
+  }
+  assert.doesNotMatch(html, /\sstyle=/);
+});
+
+test("the header comes first in main after the screws: the brand, the badge with its LED, and the theme pill", () => {
+  const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
+  const start = html.indexOf('<header class="hw-header">');
+  const end = html.indexOf("</header>");
+  assert.ok(html.indexOf("<main ") < start && start < end && end < html.indexOf('<section class="rack-bay"'));
+  assert.match(html, /<span class="screw br" aria-hidden="true"><\/span>\s*<header class="hw-header">/);
+  assert.match(html, /<\/header>\s*<div class="rack-main-grid">/);
+  const header = html.slice(start, end);
+  assert.match(header, /<span class="brand-mark" aria-hidden="true">\s*<svg [^>]*>\s*<circle [^>]*><\/circle>\s*<circle class="brand-dot" [^>]*><\/circle>\s*<\/svg>\s*<\/span>\s*<span>PicoLoco<\/span>/);
+  assert.match(header, /<span class="mdns-badge"[^>]*>\s*<span class="led led-peach" id="headerStatusLed" aria-hidden="true"><\/span>\s*<span>picoloco.local<\/span>\s*<\/span>/);
+  const pill = header.match(/<button [^>]*id="btnThemeToggle"[^>]*>/)?.[0] ?? "";
+  for (const attribute of [
+    'type="button"',
+    'class="theme-pill-btn"',
+    'aria-pressed="false"',
+    'aria-label="Theme: Macchiato"',
+    'title="Switch theme (T)"',
+    'aria-keyshortcuts="T"',
+  ]) {
+    assert.ok(pill.includes(attribute), attribute);
+  }
+  assert.match(
+    header,
+    new RegExp(
+      [
+        '<svg class="theme-icon theme-icon-moon" [^>]*aria-hidden="true">',
+        '<path [^>]*></path>',
+        "</svg>",
+        '<svg class="theme-icon theme-icon-sun" [^>]*aria-hidden="true">',
+        '<circle [^>]*></circle>',
+        '<path [^>]*></path>',
+        "</svg>",
+        '<span class="theme-name theme-name-macchiato">Macchiato</span>',
+        '<span class="theme-name theme-name-latte">Latte</span>',
+        '<span class="keycap-hint">T</span>',
+        "</button>",
+      ].join("\\s*"),
+    ),
+  );
+  assert.doesNotMatch(header, /disabled|var\(/, "never disabled, and colored by the stylesheet");
 });
 
 test("the controls bay holds the three keys, disabled until a snapshot, with their labels", () => {

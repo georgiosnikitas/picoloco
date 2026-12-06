@@ -1,27 +1,34 @@
-// The PicoLoco console: reads GET /api/state, renders the stage, the
-// progress card, the transport keys, the Volume card and the Devices card,
-// and advances progress locally every second. Reads never overlap, and none
-// starts while the tab is hidden. A press sends one command and stays
-// pending until a later snapshot confirms the change, reports a failure, or
-// 10 s pass; a tap on a device card sends a transfer that stays pending
-// until a later snapshot shows that device active, reports a failure, or
-// 10 s pass. The fader and the mute key show a new level at once, send it,
+// The PicoLoco console: reads GET /api/state, renders the header's LED, the
+// stage, the progress card, the transport keys, the Volume card and the
+// Devices card, and advances progress locally every second. Reads never
+// overlap, and none starts while the tab is hidden. A press sends one command
+// and stays pending until a later snapshot confirms the change, reports a
+// failure, or 10 s pass; a tap on a device card sends a transfer that stays
+// pending until a later snapshot shows that device active, reports a failure,
+// or 10 s pass. The fader and the mute key show a new level at once, send it,
 // and keep it pending until a later snapshot confirms it, reports a failure,
 // or 10 s pass. A read that gives no snapshot makes the Pico unreachable
 // until one does: the stage says so in red, every control is disabled,
 // progress freezes, and the reads back off from 2.5 s to 30 s; the first
 // snapshot after it, or after an error status, says Back online, and one
-// that begins a rate limit says how long Spotify asked to wait. The Debug
-// dock opens a drawer with ↻ Sync, which asks the Pico to poll Spotify now,
-// and the Live / Simulator switch: Simulator swaps the Pico for a fake in
-// the page, so nothing reaches the network. Every load starts in Live. Each
-// mode's requests go through one inspecting fetch, so the dock's status pill
-// shows the last exchange, the drawer's banner the connection and the last
-// error, which outlasts its toast, and Last Payload the last body,
-// syntax-colored; none of them is a live region. Everything it loads comes
-// from the Pico, except track artwork.
+// that begins a rate limit says how long Spotify asked to wait. The header's
+// LED follows the stage's lines, so its color is always in words too. The
+// theme pill and T switch between Catppuccin Macchiato, the default, and
+// Latte, which this browser remembers; nothing about it reaches the Pico. The
+// ambient backdrop shows the sleeve's cover, and the stage is tinted by the
+// generated cover while one shows, else by a color sampled from the real
+// artwork, else by the theme's mauve. The Debug dock opens a drawer with
+// ↻ Sync, which asks the Pico to poll Spotify now, and the Live / Simulator
+// switch: Simulator swaps the Pico for a fake in the page, so nothing reaches
+// the network. Every load starts in Live. Each mode's requests go through one
+// inspecting fetch, so the dock's status pill shows the last exchange, the
+// drawer's banner the connection and the last error, which outlasts its
+// toast, and Last Payload the last body, syntax-colored; none of them is a
+// live region. Everything it loads comes from the Pico, except track artwork,
+// which it loads once to show and once more to sample.
 
-import { DEFAULT_AMBIENT_RGB, coverDataUri, designFor } from "./cover.mjs";
+import { backdropImage, sampleArtwork } from "./ambient.mjs";
+import { DEFAULT_AMBIENT_RGB, accentRgb, coverDataUri, designFor } from "./cover.mjs";
 import {
   ERROR_STATUSES,
   bannerOf,
@@ -51,6 +58,7 @@ import { progressView } from "./progress.mjs";
 import { readDelay, recoveryToast, unreachableSnapshot } from "./recovery.mjs";
 import { createSimulator } from "./simulator.mjs";
 import { viewOf } from "./snapshot.mjs";
+import { DEFAULT_THEME, THEME_COPY, loadTheme, otherTheme, saveTheme, themeLabel } from "./theme.mjs";
 import {
   STILL_WAITING_MS,
   TRANSPORT_COPY,
@@ -122,10 +130,17 @@ export async function fetchSnapshot(env, cancel) {
 }
 
 // Wires the console to `doc`. `env` supplies fetch, setTimeout, clearTimeout,
-// setInterval and now() in milliseconds, so tests can drive it.
+// setInterval and now() in milliseconds, so tests can drive it, and may
+// supply `storage`, the Storage or null the theme is kept in, and
+// `sampleArtwork(url)`, which resolves to the color sampled from the image at
+// `url`, as "r, g, b", or to null; without them the theme is not kept and
+// real artwork is not sampled.
 export function createConsole(doc, env) {
   const byId = (id) => doc.getElementById(id);
   const el = {
+    backdrop: byId("ambientBackdrop"),
+    headerLed: byId("headerStatusLed"),
+    btnTheme: byId("btnThemeToggle"),
     status: byId("playbackStatusLabel"),
     device: byId("activeDeviceLabel"),
     carriage: byId("vinylCarriage"),
@@ -195,7 +210,13 @@ export function createConsole(doc, env) {
   let receivedAt = 0;
   // The Devices card's state as last shown; it stays while unreachable.
   let grid = gridState(null);
-  let artworkKey = null;
+  // The theme on show; start() reads the stored one.
+  let theme = DEFAULT_THEME;
+  // The artwork on show, or null before the first render: its key, its
+  // https:// URL or "", the track's design, whether the generated cover shows,
+  // which it does without a URL or once the URL's image failed, and the color
+  // sampled from the URL's image, or null.
+  let artwork = null;
   // Reads never overlap: each one schedules the next once it settles. The
   // read in flight's AbortController, or null.
   let reading = null;
@@ -314,43 +335,96 @@ export function createConsole(doc, env) {
     doc.documentElement.style.setProperty("--ambient-rgb", rgb);
   }
 
-  function showCover(src, onError) {
+  // The sleeve, the label and the backdrop show `src`. A load error of the
+  // sleeve or the label calls `onError`, which a later call replaces.
+  function showCover(src, onError = null) {
     for (const image of [el.cover, el.label]) {
-      image.onerror = onError
-        ? () => {
-            image.onerror = null;
-            onError();
-          }
-        : null;
+      image.onerror = onError;
       image.src = src;
     }
+    el.backdrop.style.setProperty("background-image", backdropImage(src));
+  }
+
+  // The stage's tint: the generated cover's accent in the current theme
+  // while that cover shows, else the color sampled from the real artwork,
+  // else the theme's mauve.
+  function ambientOfArtwork() {
+    if (artwork.generated) {
+      return accentRgb(artwork.design, theme);
+    }
+    return artwork.sampled ?? DEFAULT_AMBIENT_RGB[theme];
+  }
+
+  // Shows the artwork in the current theme: its generated cover redrawn when
+  // that shows, the real one left as it is, and the tint.
+  function paintArtwork() {
+    if (artwork.generated) {
+      showCover(coverDataUri(artwork.design, theme));
+    }
+    setAmbient(ambientOfArtwork());
   }
 
   // Real artwork when the snapshot has an https:// cover that loads;
-  // otherwise the track's generated cover, which also tints the stage. Real
-  // artwork is keyed by its URL and the track's design, so a track that shares
-  // a cover URL that failed still falls back to its own design.
+  // otherwise the track's generated cover. Real artwork is keyed by its URL
+  // and the track's design, so a track that shares a cover URL that failed
+  // still falls back to its own design. While it shows, the same URL is
+  // sampled for the tint; a sample for artwork no longer shown, or for
+  // artwork that failed, changes nothing, nor does a failure once other
+  // artwork shows.
   function renderArtwork(track) {
     const design = designFor(track);
     const cover = track?.cover_url;
     const url = typeof cover === "string" && cover.startsWith(HTTPS) ? cover : "";
     const key = url !== "" ? `${url}\u0000${design.name}` : `generated:${design.name}`;
-    if (key === artworkKey) {
+    if (key === artwork?.key) {
       return;
     }
-    artworkKey = key;
-    const useGenerated = () => {
-      if (artworkKey === key) {
-        showCover(coverDataUri(design));
-        setAmbient(design.accentRgb);
+    const shown = { key, url, design, generated: url === "", sampled: null };
+    artwork = shown;
+    if (shown.generated) {
+      paintArtwork();
+      return;
+    }
+    showCover(url, () => {
+      if (artwork === shown && !shown.generated) {
+        shown.generated = true;
+        paintArtwork();
       }
-    };
-    if (url === "") {
-      useGenerated();
-      return;
+    });
+    setAmbient(ambientOfArtwork());
+    if (typeof env.sampleArtwork === "function") {
+      env.sampleArtwork(url).then(
+        (rgb) => {
+          if (artwork === shown && !shown.generated && typeof rgb === "string") {
+            shown.sampled = rgb;
+            setAmbient(ambientOfArtwork());
+          }
+        },
+        () => {},
+      );
     }
-    setAmbient(DEFAULT_AMBIENT_RGB);
-    showCover(url, useGenerated);
+  }
+
+  // data-theme on <html>, which the stylesheet's tokens follow, and the
+  // pill's state; CSS picks the pill's icon and name.
+  function renderTheme() {
+    doc.documentElement.setAttribute("data-theme", theme);
+    el.btnTheme.setAttribute("aria-pressed", String(theme === "latte"));
+    el.btnTheme.setAttribute("aria-label", themeLabel(theme));
+  }
+
+  // The pill or T: the other theme, stored (a failed write only means it is
+  // not kept), with the artwork repainted in it and a mauve toast naming it.
+  // From the first switch on, html fades its colors too (console.css).
+  function toggleTheme() {
+    theme = otherTheme(theme);
+    saveTheme(env.storage ?? null, theme);
+    doc.documentElement.setAttribute("data-theme-switched", "");
+    renderTheme();
+    if (artwork !== null) {
+      paintArtwork();
+    }
+    showToast(THEME_COPY[theme].toast, "mauve");
   }
 
   function renderProgress() {
@@ -378,6 +452,7 @@ export function createConsole(doc, env) {
 
   function render() {
     const view = viewOf(snapshot, readFailure !== null);
+    el.headerLed.className = `led led-${view.led}`;
     el.status.textContent = view.label;
     el.status.classList.toggle("is-playing", view.playing);
     el.carriage.classList.toggle("is-playing", view.playing);
@@ -1119,12 +1194,17 @@ export function createConsole(doc, env) {
 
   // The focused fader takes its own keys first. A shortcut for a disabled
   // key, or Mute while volume is unavailable, is left to the browser, so
-  // Space and the arrows still scroll the page.
+  // Space and the arrows still scroll the page. T always switches the theme.
   function onKeydown(event) {
     if (doc.activeElement === el.volFader && onFaderKey(event)) {
       return;
     }
     const name = shortcutFor(event, doc.activeElement);
+    if (name === "theme") {
+      event.preventDefault();
+      toggleTheme();
+      return;
+    }
     if (name === "mute") {
       if (toggleMute()) {
         event.preventDefault();
@@ -1140,6 +1220,9 @@ export function createConsole(doc, env) {
 
   return {
     start() {
+      // The stored theme, before anything renders and without a toast.
+      theme = loadTheme(env.storage ?? null);
+      renderTheme();
       for (const [name, key] of Object.entries(keys)) {
         key.addEventListener("click", (event) => {
           // A pointer click (detail > 0) may focus the key, which would then
@@ -1163,6 +1246,7 @@ export function createConsole(doc, env) {
         el.volFader.addEventListener(type, onPointerEnd);
       }
       for (const [button, action] of [
+        [el.btnTheme, toggleTheme],
         [el.dockToggle, toggleDock],
         [el.btnLiveMode, () => setMode("live")],
         [el.btnSimMode, () => setMode("simulator")],
@@ -1190,6 +1274,16 @@ export function createConsole(doc, env) {
   };
 }
 
+// This browser's localStorage, or null where reading it throws, as it can
+// when the browser blocks storage.
+function browserStorage() {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
 if (typeof window !== "undefined" && typeof document !== "undefined") {
   createConsole(document, {
     fetch: (url, options) => window.fetch(url, options),
@@ -1197,5 +1291,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     clearTimeout: (id) => window.clearTimeout(id),
     setInterval: (callback, ms) => window.setInterval(callback, ms),
     now: () => window.performance.now(),
+    storage: browserStorage(),
+    sampleArtwork: (url) => sampleArtwork(document, url),
   }).start();
 }

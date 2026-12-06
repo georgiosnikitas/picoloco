@@ -340,13 +340,56 @@ track's title, artist and cover, whether it is playing or paused, the output
 it plays on, and the elapsed time and duration. Progress advances every
 second while the track plays and stops at its end. When Spotify has no cover
 for the track, or the cover does not load, the console draws a generated
-cover, always the same one for the same track. Use a current Safari, Chrome
-or Firefox.
+cover in the theme's colors, always the same design for the same track. Use
+a current Safari, Chrome or Firefox.
+
+At the top of the console, the header shows the PicoLoco name, the
+`picoloco.local` badge with a status light, and the theme button. The light
+repeats what the lines under the cover say in words (see below): green and
+pulsing while a track plays; peach before the first state, while the Pico is
+`starting`, while playback is paused, and while Spotify asks the Pico to slow
+down; off with nothing playing or no active output; and red whenever those
+lines report a failure in red, as while the console can't reach the Pico,
+Spotify isn't responding, or the Pico's Spotify access has expired. It stays
+red while the failure lasts, and a command or a switch of output that is
+still waiting never changes it.
+
+The theme button, or `T`, switches between two Catppuccin themes: Macchiato,
+which is dark and the default, and Latte, which is light. The button shows a
+moon and `Macchiato`, or a sun and `Latte`, and the message at the bottom of
+the page names the theme it switched to, `Catppuccin Macchiato` or
+`Catppuccin Latte`. The browser remembers Latte for the address the console
+was opened at, so `http://picoloco.local/` and `http://<a.b.c.d>/` each keep
+their own choice, and a reload opens straight in it; a browser that blocks
+storage starts in Macchiato on every load. The theme is only in the browser,
+never sent to the Pico, and the button works in every state and in both
+modes. `T` works wherever focus is, even on a button or the fader, except in
+a form field, with Ctrl, Cmd or Alt held, or when the key repeats.
+
+On screens 840 pixels wide or wider, the console widens to up to 1040 pixels
+and puts its two bays side by side, the stage on the left and the controls
+on the right, at equal heights; on narrower screens they stack in one column
+up to 440 pixels wide, the stage first. No width from 320 pixels up scrolls
+sideways. Where the browser can't blur what is behind the glass, the console
+is drawn solid instead.
+
+Behind the console, the cover the sleeve shows fills the window, blurred and
+faded, and its color tints the glow under the record, the glow of the
+progress bar and the vignette over that backdrop. The color is the generated
+cover's own while one shows; otherwise the browser samples it from Spotify's
+cover image, which it loads a second time, usually from its cache; until
+then, and when it can't, as when the image server doesn't allow reading its
+pixels, the color is the theme's mauve. A theme switch redraws a generated
+cover, and its color, in the new theme's palette, and moves the mauve with
+it, but keeps a sampled color and never reloads Spotify's image. A cover
+that fails to load, or can't be sampled, never holds the console up: the
+generated cover and its color need nothing from the internet.
 
 The title and artist lines under the cover say what the Pico's state is
 when there is no track to show, and when something stops the music, with
 the artist line in red for a failure. Unless a track is playing, the vinyl
-stays tucked in and the label says `Paused`.
+stays tucked in, the five bars under it rest low and still, and the label
+says `Paused`.
 
 - `Connecting…` / `picoloco.local` until the first state, and while the Pico
   is `starting`.
@@ -454,7 +497,8 @@ confirm one of this console's.
 
 Below the volume, the Devices card lists the outputs Spotify can play on,
 such as phones, computers and speakers with Spotify open, under a count such
-as `3 available`. Each card shows the output's type icon, its name, and a
+as `3 available`, in two columns, or in one on screens 350 pixels wide or
+narrower. Each card shows the output's type icon, its name, and a
 line that says `Active` for the one playing, `Restricted` for one Spotify
 won't let PicoLoco control, or otherwise its type; the active card is mauve
 with a green light. Before the first state arrives the card says `Looking for

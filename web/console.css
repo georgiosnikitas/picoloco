@@ -1,24 +1,34 @@
-/* PicoLoco console: the Now Playing stage, the progress card, the transport
-   keys, the Volume card, the Devices card, the Debug dock and its drawer with
-   the status banner and Last Payload, and the toast, ported from
-   mockups/picoloco_rp2350_spotify_connect_console.html in the Catppuccin
-   Macchiato theme. System fonts only; nothing loads from outside the Pico. */
+/* PicoLoco console: the header with its brand, status LED and theme pill,
+   the Now Playing stage, the progress card, the transport keys, the Volume
+   card, the Devices card, the Debug dock and its drawer with the status
+   banner and Last Payload, the toast, and the ambient backdrop behind them,
+   ported from mockups/picoloco_rp2350_spotify_connect_console.html. Two
+   themes: Catppuccin Macchiato on :root, the default, and Latte on
+   :root[data-theme="latte"], which redefines every theme token; nothing else
+   changes per theme but the theme pill's icon and name. One 440px column
+   below 840px, two bays side by side from there. System fonts and inline SVG
+   only; nothing loads from outside the Pico but track artwork. */
+
+/* Registered so that changes of the ambient color fade (html, below); where
+   @property is unsupported they apply at once. */
+@property --ambient-rgb {
+  syntax: "<number>#";
+  inherits: true;
+  initial-value: 198, 160, 246;
+}
 
 :root {
-  /* Catppuccin Macchiato */
+  /* Theme tokens: Catppuccin Macchiato. The Latte block redefines each. */
   --crust: #181926;
   --mantle: #1e2030;
   --base: #24273a;
-  --surface0: #363a4f;
   --surface1: #494d64;
   --surface2: #5b6078;
   --overlay0: #6e738d;
-  --overlay2: #939ab7;
   --subtext0: #a5adcb;
   --subtext1: #b8c0e0;
   --text: #cad3f5;
   --lavender: #b7bdf8;
-  --blue: #8aadf4;
   --teal: #8bd5ca;
   --green: #a6da95;
   --peach: #f5a97f;
@@ -26,12 +36,14 @@
   --mauve: #c6a0f6;
   --pink: #f5bde6;
 
-  /* Ambient backdrop */
+  /* Ambient backdrop, and the color that tints it, the stage glow and the
+     progress glow; the console sets the color for each track. */
   --ambient-filter: blur(64px) saturate(165%) brightness(0.75);
   --ambient-opacity: 0.42;
   --ambient-vignette:
     radial-gradient(circle at 28% 36%, rgba(var(--ambient-rgb), 0.20) 0%, rgba(24, 25, 38, 0.72) 68%),
     linear-gradient(180deg, rgba(24, 25, 38, 0.24) 0%, rgba(24, 25, 38, 0.86) 100%);
+  --ambient-rgb: 198, 160, 246;
 
   /* Outer frosted shell */
   --chassis-bg: rgba(36, 39, 58, 0.74);
@@ -52,12 +64,14 @@
   --well-shadow: inset 0 2px 6px rgba(12, 13, 22, 0.62);
   --control-shadow: 0 4px 12px rgba(12, 13, 22, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.12);
 
-  /* Play/pause key */
+  /* Play/pause key, and its keycap */
   --play-bg: #c6a0f6;
   --play-hover: #d1b2f8;
   --play-fg: #181926;
   --play-border: rgba(255, 255, 255, 0.34);
   --play-shadow: 0 6px 22px rgba(198, 160, 246, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  --play-cap-bg: rgba(24, 25, 38, 0.22);
+  --play-cap-border: rgba(24, 25, 38, 0.28);
 
   /* Active device tint */
   --device-active-bg: rgba(198, 160, 246, 0.16);
@@ -65,15 +79,119 @@
 
   --dot-grid: rgba(183, 189, 248, 0.055);
   --sleeve-shadow: 12px 18px 34px rgba(10, 11, 20, 0.82), 0 2px 6px rgba(10, 11, 20, 0.62);
-  --ambient-rgb: 198, 160, 246;
 
-  /* Fluid record sleeve, mobile first */
+  /* The theme pill's icon */
+  --theme-icon: var(--mauve);
+
+  /* Theme-independent tokens. The fluid record sleeve, mobile first. */
   --sleeve-size: clamp(166px, 46vw, 196px);
+
+  /* DESIGN.md's radius scale */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-key: 11px;
+  --radius-card: 13px;
+  --radius-header: 14px;
+  --radius-dock: 15px;
+  --radius-bay: 16px;
+  --radius-chassis: 22px;
+  --radius-chassis-wide: 24px;
+  --radius-full: 9999px;
+
+  /* DESIGN.md's spacing scale, and the chassis's widths */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 10px;
+  --space-4: 12px;
+  --space-5: 14px;
+  --space-6: 18px;
+  --space-7: 22px;
+  --chassis-max: 440px;
+  --chassis-max-wide: 1040px;
+
+  /* DESIGN.md's named motions, as durations; each use names its easing */
+  --motion-press: 0.1s;
+  --motion-hover: 0.15s;
+  --motion-theme-fade: 0.28s;
+  --motion-led-pulse: 2.6s;
+  --motion-vinyl-spin: 14s;
+  --motion-vinyl-slide: 0.65s;
+  --motion-drawer: 0.32s;
+  --motion-toast: 0.25s;
+  --motion-progress: 0.35s;
+  --motion-ambient-swap: 0.65s;
 
   /* System font stacks */
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   --ease-tactile: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-theme="latte"] {
+  /* Theme tokens: Catppuccin Latte */
+  --crust: #dce0e8;
+  --mantle: #e6e9ef;
+  --base: #eff1f5;
+  --surface1: #bcc0cc;
+  --surface2: #acb0be;
+  --overlay0: #9ca0b0;
+  --subtext0: #6c6f85;
+  --subtext1: #5c5f77;
+  --text: #4c4f69;
+  --lavender: #7287fd;
+  --teal: #179299;
+  --green: #40a02b;
+  --peach: #fe640b;
+  --red: #d20f39;
+  --mauve: #8839ef;
+  --pink: #ea76cb;
+
+  /* Ambient backdrop: lighter, and a weaker tint */
+  --ambient-filter: blur(64px) saturate(145%) brightness(1.04);
+  --ambient-opacity: 0.16;
+  --ambient-vignette:
+    radial-gradient(circle at 28% 36%, rgba(var(--ambient-rgb), 0.10) 0%, rgba(220, 224, 232, 0.42) 70%),
+    linear-gradient(180deg, rgba(239, 241, 245, 0.25) 0%, rgba(220, 224, 232, 0.62) 100%);
+  --ambient-rgb: 136, 57, 239;
+
+  /* Outer frosted shell */
+  --chassis-bg: rgba(239, 241, 245, 0.88);
+  --chassis-border: #bcc0cc;
+  --chassis-shadow:
+    0 24px 60px rgba(76, 79, 105, 0.16),
+    0 0 0 1px rgba(188, 192, 204, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88);
+
+  /* Inner panels and glass controls */
+  --bay-bg: rgba(230, 233, 239, 0.56);
+  --card-bg: rgba(239, 241, 245, 0.64);
+  --well-bg: rgba(220, 224, 232, 0.68);
+  --glass-control-bg: rgba(255, 255, 255, 0.62);
+  --glass-control-hover: rgba(255, 255, 255, 0.86);
+  --glass-border: #bcc0cc;
+  --specular-rim: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  --well-shadow: inset 0 2px 5px rgba(76, 79, 105, 0.12);
+  --control-shadow: 0 3px 8px rgba(76, 79, 105, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+
+  /* Play/pause key, and its keycap */
+  --play-bg: #8839ef;
+  --play-hover: #782be0;
+  --play-fg: #eff1f5;
+  --play-border: rgba(255, 255, 255, 0.42);
+  --play-shadow: 0 6px 18px rgba(136, 57, 239, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.48);
+  --play-cap-bg: rgba(255, 255, 255, 0.24);
+  --play-cap-border: rgba(255, 255, 255, 0.34);
+
+  /* Active device tint */
+  --device-active-bg: rgba(136, 57, 239, 0.12);
+  --device-active-shadow: 0 4px 14px rgba(136, 57, 239, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+
+  --dot-grid: rgba(76, 79, 105, 0.08);
+  --sleeve-shadow: 10px 16px 28px rgba(76, 79, 105, 0.24), 0 2px 6px rgba(76, 79, 105, 0.12);
+
+  /* The theme pill's icon */
+  --theme-icon: var(--peach);
 }
 
 /* A larger sleeve on wide screens, without clipping mid-width. */
@@ -90,6 +208,7 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+/* A theme switch fades the page's colors, as it does the chassis's. */
 html, body {
   min-height: 100%;
   background-color: var(--crust);
@@ -99,12 +218,28 @@ html, body {
   line-height: 1.45;
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
+  transition: background-color var(--motion-theme-fade) ease, color var(--motion-theme-fade) ease;
+}
+
+/* The ambient color fades with every change, where @property lets it. The
+   html element's own colors fade only once the theme has been switched:
+   WebKit styles it while theme-boot.js runs, before this stylesheet applies,
+   and would fade every load in from transparent. */
+html {
+  transition: --ambient-rgb var(--motion-ambient-swap) ease;
+}
+
+html[data-theme-switched] {
+  transition:
+    background-color var(--motion-theme-fade) ease,
+    color var(--motion-theme-fade) ease,
+    --ambient-rgb var(--motion-ambient-swap) ease;
 }
 
 body {
   background-image: radial-gradient(var(--dot-grid) 1px, transparent 1px);
   background-size: 18px 18px;
-  padding: 14px 12px 36px;
+  padding: var(--space-5) var(--space-4) 36px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -112,21 +247,73 @@ body {
   position: relative;
 }
 
+@media (min-width: 840px) {
+  body {
+    padding: 28px 24px 44px;
+  }
+}
+
 /* ==========================================================================
-   Frosted-glass chassis and bays
+   Ambient backdrop: the sleeve's cover, blurred and saturated over the whole
+   viewport behind the chassis, under a vignette in the ambient color
+   ========================================================================== */
+.ambient-backdrop {
+  position: fixed;
+  inset: -54px;
+  z-index: 0;
+  background-color: var(--crust);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  filter: var(--ambient-filter);
+  opacity: var(--ambient-opacity);
+  transform: scale(1.08);
+  transition: background-image var(--motion-ambient-swap) ease, filter 0.3s ease, opacity 0.3s ease;
+  pointer-events: none;
+}
+
+.ambient-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--ambient-vignette);
+}
+
+/* ==========================================================================
+   Frosted-glass chassis and bays: 440px wide, or 1040px from 840px
    ========================================================================== */
 .console-chassis {
   width: 100%;
-  max-width: 440px;
+  max-width: var(--chassis-max);
   background: var(--chassis-bg);
   backdrop-filter: blur(18px) saturate(145%);
   -webkit-backdrop-filter: blur(18px) saturate(145%);
   border: 1px solid var(--chassis-border);
-  border-radius: 22px;
+  border-radius: var(--radius-chassis);
   box-shadow: var(--chassis-shadow);
-  padding: 14px;
+  padding: var(--space-5);
   position: relative;
   z-index: 1;
+  transition:
+    max-width 0.3s var(--ease-tactile),
+    background var(--motion-theme-fade) ease,
+    border-color var(--motion-theme-fade) ease;
+}
+
+@media (min-width: 840px) {
+  .console-chassis {
+    max-width: var(--chassis-max-wide);
+    padding: 20px var(--space-7) var(--space-6);
+    border-radius: var(--radius-chassis-wide);
+  }
+}
+
+/* Without a backdrop blur the backdrop would show through the glass, so the
+   chassis is solid. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .console-chassis {
+    background: var(--base);
+  }
 }
 
 .screw {
@@ -155,22 +342,182 @@ body {
 .screw.bl { bottom: 9px; left: 9px; }
 .screw.br { bottom: 9px; right: 9px; }
 
+/* ==========================================================================
+   Header: the brand, the picoloco.local badge with the status LED, and the
+   theme pill
+   ========================================================================== */
+.hw-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  background: var(--bay-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-header);
+  padding: var(--space-3) var(--space-5);
+  box-shadow: var(--specular-rim);
+  margin-bottom: var(--space-5);
+}
+
+.brand-cluster {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.brand-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 14.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+/* The brand mark: a mauve ring with a green dot. */
+.brand-mark {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  background: var(--well-bg);
+  border: 1px solid var(--glass-border);
+  display: grid;
+  place-items: center;
+  box-shadow: var(--well-shadow);
+  color: var(--mauve);
+}
+
+.brand-dot {
+  fill: var(--green);
+  stroke: none;
+}
+
+.mdns-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: var(--well-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-full);
+  padding: 4px 11px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--subtext1);
+  box-shadow: var(--well-shadow);
+}
+
+/* The theme pill: 36px tall to the eye, and 44px to a finger through the
+   invisible ::before. */
+.theme-pill-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  background: var(--glass-control-bg);
+  color: var(--text);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-full);
+  padding: 6px 12px;
+  min-height: 36px;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: var(--control-shadow);
+  transition: transform var(--motion-press) var(--ease-tactile), border-color var(--motion-hover) ease, background var(--motion-hover) ease;
+  user-select: none;
+  margin-left: auto;
+}
+
+.theme-pill-btn::before {
+  content: "";
+  position: absolute;
+  inset: -5px -1px;
+}
+
+.theme-pill-btn:hover {
+  background: var(--glass-control-hover);
+  border-color: var(--lavender);
+}
+
+.theme-pill-btn:active {
+  transform: translateY(1px) scale(0.97);
+}
+
+.theme-pill-btn svg {
+  color: var(--theme-icon);
+  flex-shrink: 0;
+}
+
+/* Both icons and both names are in the markup; each theme shows its own:
+   the moon and Macchiato, or the sun and Latte. */
+.theme-icon-sun,
+.theme-name-latte,
+:root[data-theme="latte"] .theme-icon-moon,
+:root[data-theme="latte"] .theme-name-macchiato {
+  display: none;
+}
+
+:root[data-theme="latte"] .theme-icon-sun,
+:root[data-theme="latte"] .theme-name-latte {
+  display: inline;
+}
+
+.keycap-hint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--well-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-xs);
+  padding: 0 5px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.5;
+  color: var(--subtext0);
+}
+
+/* ==========================================================================
+   The bays: stacked, or side by side with equal heights from 840px
+   ========================================================================== */
 .rack-main-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+  gap: var(--space-5);
+}
+
+@media (min-width: 840px) {
+  .rack-main-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-6);
+    align-items: stretch;
+  }
 }
 
 .rack-bay {
   min-width: 0;
   background: var(--bay-bg);
   border: 1px solid var(--glass-border);
-  border-radius: 16px;
+  border-radius: var(--radius-bay);
   padding: 15px;
   box-shadow: var(--specular-rim);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+}
+
+@media (min-width: 840px) {
+  .rack-bay {
+    padding: 20px;
+  }
 }
 
 .bay-header {
@@ -207,7 +554,7 @@ body {
   align-items: center;
   background: var(--well-bg);
   border: 1px solid var(--green);
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   padding: 1px 8px;
   color: var(--green);
   font-size: 10px;
@@ -224,7 +571,7 @@ body {
   gap: 6px;
   background: var(--well-bg);
   border: 1px solid var(--glass-border);
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   padding: 3px 10px;
   color: var(--teal);
   font-size: 11px;
@@ -266,7 +613,7 @@ body {
   background: radial-gradient(circle, rgba(var(--ambient-rgb), 0.34) 0%, transparent 70%);
   filter: blur(24px);
   pointer-events: none;
-  transition: background 0.7s ease;
+  transition: background var(--motion-ambient-swap) ease;
 }
 
 .record-assembly {
@@ -287,7 +634,7 @@ body {
   height: calc(var(--sleeve-size) * 0.92);
   z-index: 1;
   transform: translateX(calc(var(--sleeve-size) * 0.24));
-  transition: transform 0.65s var(--ease-tactile);
+  transition: transform var(--motion-vinyl-slide) var(--ease-tactile);
   will-change: transform;
 }
 
@@ -315,7 +662,7 @@ body {
     inset 0 0 16px rgba(10, 11, 20, 0.94);
   display: grid;
   place-items: center;
-  animation: spinPlatter 14s linear infinite;
+  animation: spinPlatter var(--motion-vinyl-spin) linear infinite;
   animation-play-state: running;
 }
 
@@ -400,7 +747,7 @@ body {
   position: relative;
   width: var(--sleeve-size);
   height: var(--sleeve-size);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   overflow: hidden;
   z-index: 3;
   background: var(--mantle);
@@ -471,7 +818,7 @@ body {
   padding: 4px 12px;
   background: var(--well-bg);
   border: 1px solid var(--glass-border);
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   box-shadow: var(--well-shadow);
 }
 
@@ -496,8 +843,9 @@ body {
   100% { transform: scaleY(1); }
 }
 
+/* Paused: every bar still at 24% in surface2, not frozen mid-bounce. */
 .visualizer-strip.paused .viz-bar {
-  animation-play-state: paused;
+  animation: none;
   transform: scaleY(0.24);
   background: var(--surface2);
 }
@@ -555,7 +903,7 @@ body {
 .led-green {
   background: var(--green);
   box-shadow: 0 0 8px var(--green);
-  animation: pulseLed 2.6s infinite ease-in-out;
+  animation: pulseLed var(--motion-led-pulse) infinite ease-in-out;
 }
 
 .led-peach {
@@ -589,14 +937,14 @@ body {
 .control-stack {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-4);
   justify-content: space-between;
 }
 
 .control-card {
   background: var(--card-bg);
   border: 1px solid var(--glass-border);
-  border-radius: 13px;
+  border-radius: var(--radius-card);
   padding: 11px 13px;
   box-shadow: var(--specular-rim);
 }
@@ -609,7 +957,7 @@ body {
   font-weight: 700;
   letter-spacing: 0.01em;
   color: var(--subtext1);
-  margin-bottom: 8px;
+  margin-bottom: var(--space-2);
 }
 
 .card-sub-meta {
@@ -621,7 +969,7 @@ body {
 .progress-well {
   background: var(--well-bg);
   border: 1px solid var(--glass-border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   padding: 10px 12px 8px;
   box-shadow: var(--well-shadow);
 }
@@ -630,7 +978,7 @@ body {
   position: relative;
   width: 100%;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: var(--crust);
   border: 1px solid var(--glass-border);
   overflow: hidden;
@@ -640,10 +988,10 @@ body {
 .progress-fill {
   height: 100%;
   width: 0%;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: linear-gradient(90deg, var(--mauve) 0%, var(--pink) 55%, var(--lavender) 100%);
   box-shadow: 0 0 10px rgba(var(--ambient-rgb), 0.45);
-  transition: width 0.35s linear;
+  transition: width var(--motion-progress) linear;
 }
 
 .time-row {
@@ -680,11 +1028,11 @@ body {
   min-height: 56px;
   background: var(--glass-control-bg);
   border: 1px solid var(--glass-border);
-  border-radius: 11px;
+  border-radius: var(--radius-key);
   color: var(--text);
   cursor: pointer;
   box-shadow: var(--control-shadow);
-  transition: transform 0.1s var(--ease-tactile), background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  transition: transform var(--motion-press) var(--ease-tactile), background var(--motion-hover) ease, border-color var(--motion-hover) ease, color var(--motion-hover) ease;
   user-select: none;
 }
 
@@ -713,7 +1061,7 @@ body {
   font-weight: 700;
   letter-spacing: 0.03em;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: var(--well-bg);
   border: 1px solid var(--glass-border);
   color: var(--subtext0);
@@ -740,8 +1088,8 @@ body {
 }
 
 .hw-key.play-actuator .shortcut-cap {
-  background: rgba(24, 25, 38, 0.22);
-  border-color: rgba(24, 25, 38, 0.28);
+  background: var(--play-cap-bg);
+  border-color: var(--play-cap-border);
   color: var(--play-fg);
 }
 
@@ -829,7 +1177,7 @@ body {
   width: 46px;
   height: 46px;
   flex-shrink: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--glass-control-bg);
   border: 1px solid var(--glass-border);
   color: var(--text);
@@ -840,7 +1188,7 @@ body {
   gap: 2px;
   cursor: pointer;
   box-shadow: var(--control-shadow);
-  transition: transform 0.1s var(--ease-tactile), border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+  transition: transform var(--motion-press) var(--ease-tactile), border-color var(--motion-hover) ease, background var(--motion-hover) ease, color var(--motion-hover) ease;
 }
 
 .vol-mute-btn:hover {
@@ -892,7 +1240,7 @@ body {
   height: 46px;
   background: var(--well-bg);
   border: 1px solid var(--glass-border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   padding: 0 15px;
   display: flex;
   align-items: center;
@@ -962,7 +1310,7 @@ body {
   width: 22px;
   height: 28px;
   transform: translate(-50%, -50%);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--base);
   border: 1.5px solid var(--mauve);
   box-shadow: var(--control-shadow);
@@ -989,7 +1337,7 @@ body {
   color: var(--mauve);
   background: var(--well-bg);
   border: 1px solid var(--glass-border);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 2px 8px;
   min-width: 48px;
   text-align: center;
@@ -1031,7 +1379,7 @@ body {
 
 /* Volume unavailable: one meta line under the fader. */
 .vol-helper {
-  margin-top: 8px;
+  margin-top: var(--space-2);
   font-size: 11px;
   font-weight: 600;
   color: var(--subtext0);
@@ -1050,7 +1398,7 @@ body {
 .devices-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 @media (max-width: 350px) {
@@ -1068,14 +1416,14 @@ body {
   min-height: 50px;
   background: var(--glass-control-bg);
   border: 1px solid var(--glass-border);
-  border-radius: 11px;
+  border-radius: var(--radius-key);
   padding: 8px 10px;
   cursor: pointer;
   text-align: left;
   font-family: inherit;
   color: var(--text);
   box-shadow: var(--control-shadow);
-  transition: transform 0.12s var(--ease-tactile), border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+  transition: transform var(--motion-press) var(--ease-tactile), border-color var(--motion-hover) ease, background var(--motion-hover) ease, box-shadow var(--motion-hover) ease;
 }
 
 .device-card:hover {
@@ -1182,7 +1530,7 @@ body {
 .devices-empty-state {
   background: var(--well-bg);
   border: 1px dashed var(--glass-border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   padding: 14px 12px;
   text-align: center;
   font-size: 12px;
@@ -1201,7 +1549,7 @@ body {
   margin-top: 14px;
   background: var(--well-bg);
   border: 1px solid var(--glass-border);
-  border-radius: 15px;
+  border-radius: var(--radius-dock);
   box-shadow: var(--well-shadow);
   overflow: hidden;
 }
@@ -1228,7 +1576,7 @@ body {
   font-family: inherit;
   cursor: pointer;
   text-align: left;
-  transition: background 0.16s ease;
+  transition: background var(--motion-hover) ease;
 }
 
 .sys-dock-bar:hover {
@@ -1267,7 +1615,7 @@ body {
   gap: 5px;
   background: var(--well-bg);
   border: 1px solid var(--glass-border);
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   padding: 2px 9px;
   font-size: 10.5px;
   font-weight: 700;
@@ -1311,7 +1659,7 @@ body {
 .telemetry-drawer {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 0.32s var(--ease-tactile);
+  transition: grid-template-rows var(--motion-drawer) var(--ease-tactile);
 }
 
 .telemetry-drawer.open {
@@ -1326,7 +1674,7 @@ body {
   padding: 14px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
+  gap: var(--space-4);
 }
 
 @media (min-width: 840px) {
@@ -1355,7 +1703,7 @@ body {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .mode-switch-group {
@@ -1378,7 +1726,7 @@ body {
   border-radius: 7px;
   min-height: 30px;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+  transition: background var(--motion-hover) ease, color var(--motion-hover) ease, box-shadow var(--motion-hover) ease;
 }
 
 .mode-btn[aria-pressed="true"] {
@@ -1406,7 +1754,7 @@ body {
   min-height: 32px;
   cursor: pointer;
   box-shadow: var(--control-shadow);
-  transition: transform 0.1s var(--ease-tactile), background 0.15s ease, border-color 0.15s ease;
+  transition: transform var(--motion-press) var(--ease-tactile), background var(--motion-hover) ease, border-color var(--motion-hover) ease;
 }
 
 .sync-btn:hover {
@@ -1527,7 +1875,7 @@ body {
   width: max-content;
   background: var(--mantle);
   border: 1px solid var(--mauve);
-  border-radius: 11px;
+  border-radius: var(--radius-key);
   padding: 8px 15px;
   font-size: 12px;
   font-weight: 600;
@@ -1539,7 +1887,7 @@ body {
   z-index: 50;
   opacity: 0;
   pointer-events: none;
-  transition: transform 0.25s var(--ease-tactile), opacity 0.25s ease;
+  transition: transform var(--motion-toast) var(--ease-tactile), opacity var(--motion-toast) ease;
 }
 
 .hw-toast.visible {
@@ -1557,6 +1905,11 @@ body {
     animation: none !important;
   }
 
+  html,
+  body,
+  .ambient-backdrop,
+  .console-chassis,
+  .theme-pill-btn,
   .vinyl-carriage,
   .stage-glow,
   .progress-fill,
