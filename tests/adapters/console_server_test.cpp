@@ -1,7 +1,7 @@
 // The console server over loopback: the packed assets generated from web/,
-// the connection cap, the transport, device and volume command endpoints, and
-// end-to-end state reads and commands through a real Poller, model, command
-// queue and dispatcher with a fake upstream sender.
+// the connection cap, the transport, device and volume command endpoints, the
+// Sync endpoint, and end-to-end state reads, commands and Syncs through a real
+// Poller, model, command queue and dispatcher with a fake upstream sender.
 
 #include "adapters/http/console_server.hpp"
 
@@ -852,6 +852,74 @@ INSTANTIATE_TEST_SUITE_P(
         DeviceStatusCase{core::Status::kSpotifyUnavailable, 404, kNoActiveDevice, "<none>"}),
     status_case_name);
 
+// --- Sync ----------------------------------------------------------------------
+
+constexpr std::string_view kSynced = R"({"v":1})";
+
+// With a read at 0 and both polls settled then, the playback poll is next due
+// at 2500 and the device poll at 10000; a Sync makes both due at once.
+TEST_F(ConsoleServerTest, SyncMakesBothPollsDueAtOnceAndChangesNothingElse) {
+  list_devices({"device-a"});
+  poll_with(speaker(true, false));
+  ASSERT_EQ(poller_.next_due(1000), core::Poller::Due::kNone);
+  const std::uint32_t seq = model_.seq();
+  clock_.set(1000);
+  // The query and the body are ignored.
+  Response response(post("/api/sync?id=device-a", R"({"kind":"next"})"));
+  expect_api_reply(response, 202, kSynced);
+  EXPECT_TRUE(poller_.poll_due(1000));
+  EXPECT_TRUE(poller_.devices_due(1000));
+  EXPECT_EQ(poller_.next_due(1000), core::Poller::Due::kDevices) << "the device poll goes first";
+  EXPECT_EQ(commands_.revision(), 0U) << "a Sync queues nothing";
+  EXPECT_EQ(model_.seq(), seq);
+}
+
+TEST_F(ConsoleServerTest, SyncIsNotARead) {
+  // Before any read: accepted, and nothing due.
+  clock_.set(5000);
+  Response first(post("/api/sync"));
+  expect_api_reply(first, 202, kSynced);
+  EXPECT_EQ(poller_.next_due(5000), core::Poller::Due::kNone);
+
+  // Nor once the last read, at 0, is more than 60 s old.
+  list_devices({"device-a"});
+  poll_with(speaker(true, false));
+  const std::uint64_t late_ms = core::Poller::kReaderWindowMs + 1000;
+  clock_.set(late_ms);
+  Response late(post("/api/sync"));
+  expect_api_reply(late, 202, kSynced);
+  EXPECT_EQ(poller_.next_due(late_ms), core::Poller::Due::kNone);
+}
+
+TEST_F(ConsoleServerTest, SyncOnceAuthorizationExpiredMakesNothingDue) {
+  list_devices({"device-a"});
+  poll_with(speaker(true, false));
+  poller_.authorization_expired();
+  clock_.set(1000);
+  Response response(post("/api/sync"));
+  expect_api_reply(response, 202, kSynced);
+  for (const std::uint64_t now_ms : {std::uint64_t{1000}, std::uint64_t{20000}}) {
+    EXPECT_EQ(poller_.next_due(now_ms), core::Poller::Due::kNone) << now_ms;
+  }
+}
+
+TEST_F(ConsoleServerTest, OnlyPostAsksForASync) {
+  list_devices({"device-a"});
+  poll_with(speaker(true, false));
+  clock_.set(1000);
+  for (const std::string_view method : {"GET", "PUT", "DELETE"}) {
+    Response response(request(method, "/api/sync"));
+    ASSERT_TRUE(response.parsed()) << response.text();
+    EXPECT_EQ(response.status(), 404) << method;
+    EXPECT_EQ(response.header("Cache-Control"), "no-cache") << method;
+  }
+  for (const std::string_view target : {"/api/sync/", "/api/syncs", "/api/refresh"}) {
+    Response response(post(target));
+    EXPECT_EQ(response.status(), 404) << target;
+  }
+  EXPECT_EQ(poller_.next_due(1000), core::Poller::Due::kNone) << "nothing is due";
+}
+
 constexpr std::string_view kPlayerTarget = "/v1/me/player?market=from_token&additional_types=track";
 constexpr std::string_view kDevicesTarget = "/v1/me/player/devices";
 // A device poll's reply that lists nothing, so the device list is only the
@@ -1178,6 +1246,57 @@ TEST_F(ConsoleEndToEndTest, ADevicePollGoes10sAfterTheLastAndNoReadSendsAnything
   ASSERT_EQ(loop(11099), "");
   EXPECT_EQ(sender_.sends, sends);
   answer_device_poll(11100);
+}
+
+// AC: with both polls settled by 1200, a Sync at 1300 sends nothing itself;
+// the next passes send the device poll, then the playback poll, long before
+// they were due at 11100 and 3700.
+TEST_F(ConsoleEndToEndTest, ASyncSendsNothingItselfAndBothPollsGoAtOnce) {
+  start_playing();
+  clock_.set(1300);
+  Response synced(post("/api/sync"));
+  expect_api_reply(synced, 202, kSynced);
+  EXPECT_EQ(sender_.sends, 3) << "the handler sent something upstream";
+  EXPECT_EQ(commands_.revision(), 0U);
+
+  answer_device_poll(1300);
+  ASSERT_EQ(loop(1300), "");
+  ASSERT_EQ(sender_.sends, 5);
+  EXPECT_EQ(sender_.last_method, "GET");
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+  ASSERT_EQ(respond(1400, 200, fixture("player_playing.json")), "");
+
+  // Then the usual timing again: the next playback poll 2.5 s after this one.
+  ASSERT_EQ(loop(3899), "");
+  EXPECT_EQ(sender_.sends, 5);
+  ASSERT_EQ(loop(3900), "");
+  EXPECT_EQ(sender_.sends, 6);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+}
+
+// AC: a Sync while the playback poll is in flight sends nothing while it is;
+// once Spotify answers, the next pass sends the device poll, and the next
+// playback poll still waits 2.5 s from that answer.
+TEST_F(ConsoleEndToEndTest, ASyncDuringThePlaybackPollMergesIntoIt) {
+  start_playing();  // The next playback poll is due at 3700.
+  ASSERT_EQ(loop(3700), "");
+  ASSERT_EQ(sender_.sends, 4);
+  ASSERT_EQ(sender_.last_target, kPlayerTarget);
+  clock_.set(3800);
+  Response synced(post("/api/sync"));
+  expect_api_reply(synced, 202, kSynced);
+  for (std::uint64_t now_ms = 3800; now_ms < 4000; now_ms += 50) {
+    ASSERT_EQ(loop(now_ms), "");
+    EXPECT_EQ(sender_.sends, 4) << "a request went out at " << now_ms << " with one in flight";
+  }
+
+  ASSERT_EQ(respond(4000, 200, fixture("player_playing.json")), "");
+  answer_device_poll(4000);
+  ASSERT_EQ(loop(6499), "");
+  EXPECT_EQ(sender_.sends, 5) << "the Sync cut the playback poll's wait short";
+  ASSERT_EQ(loop(6500), "");
+  EXPECT_EQ(sender_.sends, 6);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
 }
 
 }  // namespace

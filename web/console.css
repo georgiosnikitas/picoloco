@@ -1,7 +1,8 @@
 /* PicoLoco console: the Now Playing stage, the progress card, the transport
-   keys, the Volume card, the Devices card and the toast, ported from
-   mockups/picoloco_rp2350_spotify_connect_console.html in the Catppuccin
-   Macchiato theme. System fonts only; nothing loads from outside the Pico. */
+   keys, the Volume card, the Devices card, the Debug dock and its drawer, and
+   the toast, ported from mockups/picoloco_rp2350_spotify_connect_console.html
+   in the Catppuccin Macchiato theme. System fonts only; nothing loads from
+   outside the Pico. */
 
 :root {
   /* Catppuccin Macchiato */
@@ -189,6 +190,32 @@ body {
 
 .playback-status.is-playing {
   color: var(--green);
+}
+
+/* The status label, and in Simulator a green tag beside it, kept on one line
+   while the output pill gives way. */
+.bay-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.sim-tag {
+  display: inline-flex;
+  align-items: center;
+  background: var(--well-bg);
+  border: 1px solid var(--green);
+  border-radius: 999px;
+  padding: 1px 8px;
+  color: var(--green);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.sim-tag[hidden] {
+  display: none;
 }
 
 .active-output-pill {
@@ -1158,6 +1185,207 @@ body {
 }
 
 /* ==========================================================================
+   Debug dock and drawer: a full-width bar with the bug icon, Debug, the mode
+   pill (Live mauve, Simulator green) and a chevron that turns when the drawer
+   opens. The drawer unfolds under it with the mode switch, whose pressed
+   button is green, or mauve for Live, and Sync; it is inert while closed.
+   ========================================================================== */
+.sys-dock-wrapper {
+  margin-top: 14px;
+  background: var(--well-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 15px;
+  box-shadow: var(--well-shadow);
+  overflow: hidden;
+}
+
+@media (min-width: 840px) {
+  .sys-dock-wrapper {
+    margin-top: 16px;
+  }
+}
+
+.sys-dock-bar {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--glass-control-bg);
+  border: none;
+  box-shadow: var(--specular-rim);
+  padding: 10px 14px;
+  min-height: 44px;
+  color: var(--text);
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.16s ease;
+}
+
+.sys-dock-bar:hover {
+  background: var(--glass-control-hover);
+}
+
+.sys-dock-bar[aria-expanded="true"] {
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.sys-dock-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.sys-prompt-icon {
+  color: var(--mauve);
+  flex-shrink: 0;
+}
+
+.sys-dock-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.dock-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--well-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--green);
+}
+
+.dock-mode-pill.live {
+  color: var(--mauve);
+  border-color: var(--mauve);
+}
+
+.dock-chevron {
+  color: var(--subtext0);
+  transition: transform 0.28s var(--ease-tactile);
+  flex-shrink: 0;
+}
+
+.sys-dock-bar[aria-expanded="true"] .dock-chevron {
+  transform: rotate(180deg);
+  color: var(--mauve);
+}
+
+.telemetry-drawer {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.32s var(--ease-tactile);
+}
+
+.telemetry-drawer.open {
+  grid-template-rows: 1fr;
+}
+
+.telemetry-drawer-inner {
+  overflow: hidden;
+}
+
+.telemetry-split {
+  padding: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.telem-pane {
+  min-width: 0;
+  background: var(--card-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  padding: 12px;
+  box-shadow: var(--specular-rim);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.telem-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mode-switch-group {
+  display: inline-flex;
+  background: var(--well-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 9px;
+  padding: 3px;
+  gap: 3px;
+}
+
+.mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--subtext0);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 6px 11px;
+  border-radius: 7px;
+  min-height: 30px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.mode-btn[aria-pressed="true"] {
+  background: var(--glass-control-bg);
+  color: var(--green);
+  box-shadow: var(--control-shadow);
+}
+
+.mode-btn-live[aria-pressed="true"] {
+  color: var(--mauve);
+}
+
+.sync-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--glass-control-bg);
+  border: 1px solid var(--glass-border);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: 8px;
+  min-height: 32px;
+  cursor: pointer;
+  box-shadow: var(--control-shadow);
+  transition: transform 0.1s var(--ease-tactile), background 0.15s ease, border-color 0.15s ease;
+}
+
+.sync-btn:hover {
+  background: var(--glass-control-hover);
+  border-color: var(--lavender);
+}
+
+.sync-btn:active {
+  transform: scale(0.97);
+}
+
+/* ==========================================================================
    Toast: one short message at a time, with an LED in its tone
    ========================================================================== */
 .hw-toast {
@@ -1206,7 +1434,12 @@ body {
   .hw-key,
   .vol-mute-btn,
   .device-card,
-  .led {
+  .led,
+  .telemetry-drawer,
+  .dock-chevron,
+  .sys-dock-bar,
+  .mode-btn,
+  .sync-btn {
     transition: none !important;
   }
 }

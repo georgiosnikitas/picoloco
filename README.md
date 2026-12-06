@@ -399,25 +399,61 @@ active output. And when Spotify gives an output a new ID, as some do when
 they restart, a switch to it is never confirmed and ends with `Couldn't
 switch to <name>.` even if the music moved.
 
+At the bottom of the console, the `Debug` dock opens and closes a drawer;
+while the drawer is closed, Tab skips the buttons in it. The drawer holds a
+switch between `Live Pico API` and `Simulator`, and `↻ Sync`. Every load
+starts in Live, where the console shows the Pico's state and its controls
+act on Spotify through the Pico: the dock's pill says `Live` in mauve, and
+once the first state arrives the message at the bottom says `Connected to
+Live Pico API`. Simulator is a demo that runs inside the page: the console
+talks to a pretend Pico with four demo tracks and six demo outputs, starting
+on `Pneuma` by `Tool`, playing on `MacBook Pro M4` at 74%. Every control
+works as in Live, with the same pending and confirmation steps, but nothing
+reaches the Pico or Spotify. In Simulator the dock's pill says `Simulator`
+in green, a `Simulator` tag sits beside the status label so nobody mistakes
+it for real playback, and the message says `Simulator mode active`.
+Switching either way quietly drops whatever the old mode had in progress, a
+state request, a command, a switch of output, a volume change or a drag, and
+clears the failure note and the message at the bottom; the console shows
+`Connecting…` until the new mode's first state arrives. The mode is never
+remembered: reloading the page goes back to Live.
+
+`↻ Sync` asks for a fresh state now. In Live it first asks the Pico to poll
+Spotify straight away (`POST /api/sync`), then reads the state; in Simulator
+it asks the pretend Pico the same way. When a read is already on its way,
+Sync waits for that one instead, and pressing it again while it waits does
+nothing more. Once the state arrives the message says `Synced with
+picoloco.local`, or in Simulator `State refreshed`; without it, `Sync didn't
+go through — <reason>`, such as `PicoLoco didn't answer.` A Sync's own read
+usually shows the Pico's state from just before its polls finish; what they
+fetched shows on the next read, about 2.5 seconds later.
+
 Each open console asks the Pico for the current state about every 2.5
 seconds, each time after the previous answer arrived, and once more straight
-away when the Pico accepts one of its commands. Browsers never talk to
-Spotify themselves: the Pico polls Spotify's playback state about 2.5
-seconds after the previous playback poll finished, and the list of outputs
-about 10 seconds after the previous device poll finished, one request at a
-time and only while a console has asked for the state in the last 60
-seconds. When both are due, the device poll goes first. With no console
-open it stops polling; the next console to open starts it again, and shows
-the last state the Pico had until the first new polls a moment later. A
-failed poll is retried after the same jittered backoff as renewals, but
-never sooner than 2.5 seconds, or 10 for the device poll, and a `429` to
+away when the Pico accepts one of its commands. While the console's tab is
+hidden, as behind another tab or in a minimized window, it asks for nothing,
+though an answer already on its way still updates the page; as soon as the
+tab is shown again it asks at once. A command still waiting for confirmation
+while the tab is hidden is not checked, so it ends as unconfirmed if its 10
+seconds pass meanwhile. Browsers never talk to Spotify themselves: the Pico
+polls Spotify's playback state about 2.5 seconds after the previous playback
+poll finished, and the list of outputs about 10 seconds after the previous
+device poll finished, one request at a time and only while a console has
+asked for the state in the last 60 seconds. When both are due, the device
+poll goes first. With no console open, or with every console's tab hidden,
+it stops polling a minute later; the next console to ask starts it again,
+and shows the last state the Pico had until the first new polls a moment
+later. A failed poll is retried after the same jittered backoff as renewals,
+but never sooner than 2.5 seconds, or 10 for the device poll, and a `429` to
 either poll holds both until Spotify's `Retry-After` has passed. Once
-Spotify accepts a command, though, both polls are due at once, the device
-poll first, cutting short their waits or a backoff but never a
-`Retry-After`, and they go after any renewal or command already waiting.
-Only the playback poll says which output is active, so a switch shows up
-with the playback poll right after the device poll. While polls fail, the
-console keeps showing the last state.
+Spotify accepts a command, though, or a console asks for a Sync, both polls
+are due at once, the device poll first, cutting short their waits or a
+backoff but never a `Retry-After`, and they go after any renewal or command
+already waiting. A poll already on its way counts for its kind: a Sync
+during the playback poll sends no second one, and the next playback poll
+still waits 2.5 seconds after it finishes. Only the playback poll says which
+output is active, so a switch shows up with the playback poll right after
+the device poll. While polls fail, the console keeps showing the last state.
 Once a poll has succeeded, the USB serial status line follows playback too,
 as `status=playing`, `status=paused` or `status=idle`, but only while a
 console has asked for the state in the last 60 seconds; with no console
@@ -530,6 +566,17 @@ sends Spotify's Set Playback Volume,
 `done` means Spotify took the level; only a later playback poll shows it in
 `volume.percent`. The Pico keeps no mute state: to the Pico, muting is a
 volume of 0, and the console remembers the level to unmute to.
+
+`POST /api/sync` asks the Pico to poll Spotify now, as `↻ Sync` does: both
+polls become due at once, the device poll first, as when Spotify accepts a
+command. It always answers `202` with `{"v":1}` and `Cache-Control:
+no-store`, whatever the state, and the query and the body are ignored; it
+never contacts Spotify itself, queues no command, and leaves the state's
+`seq` alone. A poll of either kind already in flight counts for its kind,
+and the polls still never go before a `Retry-After` has passed, while the
+Pico is `unprovisioned` or `auth_expired`, or unless a console has read the
+state with `GET /api/state` in the last 60 seconds: a Sync is not a read.
+Any other method on this path gets `404`.
 
 ## License
 

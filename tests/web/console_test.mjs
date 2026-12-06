@@ -1,4 +1,4 @@
-// The console's browser rows (stories 1.6 to 1.9), run by ctest as
+// The console's browser rows (stories 1.6 to 1.10), run by ctest as
 // `web_console` with `node --test`. The console runs against a small fake
 // DOM, fake timers and a fake fetch, so no browser is needed.
 
@@ -26,6 +26,8 @@ import {
   unconfirmedText,
 } from "../../web/devices.mjs";
 import { elapsedMs, formatClock, progressView, spokenClock } from "../../web/progress.mjs";
+import { SYNC_URL, postSync } from "../../web/modes.mjs";
+import { createSimulator } from "../../web/simulator.mjs";
 import { COPY, activeDevice, viewOf } from "../../web/snapshot.mjs";
 import {
   COMMAND_TIMEOUT_MS,
@@ -94,9 +96,17 @@ const ELEMENT_IDS = [
   "hwToast",
   "toastLed",
   "toastText",
+  "simulatorTag",
+  "sysDockToggleBtn",
+  "dockModePill",
+  "telemetryDrawer",
+  "btnLiveMode",
+  "btnSimMode",
+  "btnSyncState",
 ];
 const KEY_IDS = ["btnPrev", "btnPlayPause", "btnNext"];
-const BUTTON_IDS = [...KEY_IDS, "btnMute"];
+const DRAWER_BUTTON_IDS = ["sysDockToggleBtn", "btnLiveMode", "btnSimMode", "btnSyncState"];
+const BUTTON_IDS = [...KEY_IDS, "btnMute", ...DRAWER_BUTTON_IDS];
 
 class FakeElement {
   constructor(classes = [], tagName = "DIV") {
@@ -108,6 +118,7 @@ class FakeElement {
     this.className = "";
     this.disabled = false;
     this.hidden = false;
+    this.inert = false;
     this.isContentEditable = false;
     this.children = [];
     this.parentElement = null;
@@ -279,12 +290,23 @@ function fakeDocument() {
   }
   elements.get("volHelper").id = "volHelper";
   elements.get("volHelper").textContent = "Volume not available on this device.";
+  elements.get("simulatorTag").hidden = true;
+  elements.get("simulatorTag").textContent = "Simulator";
+  const dock = elements.get("sysDockToggleBtn");
+  dock.setAttribute("aria-expanded", "false");
+  dock.setAttribute("aria-controls", "telemetryDrawer");
+  elements.get("dockModePill").classes.add("live");
+  elements.get("dockModePill").textContent = "Live";
+  elements.get("telemetryDrawer").inert = true;
+  elements.get("btnLiveMode").setAttribute("aria-pressed", "true");
+  elements.get("btnSimMode").setAttribute("aria-pressed", "false");
   const root = new FakeElement([], "HTML");
   const body = new FakeElement([], "BODY");
   const doc = {
     documentElement: root,
     body,
     activeElement: body,
+    hidden: false,
     getElementById: (id) => elements.get(id) ?? null,
     createElement: (tag) => {
       const element = new FakeElement([], tag.toUpperCase());
@@ -303,6 +325,11 @@ function fakeDocument() {
       };
       root.dispatch("keydown", event);
       return event;
+    },
+    // Hides or shows the page, as switching tabs does, and tells the console.
+    setHidden(hidden) {
+      doc.hidden = hidden;
+      root.dispatch("visibilitychange", { type: "visibilitychange" });
     },
   };
   for (const element of [...elements.values(), root, body]) {
@@ -409,7 +436,8 @@ async function nextPoll(env) {
   await polls[0].callback();
 }
 
-// A started console whose first read answers with `first`.
+// A started console whose first read answers with `first`. The toast that
+// first snapshot brings is dismissed, so a test sees only the ones after it.
 async function started(first = snapshot(), { at = 0 } = {}) {
   const doc = fakeDocument();
   const env = fakeEnv();
@@ -417,7 +445,15 @@ async function started(first = snapshot(), { at = 0 } = {}) {
   const app = createConsole(doc, env);
   env.replies.push(answers(first));
   await app.start();
+  dismissToast(doc.el);
   return { doc, el: doc.el, env };
+}
+
+// Puts the toast back as it was before the console showed any.
+function dismissToast(el) {
+  el.toastText.textContent = "";
+  el.toastLed.className = "";
+  el.hwToast.classes.delete("visible");
 }
 
 function shows(el) {
@@ -580,6 +616,17 @@ test("fetchSnapshot accepts only a 200 with a v1 JSON object", async () => {
   for (let i = 0; i < 4; i += 1) {
     assert.equal(await fetchSnapshot(env), null);
   }
+});
+
+test("fetchSnapshot gives null for a read its cancel signal aborts", async () => {
+  const env = fakeEnv();
+  env.replies.push(hangs());
+  const cancel = new AbortController();
+  const read = fetchSnapshot(env, cancel.signal);
+  cancel.abort();
+  assert.equal(await read, null);
+  assert.ok(env.requests[0].options.signal.aborted);
+  assert.ok(env.timeouts.every((timer) => timer.cleared), "its 5 s timeout was cleared");
 });
 
 // --- Progress ---------------------------------------------------------------
@@ -2682,6 +2729,746 @@ test("a volume change settles by its command and the snapshot's level, in the sp
   assert.deepEqual(volumeOutcomeOf(withVolume(70, 3, "done"), change(null)), { kind: "waiting" }, "not accepted yet");
 });
 
+// --- Hidden tab -----------------------------------------------------------------
+
+// Starts the one scheduled 2.5 s read without waiting for it; returns the
+// promise of its settling.
+function startNextPoll(env) {
+  const polls = pendingPolls(env);
+  assert.equal(polls.length, 1, "exactly one poll is scheduled");
+  polls[0].cleared = true;
+  return polls[0].callback();
+}
+
+const syncs = () => () => Promise.resolve({ status: 202, json: () => Promise.resolve({ v: 1 }) });
+
+function urlsSince(env, count) {
+  return env.requests.slice(count).map((request) => request.url);
+}
+
+test("a hidden tab starts no read, due or requested, and showing it again reads at once", async () => {
+  const { doc, el, env } = await started();
+  const count = env.requests.length;
+  doc.setHidden(true);
+  await nextPoll(env);
+  env.repliesTo("/api/next").push(accepts(1));
+  el.btnNext.click();
+  await flush();
+  await fire(env, 0);
+  el.btnSyncState.click();
+  await fire(env, 0);
+  assert.deepEqual(urlsSince(env, count), ["/api/next"], "no read and no Sync post while hidden");
+  assert.equal(pendingPolls(env).length + liveTimers(env, 0).length, 0, "nothing scheduled");
+
+  // Shown again: one read at once, which posts the waiting Sync first.
+  env.repliesTo(SYNC_URL).push(syncs());
+  env.replies.push(answers(withCommand({ track: OTHER_TRACK, progress_ms: 0 }, 1, "next", "done")));
+  doc.setHidden(false);
+  await fire(env, 0);
+  assert.deepEqual(urlsSince(env, count), ["/api/next", SYNC_URL, STATE_URL]);
+  assert.deepEqual(busy(el), [], "Next was confirmed");
+  assert.equal(pendingPolls(env).length, 1);
+});
+
+test("a page that loads hidden reads nothing until it is shown", async () => {
+  const doc = fakeDocument();
+  const env = fakeEnv();
+  doc.hidden = true;
+  await createConsole(doc, env).start();
+  assert.equal(env.requests.length, 0);
+  assert.equal(pendingPolls(env).length + liveTimers(env, 0).length, 0);
+  env.replies.push(answers(snapshot()));
+  doc.setHidden(false);
+  await fire(env, 0);
+  assert.deepEqual(urlsSince(env, 0), [STATE_URL]);
+  assert.equal(doc.el.trackTitle.textContent, "Placeholder Track");
+  assert.equal(pendingPolls(env).length, 1);
+});
+
+test("a read in flight when the tab hides still renders, then schedules none", async () => {
+  const { doc, el, env } = await started();
+  const read = gated(answers(snapshot({ track: OTHER_TRACK })));
+  env.replies.push(read.reply);
+  const settled = startNextPoll(env);
+  doc.setHidden(true);
+  read.open();
+  await settled;
+  assert.equal(el.trackTitle.textContent, "Another Track");
+  assert.equal(pendingPolls(env).length + liveTimers(env, 0).length, 0);
+  doc.setHidden(false);
+  assert.equal(liveTimers(env, 0).length, 1, "shown again, a read goes at once");
+});
+
+test("showing the tab while a read is in flight reads again right after it, never two at once", async () => {
+  const { doc, env } = await started();
+  const read = gated(answers(snapshot()));
+  env.replies.push(read.reply);
+  const settled = startNextPoll(env);
+  doc.setHidden(true);
+  doc.setHidden(false);
+  assert.equal(liveTimers(env, 0).length, 0, "no second read while one is in flight");
+  read.open();
+  await settled;
+  assert.equal(liveTimers(env, 0).length, 1, "the next read goes at once");
+  assert.equal(pendingPolls(env).length, 0);
+});
+
+// --- Sync -------------------------------------------------------------------------
+
+const SYNCED = Object.freeze({ text: "Synced with picoloco.local", led: "led led-green", visible: true });
+
+function syncFailed(message) {
+  return { text: `Sync didn't go through — ${message}`, led: "led led-red", visible: true };
+}
+
+test("Sync with no read in flight posts /api/sync, then reads at once in the same read, and says Synced", async () => {
+  const { el, env } = await started();
+  const count = env.requests.length;
+  env.repliesTo(SYNC_URL).push(syncs());
+  env.replies.push(answers(snapshot({ track: OTHER_TRACK })));
+  el.btnSyncState.click(1);
+  assert.equal(pendingPolls(env).length, 0, "the read timer was cancelled");
+  await fire(env, 0);
+  assert.deepEqual(urlsSince(env, count), [SYNC_URL, STATE_URL]);
+  const post = env.requests[count];
+  assert.equal(post.options.method, "POST");
+  assert.equal(post.options.cache, "no-store");
+  assert.equal(el.trackTitle.textContent, "Another Track");
+  assert.deepEqual(toast(el), SYNCED);
+  assert.equal(pendingPolls(env).length, 1, "the next read goes 2.5 s later");
+  assert.equal(liveTimers(env, COMMAND_TIMEOUT_MS).length, 0, "the POST's and the read's timeouts were cleared");
+});
+
+test("a refused or unanswered Sync reads nothing, says why in red, and the next read goes 2.5 s later", async () => {
+  const cases = [
+    [refuses(503, "AUTH_EXPIRED", "Spotify needs re-authorizing."), "Spotify needs re-authorizing."],
+    [refuses(503, "STARTING", ""), NO_ANSWER],
+    [failsWith(404), NO_ANSWER],
+    [notJson(), NO_ANSWER],
+    [rejects(), NO_ANSWER],
+  ];
+  for (const [reply, message] of cases) {
+    const { el, env } = await started();
+    const count = env.requests.length;
+    env.repliesTo(SYNC_URL).push(reply);
+    el.btnSyncState.click();
+    await fire(env, 0);
+    assert.deepEqual(urlsSince(env, count), [SYNC_URL], message);
+    assert.deepEqual(toast(el), syncFailed(message));
+    assert.equal(el.trackTitle.textContent, "Placeholder Track");
+    assert.equal(pendingPolls(env).length, 1);
+  }
+});
+
+test("a Sync with no answer within 5 s is abandoned, and a press while it waits posts nothing more", async () => {
+  const { el, env } = await started();
+  env.repliesTo(SYNC_URL).push(hangs());
+  el.btnSyncState.click();
+  const [read] = liveTimers(env, 0);
+  read.cleared = true;
+  const settled = read.callback();
+  el.btnSyncState.click();
+  assert.equal(liveTimers(env, 0).length, 0);
+  const timeout = liveTimers(env, COMMAND_TIMEOUT_MS);
+  assert.equal(timeout.length, 1, "the POST has a 5 s timeout");
+  timeout[0].callback();
+  await settled;
+  assert.ok(env.requests.at(-1).options.signal.aborted);
+  assert.equal(env.requests.filter((request) => request.url === SYNC_URL).length, 1);
+  assert.deepEqual(toast(el), syncFailed(NO_ANSWER));
+  assert.equal(pendingPolls(env).length, 1);
+});
+
+test("a Sync while a read is in flight waits for it and posts nothing, and another press does nothing more", async () => {
+  const { el, env } = await started();
+  const read = gated(answers(snapshot({ track: OTHER_TRACK })));
+  env.replies.push(read.reply);
+  const settled = startNextPoll(env);
+  el.btnSyncState.click();
+  el.btnSyncState.click();
+  assert.equal(liveTimers(env, 0).length, 0, "no second read");
+  read.open();
+  await settled;
+  assert.equal(env.requests.filter((request) => request.url === SYNC_URL).length, 0);
+  assert.equal(el.trackTitle.textContent, "Another Track");
+  assert.deepEqual(toast(el), SYNCED);
+  assert.equal(pendingPolls(env).length, 1);
+
+  // A Sync that waits for a read that fails says so.
+  const failing = gated(rejects());
+  env.replies.push(failing.reply);
+  const failed = startNextPoll(env);
+  el.btnSyncState.click();
+  failing.open();
+  await failed;
+  assert.deepEqual(toast(el), syncFailed(NO_ANSWER));
+  assert.equal(env.requests.filter((request) => request.url === SYNC_URL).length, 0);
+});
+
+test("a Sync's toast comes after its read settles a pending command", async () => {
+  const { el, env } = await accepted("btnNext", 1);
+  env.repliesTo(SYNC_URL).push(syncs());
+  env.replies.push(answers(withCommand({ track: OTHER_TRACK, progress_ms: 0 }, 1, "next", "done")));
+  el.btnSyncState.click();
+  await fire(env, 0);
+  assert.deepEqual(busy(el), [], "Next was confirmed");
+  assert.equal(note(el), null);
+  assert.deepEqual(toast(el), SYNCED);
+});
+
+test("postSync answers ok only for a v1 202, else the envelope's message or PicoLoco didn't answer", async () => {
+  const replying = (status, body) => () => Promise.resolve({ status, json: () => Promise.resolve(body) });
+  const cases = [
+    [syncs(), { ok: true }],
+    [replying(202, { v: 2 }), { message: NO_ANSWER }],
+    [replying(202, null), { message: NO_ANSWER }],
+    [replying(200, { v: 1 }), { message: NO_ANSWER }],
+    [refuses(503, "AUTH_EXPIRED", "Spotify needs re-authorizing."), { message: "Spotify needs re-authorizing." }],
+    [refuses(503, "STARTING", ""), { message: NO_ANSWER }],
+    [notJson(), { message: NO_ANSWER }],
+    [rejects(), { message: NO_ANSWER }],
+  ];
+  for (const [reply, answer] of cases) {
+    const env = fakeEnv();
+    env.repliesTo(SYNC_URL).push(reply);
+    assert.deepEqual(await postSync(env), answer);
+    assert.equal(env.requests[0].url, "/api/sync");
+    assert.equal(env.requests[0].options.method, "POST");
+    assert.equal(env.requests[0].options.cache, "no-store");
+    assert.ok(env.timeouts.every((timer) => timer.cleared), "its timeout was cleared");
+  }
+
+  // Abandoned after 5 s, or once its cancel signal aborts.
+  const slow = fakeEnv();
+  slow.repliesTo(SYNC_URL).push(hangs());
+  const waiting = postSync(slow);
+  liveTimers(slow, COMMAND_TIMEOUT_MS)[0].callback();
+  assert.deepEqual(await waiting, { message: NO_ANSWER });
+  const cancelled = fakeEnv();
+  cancelled.repliesTo(SYNC_URL).push(hangs());
+  const cancel = new AbortController();
+  const posting = postSync(cancelled, cancel.signal);
+  cancel.abort();
+  assert.deepEqual(await posting, { message: NO_ANSWER });
+  assert.ok(cancelled.requests[0].options.signal.aborted);
+});
+
+// --- Modes ------------------------------------------------------------------------
+
+// The dock's pill, the pressed mode button and the stage's tag.
+function modeView(el) {
+  return {
+    pill: el.dockModePill.textContent,
+    mauvePill: el.dockModePill.classes.has("live"),
+    live: el.btnLiveMode.getAttribute("aria-pressed"),
+    simulator: el.btnSimMode.getAttribute("aria-pressed"),
+    tag: !el.simulatorTag.hidden,
+  };
+}
+
+const LIVE_VIEW = Object.freeze({ pill: "Live", mauvePill: true, live: "true", simulator: "false", tag: false });
+const SIMULATOR_VIEW = Object.freeze({ pill: "Simulator", mauvePill: false, live: "false", simulator: "true", tag: true });
+const CONNECTED = Object.freeze({ text: "Connected to Live Pico API", led: "led led-mauve", visible: true });
+const SIMULATOR_ACTIVE = Object.freeze({ text: "Simulator mode active", led: "led led-green", visible: true });
+const SIM_NAMES = ["MacBook Pro M4", "Living Room Sonos", "iPhone 15", "Desk Audio", "Lounge TV", "Kitchen Speaker"];
+
+// A started Live console switched to Simulator, whose first snapshot has
+// arrived and whose toast is dismissed.
+async function inSimulator(first = snapshot()) {
+  const console = await started(first);
+  console.el.btnSimMode.click(1);
+  await fire(console.env, 0);
+  dismissToast(console.el);
+  return console;
+}
+
+test("every load starts in Live and says Connected to Live Pico API once, after the first snapshot", async () => {
+  const doc = fakeDocument();
+  const env = fakeEnv();
+  const first = gated(answers(snapshot()));
+  env.replies.push(first.reply);
+  const starting = createConsole(doc, env).start();
+  const { el } = doc;
+  assert.deepEqual(modeView(el), LIVE_VIEW);
+  assert.deepEqual([el.trackTitle.textContent, el.trackArtist.textContent], ["Connecting…", "picoloco.local"]);
+  assert.equal(toast(el).text, "", "nothing before a Live response");
+  assert.equal(el.btnSyncState.disabled, false);
+  first.open();
+  await starting;
+  assert.deepEqual(toast(el), CONNECTED);
+  dismissToast(el);
+  env.replies.push(answers(snapshot()));
+  await nextPoll(env);
+  assert.equal(toast(el).text, "", "only once");
+  assert.equal(el.btnSyncState.disabled, false);
+});
+
+test("a failed read toasts nothing, and the first snapshot after it says Connected", async () => {
+  const doc = fakeDocument();
+  const env = fakeEnv();
+  env.replies.push(rejects());
+  await createConsole(doc, env).start();
+  assert.equal(toast(doc.el).text, "");
+  env.replies.push(answers(snapshot()));
+  await nextPoll(env);
+  assert.deepEqual(toast(doc.el), CONNECTED);
+});
+
+test("switching to Simulator aborts the Live read, ignores the late Live replies and shows the Simulator at once", async () => {
+  const { el, env } = await started();
+  const command = gated(accepts(1));
+  env.repliesTo("/api/next").push(command.reply);
+  el.btnNext.click(1);
+  const read = gated(answers(snapshot({ track: OTHER_TRACK })));
+  env.replies.push(read.reply);
+  const settled = startNextPoll(env);
+  const count = env.requests.length;
+
+  el.btnSimMode.click(1);
+  assert.ok(env.requests.at(-1).options.signal.aborted, "the Live read was aborted");
+  assert.deepEqual(modeView(el), SIMULATOR_VIEW);
+  assert.equal(el.trackTitle.textContent, "Connecting…");
+  await fire(env, 0);
+  assert.deepEqual([el.trackTitle.textContent, el.trackArtist.textContent], ["Pneuma", "Tool"]);
+  assert.equal(el.activeDeviceLabel.textContent, "MacBook Pro M4");
+  assert.deepEqual([...cards(el)].map((card) => face(card).name), SIM_NAMES);
+  assert.deepEqual(level(el), ["74%", "mauve", "74%"]);
+  assert.deepEqual(toast(el), SIMULATOR_ACTIVE);
+
+  // The Live 202 and the Live snapshot arrive late and change nothing.
+  command.open();
+  read.open();
+  await settled;
+  await flush();
+  assert.equal(el.trackTitle.textContent, "Pneuma");
+  assert.deepEqual(busy(el), []);
+  assert.deepEqual(toast(el), SIMULATOR_ACTIVE);
+  assert.equal(liveTimers(env, 0).length, 0, "the late 202 asked for no read");
+  assert.equal(pendingPolls(env).length, 1, "only the Simulator's next read");
+  assert.equal(env.requests.length, count, "env.fetch is never called in Simulator");
+});
+
+test("a late Sync 202 from before a switch reads nothing and says nothing", async () => {
+  const { el, env } = await started();
+  const post = gated(syncs());
+  env.repliesTo(SYNC_URL).push(post.reply);
+  el.btnSyncState.click(1);
+  const [read] = liveTimers(env, 0);
+  read.cleared = true;
+  const settled = read.callback();
+  el.btnSimMode.click(1);
+  assert.ok(env.requests.at(-1).options.signal.aborted, "the Sync post was aborted");
+  await fire(env, 0);
+  assert.deepEqual(toast(el), SIMULATOR_ACTIVE, "the waiting Sync was dropped silently");
+
+  // Back in Live before the old 202 arrives: it still reads nothing.
+  el.btnLiveMode.click(1);
+  const count = env.requests.length;
+  post.open();
+  await settled;
+  await flush();
+  assert.equal(env.requests.length, count, "no read after the late 202");
+  assert.deepEqual(toast(el), { ...SIMULATOR_ACTIVE, visible: false }, "the switch hid the old toast, and the 202 brought none");
+  assert.equal(el.trackTitle.textContent, "Connecting…");
+  env.replies.push(answers(snapshot()));
+  await fire(env, 0);
+  assert.deepEqual(urlsSince(env, count), [STATE_URL], "only the new Live read");
+  assert.deepEqual(toast(el), CONNECTED);
+});
+
+test("a switch ends a pending command, transfer and volume change silently, with their timers", async () => {
+  const { el, env } = await startedVolume(atVolume(40, { devices: [SPEAKER, PHONE, KITCHEN] }));
+  env.repliesTo("/api/next").push(accepts(1));
+  el.btnNext.click(1);
+  await flush();
+  env.repliesTo(deviceUrl(PHONE.id)).push(accepts(2));
+  cards(el)[1].click(1);
+  await flush();
+  // A drag whose level already went and was accepted, still in progress.
+  pointer(el, "pointerdown", 70);
+  env.repliesTo(volumeUrl(70)).push(accepts(3));
+  await fire(env, SEND_DEBOUNCE_MS);
+  pointer(el, "pointermove", 60);
+  assert.deepEqual(busy(el), ["btnNext"]);
+  assert.equal(metaOf(cards(el)[1]), "Connecting…");
+  assert.deepEqual(level(el), ["60%", "peach", "60%"]);
+  assert.equal(liveTimers(env, UNCONFIRMED_MS).length, 3, "the command's, the transfer's and the volume's");
+  const before = toast(el);
+
+  el.btnSimMode.click(1);
+  assert.deepEqual(busy(el), []);
+  for (const ms of [STILL_WAITING_MS, UNCONFIRMED_MS, SEND_DEBOUNCE_MS]) {
+    assert.equal(liveTimers(env, ms).length, 0, `the ${ms} ms timers`);
+  }
+  assert.deepEqual(el.volFader.captureLog, [["set", 1], ["release", 1]], "the drag ended");
+  pointer(el, "pointerup", 60);
+  assert.deepEqual(volumeRequests(env), ["/api/volume?percent=70"], "without a send");
+  assert.deepEqual(toast(el), { ...before, visible: false }, "silently: the old toast goes, and no new one comes");
+  assert.equal(liveTimers(env, TOAST_MS).length, 0, "the old toast's timer was cleared");
+  assert.deepEqual([el.trackTitle.textContent, el.trackArtist.textContent], ["Connecting…", "picoloco.local"]);
+  assert.equal(el.deviceState.textContent, "Looking for devices…");
+  assert.equal(cards(el).length, 0);
+  assert.deepEqual(volumeCard(el), UNAVAILABLE);
+
+  await fire(env, 0);
+  assert.deepEqual(level(el), ["74%", "mauve", "74%"], "the Simulator's own level");
+  assert.deepEqual(busy(el), []);
+  assert.ok([...cards(el)].every((card) => metaOf(card) !== "Connecting…"));
+});
+
+test("a switch clears the failure note and the level unmute goes back to", async () => {
+  const { el, env } = await startedVolume(atVolume(40));
+  env.repliesTo("/api/prev").push(refuses(409, "RESTRICTED_DEVICE", RESTRICTED));
+  el.btnPrev.click(1);
+  await flush();
+  assert.equal(note(el), `Previous didn't go through — ${RESTRICTED}`);
+  el.btnSimMode.click(1);
+  assert.equal(note(el), null);
+  assert.equal(el.failureNote.textContent, "");
+
+  // Straight back to Live, whose first snapshot is muted: unmute goes to 50,
+  // not to the 40 known before the switch.
+  el.btnLiveMode.click(1);
+  env.replies.push(answers(atVolume(0)));
+  await fire(env, 0);
+  env.repliesTo(volumeUrl(50)).push(hangs());
+  el.btnMute.click(1);
+  assert.deepEqual(volumeRequests(env), ["/api/volume?percent=50"]);
+});
+
+test("in Simulator every control settles as in Live, and env.fetch is never called", async () => {
+  const { doc, el, env } = await inSimulator();
+  el.volFader.rect = { ...FADER };
+  const count = env.requests.length;
+  const act = async (action) => {
+    action();
+    await flush();
+    await fire(env, 0);
+    return toast(el);
+  };
+
+  assert.deepEqual(await act(() => el.btnNext.click(1)), { text: "Next: No One Knows", led: "led led-green", visible: true });
+  assert.deepEqual(await act(() => el.btnPlayPause.click(1)), { text: "Paused", led: "led led-green", visible: true });
+  assert.equal(el.playbackStatusLabel.textContent, "Paused");
+  assert.deepEqual(await act(() => el.btnPrev.click(1)), {
+    text: "Previous: Pneuma",
+    led: "led led-green",
+    visible: true,
+  });
+  assert.deepEqual(await act(() => cards(el)[1].click(1)), {
+    text: "Playing on Living Room Sonos",
+    led: "led led-green",
+    visible: true,
+  });
+  assert.equal(el.activeDeviceLabel.textContent, "Living Room Sonos");
+  await act(() => {
+    pointer(el, "pointerdown", 30);
+    pointer(el, "pointerup", 30);
+  });
+  assert.deepEqual(level(el), ["30%", "mauve", "30%"]);
+  assert.deepEqual(await act(() => doc.keydown({ key: "m", code: "KeyM" })), { text: "Muted", led: "led led-green", visible: true });
+  assert.deepEqual(await act(() => doc.keydown({ key: "m", code: "KeyM" })), {
+    text: "Volume 30%",
+    led: "led led-green",
+    visible: true,
+  });
+  assert.deepEqual(await act(() => el.btnSyncState.click(1)), {
+    text: "State refreshed",
+    led: "led led-green",
+    visible: true,
+  });
+  assert.equal(note(el), null);
+  assert.equal(env.requests.length, count, "nothing reached env.fetch");
+});
+
+test("back to Live shows the first-load state, reads Live at once and says Connected again", async () => {
+  const { el, env } = await inSimulator();
+  el.btnLiveMode.click(1);
+  assert.deepEqual(modeView(el), LIVE_VIEW);
+  assert.deepEqual(shows(el), {
+    label: "Paused",
+    playing: false,
+    vinylOut: false,
+    spinning: false,
+    moving: false,
+    title: "Connecting…",
+    artist: "picoloco.local",
+    device: "No Active Device",
+  });
+  assert.equal(toast(el).text, "", "nothing before a Live response");
+  const count = env.requests.length;
+  env.replies.push(answers(snapshot()));
+  await fire(env, 0);
+  assert.deepEqual(urlsSince(env, count), [STATE_URL]);
+  assert.equal(el.trackTitle.textContent, "Placeholder Track");
+  assert.deepEqual(toast(el), CONNECTED);
+});
+
+test("a click on the mode already shown does nothing", async () => {
+  const { el, env } = await started();
+  el.btnLiveMode.click(1);
+  assert.equal(liveTimers(env, 0).length, 0);
+  assert.equal(pendingPolls(env).length, 1);
+  assert.equal(el.trackTitle.textContent, "Placeholder Track");
+  assert.deepEqual(modeView(el), LIVE_VIEW);
+
+  const simulator = await inSimulator();
+  simulator.el.btnSimMode.click(1);
+  assert.equal(liveTimers(simulator.env, 0).length, 0);
+  assert.equal(pendingPolls(simulator.env).length, 1);
+  assert.equal(simulator.el.trackTitle.textContent, "Pneuma");
+  assert.equal(toast(simulator.el).text, "");
+});
+
+test("a transfer pending at a switch is dropped: its late 202 asks for no read, and back in Live its card is not Connecting…", async () => {
+  const listed = snapshot({ devices: [SPEAKER, PHONE] });
+  const { el, env } = await started(listed);
+  const transfer = gated(accepts(2));
+  env.repliesTo(deviceUrl(PHONE.id)).push(transfer.reply);
+  cards(el)[1].click(1);
+  await flush();
+  assert.equal(metaOf(cards(el)[1]), "Connecting…");
+
+  el.btnSimMode.click(1);
+  await fire(env, 0);
+  transfer.open();
+  await flush();
+  assert.equal(liveTimers(env, 0).length, 0, "the late 202 asked for no read");
+  assert.equal(pendingPolls(env).length, 1, "only the Simulator's next read");
+
+  el.btnLiveMode.click(1);
+  env.replies.push(answers(listed));
+  await fire(env, 0);
+  assert.equal(face(cards(el)[1]).name, PHONE.name);
+  assert.equal(metaOf(cards(el)[1]), "Smartphone", "not Connecting…");
+  assert.equal(cards(el)[1].getAttribute("aria-busy"), null);
+});
+
+test("a read asked for while one was in flight does not carry over a switch", async () => {
+  const { el, env } = await started();
+  const read = gated(answers(snapshot({ track: OTHER_TRACK })));
+  env.replies.push(read.reply);
+  const settled = startNextPoll(env);
+  env.repliesTo("/api/next").push(accepts(1));
+  el.btnNext.click(1);
+  await flush();
+  assert.equal(liveTimers(env, 0).length, 0, "the 202 waits for the read in flight");
+
+  el.btnSimMode.click(1);
+  await fire(env, 0);
+  assert.equal(el.trackTitle.textContent, "Pneuma");
+  assert.equal(liveTimers(env, 0).length, 0, "no read at once carried over from Live");
+  assert.equal(pendingPolls(env).length, 1, "the Simulator's next read goes 2.5 s later");
+
+  read.open();
+  await settled;
+  assert.equal(el.trackTitle.textContent, "Pneuma", "the late Live read changed nothing");
+});
+
+test("choosing Simulator again starts the demo over", async () => {
+  const { el, env } = await inSimulator();
+  el.btnNext.click(1);
+  await flush();
+  await fire(env, 0);
+  assert.equal(el.trackTitle.textContent, "No One Knows");
+
+  el.btnLiveMode.click(1);
+  env.replies.push(answers(snapshot()));
+  await fire(env, 0);
+  assert.equal(el.trackTitle.textContent, "Placeholder Track");
+
+  el.btnSimMode.click(1);
+  await fire(env, 0);
+  assert.deepEqual([el.trackTitle.textContent, el.trackArtist.textContent], ["Pneuma", "Tool"]);
+  assert.equal(el.activeDeviceLabel.textContent, "MacBook Pro M4");
+  assert.deepEqual(level(el), ["74%", "mauve", "74%"]);
+});
+
+// --- Simulator --------------------------------------------------------------------
+
+// A simulator on a clock the test sets, and its answers as { status, body }.
+function simulator(at = 0) {
+  const clock = { now: at };
+  const sim = createSimulator(() => clock.now);
+  const call = async (url, method = "GET") => {
+    const response = await sim.fetch(url, { method });
+    return { status: response.status, body: await response.json() };
+  };
+  return { clock, call, state: async () => (await call("/api/state")).body };
+}
+
+test("the simulator starts on the mockup's first track, 2:48 in, playing on the MacBook at 74", async () => {
+  const sim = simulator(1000);
+  assert.deepEqual(await sim.state(), {
+    v: 1,
+    status: "playing",
+    seq: 1,
+    age_ms: 0,
+    retry_after_s: 0,
+    track: { title: "Pneuma", artist: "Tool", cover_url: "", duration_ms: 713000 },
+    progress_ms: 168000,
+    active_device_id: "dev_macbook_m4",
+    volume: { supported: true, percent: 74 },
+    devices: [
+      ["dev_macbook_m4", "MacBook Pro M4", "Computer"],
+      ["dev_sonos_lr", "Living Room Sonos", "Speaker"],
+      ["dev_iphone_15", "iPhone 15", "Smartphone"],
+      ["dev_desk_audio", "Desk Audio", "Speaker"],
+      ["dev_lounge_tv", "Lounge TV", "TV"],
+      ["dev_kitchen_spk", "Kitchen Speaker", "CastAudio"],
+    ].map(([id, name, type], i) => ({ id, name, type, active: i === 0, restricted: false, supports_volume: true })),
+    commands: { transport: null, volume: null, device: null },
+  });
+});
+
+test("the simulator's progress runs with its clock only while playing, and each track's end starts the next", async () => {
+  const sim = simulator(0);
+  sim.clock.now = 2000;
+  assert.equal((await sim.state()).progress_ms, 170000);
+  await sim.call("/api/pause", "POST");
+  sim.clock.now = 60000;
+  let state = await sim.state();
+  assert.deepEqual([state.status, state.progress_ms], ["paused", 170000]);
+  await sim.call("/api/play", "POST");
+  const seq = state.seq;
+  sim.clock.now += 713000 - 170000 + 1500;
+  state = await sim.state();
+  assert.deepEqual([state.track.title, state.progress_ms, state.status], ["No One Knows", 1500, "playing"]);
+  assert.ok(state.seq > seq + 1, "a track's end moves seq");
+
+  // Through every track, the last wrapping round to the first.
+  const titles = [];
+  for (let i = 0; i < 4; i += 1) {
+    sim.clock.now += state.track.duration_ms - state.progress_ms;
+    state = await sim.state();
+    titles.push(state.track.title);
+  }
+  assert.deepEqual(titles, ["Everything In Its Right Place", "Hysteria", "Pneuma", "No One Knows"]);
+  assert.equal(state.progress_ms, 0);
+});
+
+test("each simulator command applies at once and is recorded done, with IDs counting from 1", async () => {
+  const sim = simulator(0);
+  let seq = (await sim.state()).seq;
+  let id = 0;
+  const post = async (url, commandClass, kind) => {
+    id += 1;
+    assert.deepEqual(await sim.call(url, "POST"), { status: 202, body: { v: 1, command_id: id } }, url);
+    const state = await sim.state();
+    assert.deepEqual(state.commands[commandClass], { id, kind, state: "done", error: null }, url);
+    assert.ok(state.seq > seq, `${url} moves seq`);
+    seq = state.seq;
+    return state;
+  };
+  let state = await post("/api/pause", "transport", "pause");
+  assert.deepEqual([state.status, state.progress_ms], ["paused", 168000]);
+  state = await post("/api/play", "transport", "play");
+  assert.deepEqual([state.status, state.progress_ms], ["playing", 168000]);
+  await post("/api/pause", "transport", "pause");
+  state = await post("/api/next", "transport", "next");
+  assert.deepEqual([state.status, state.track.title, state.progress_ms], ["playing", "No One Knows", 0]);
+  state = await post("/api/volume?percent=30", "volume", "volume");
+  assert.deepEqual(state.volume, { supported: true, percent: 30 });
+  await post("/api/pause", "transport", "pause");
+  state = await post(`/api/device?id=${encodeURIComponent("dev_lounge_tv")}`, "device", "device");
+  assert.equal(state.status, "playing");
+  assert.equal(state.active_device_id, "dev_lounge_tv");
+  assert.deepEqual(state.devices.filter((device) => device.active).map((device) => device.name), ["Lounge TV"]);
+  assert.deepEqual(state.commands.transport, { id: 6, kind: "pause", state: "done", error: null }, "each class keeps its own latest");
+  assert.deepEqual(state.commands.volume, { id: 5, kind: "volume", state: "done", error: null });
+});
+
+test("the simulator's Previous restarts a track more than 5 s in, else goes to the previous one, wrapping", async () => {
+  const sim = simulator(0);
+  const prev = async () => {
+    await sim.call("/api/prev", "POST");
+    const state = await sim.state();
+    return [state.track.title, state.progress_ms, state.status];
+  };
+  await sim.call("/api/pause", "POST");
+  assert.deepEqual(await prev(), ["Pneuma", 0, "playing"], "168 s in: a restart, playing");
+  assert.deepEqual(await prev(), ["Hysteria", 0, "playing"], "at the start: the previous track, wrapping");
+  sim.clock.now += 5000;
+  assert.deepEqual(await prev(), ["Everything In Its Right Place", 0, "playing"], "5 s in is not past 5 s");
+  sim.clock.now += 5001;
+  assert.deepEqual(await prev(), ["Everything In Its Right Place", 0, "playing"], "past 5 s: a restart");
+});
+
+test("the simulator refuses a bad level or device as the Pico does, with its envelopes", async () => {
+  const sim = simulator(0);
+  const badRequest = { status: 400, body: { v: 1, error: { code: "BAD_REQUEST", message: "PicoLoco didn't understand the request." } } };
+  for (const value of ["", "-1", "+5", "%2B5", "5.0", "abc", "101", "999", "0100", "1000", "%zz", "%4", "%00", "3%00", "30%25"]) {
+    assert.deepEqual(await sim.call(`/api/volume?percent=${value}`, "POST"), badRequest, value);
+  }
+  for (const url of ["/api/volume", "/api/volume?level=30", "/api/device", "/api/device?id=", "/api/device?ids=dev_sonos_lr"]) {
+    assert.deepEqual(await sim.call(url, "POST"), badRequest, url);
+  }
+  assert.deepEqual(await sim.call("/api/device?id=dev_unknown", "POST"), {
+    status: 404,
+    body: { v: 1, error: { code: "NO_ACTIVE_DEVICE", message: "Spotify has no active device." } },
+  });
+  let state = await sim.state();
+  assert.deepEqual(state.commands, { transport: null, volume: null, device: null }, "nothing was recorded");
+  assert.deepEqual([state.volume.percent, state.active_device_id, state.seq], [74, "dev_macbook_m4", 1]);
+
+  // 1 to 3 digits up to 100, decoded as the Pico decodes them.
+  for (const [value, percent] of [["0", 0], ["100", 100], ["007", 7], ["%33%30", 30]]) {
+    assert.equal((await sim.call(`/api/volume?percent=${value}`, "POST")).status, 202, value);
+    state = await sim.state();
+    assert.equal(state.volume.percent, percent, value);
+  }
+});
+
+test("the simulator answers POST /api/sync with 202 and anything else with a 404 that isn't JSON", async () => {
+  const sim = createSimulator(() => 0);
+  const before = await (await sim.fetch("/api/state")).json();
+  const synced = await sim.fetch("/api/sync", { method: "POST" });
+  assert.equal(synced.status, 202);
+  assert.deepEqual(await synced.json(), { v: 1 });
+  assert.deepEqual(await (await sim.fetch("/api/state")).json(), before, "a Sync changes nothing");
+  for (const [method, url] of [
+    ["GET", "/api/sync"],
+    ["PUT", "/api/sync"],
+    ["POST", "/api/state"],
+    ["GET", "/api/next"],
+    ["PUT", "/api/play"],
+    ["POST", "/api/other"],
+    ["GET", "/index.html"],
+  ]) {
+    const response = await sim.fetch(url, { method });
+    assert.equal(response.status, 404, `${method} ${url}`);
+    await assert.rejects(response.json(), SyntaxError, `${method} ${url}`);
+  }
+});
+
+// --- Debug dock -------------------------------------------------------------------
+
+test("the dock opens and closes the drawer, which is inert while closed", async () => {
+  const { el } = await started();
+  const drawer = () => ({
+    expanded: el.sysDockToggleBtn.getAttribute("aria-expanded"),
+    open: el.telemetryDrawer.classes.has("open"),
+    inert: el.telemetryDrawer.inert,
+  });
+  assert.deepEqual(drawer(), { expanded: "false", open: false, inert: true });
+  el.sysDockToggleBtn.click(1);
+  assert.deepEqual(drawer(), { expanded: "true", open: true, inert: false });
+  el.sysDockToggleBtn.click(0);
+  assert.deepEqual(drawer(), { expanded: "false", open: false, inert: true });
+});
+
+test("a pointer click blurs the dock, mode and Sync buttons; a keyboard click keeps focus", async () => {
+  for (const id of DRAWER_BUTTON_IDS) {
+    const { doc, el } = await started();
+    el[id].focus();
+    el[id].click(1);
+    assert.equal(doc.activeElement, doc.body, id);
+    el[id].focus();
+    el[id].click(0);
+    assert.equal(doc.activeElement, el[id], id);
+  }
+});
+
 // --- Local only and page structure -------------------------------------------
 
 test("the console loads nothing from outside the Pico", () => {
@@ -2693,7 +3480,9 @@ test("the console loads nothing from outside the Pico", () => {
     "cover.mjs",
     "devices.mjs",
     "index.html",
+    "modes.mjs",
     "progress.mjs",
+    "simulator.mjs",
     "snapshot.mjs",
     "transport.mjs",
     "volume.mjs",
@@ -2801,6 +3590,56 @@ test("the toast is a polite status region outside main", () => {
   const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
   assert.match(html, /<\/main>\s*<div class="hw-toast" id="hwToast" role="status" aria-live="polite">/);
   assert.match(html, /<span class="led led-mauve" id="toastLed" aria-hidden="true"><\/span>/);
+});
+
+test("the status label sits with the Simulator tag, which is hidden until Simulator", () => {
+  const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
+  assert.match(
+    html,
+    new RegExp(
+      [
+        '<div class="bay-header">',
+        '<span class="bay-status">',
+        '<span class="playback-status" id="playbackStatusLabel">Paused</span>',
+        '<span class="sim-tag" id="simulatorTag" hidden>Simulator</span>',
+        "</span>",
+        '<span class="active-output-pill">',
+      ].join("\\s*"),
+    ),
+  );
+});
+
+test("the Debug dock ends main: a toggle with the Live pill, and a drawer that is inert until opened", () => {
+  const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
+  const start = html.indexOf('<section class="sys-dock-wrapper" aria-label="Debug Diagnostics">');
+  const end = html.indexOf("</main>");
+  assert.ok(start > 0 && end > start);
+  assert.match(html.slice(0, start), /<\/section>\s*<\/div>\s*$/, "right after the bays");
+  const dock = html.slice(start, end);
+  assert.match(dock, /<\/section>\s*$/, "the last thing in main");
+  assert.match(
+    dock,
+    /^<section [^>]*>\s*<button type="button" class="sys-dock-bar" id="sysDockToggleBtn" aria-expanded="false" aria-controls="telemetryDrawer">\s*<span class="sys-dock-left">\s*<svg class="sys-prompt-icon" [^>]*aria-hidden="true">/,
+  );
+  assert.match(dock, /<\/svg>\s*<span>Debug<\/span>\s*<\/span>/);
+  assert.match(
+    dock,
+    /<span class="sys-dock-right">\s*<span class="dock-mode-pill live" id="dockModePill">Live<\/span>\s*<svg class="dock-chevron" [^>]*aria-hidden="true">/,
+  );
+  assert.match(dock, /<\/button>\s*<div class="telemetry-drawer" id="telemetryDrawer" inert>/);
+  assert.match(
+    dock,
+    new RegExp(
+      [
+        '<div class="mode-switch-group" role="group" aria-label="Connection mode">',
+        '<button type="button" class="mode-btn mode-btn-live" id="btnLiveMode" aria-pressed="true">Live Pico API</button>',
+        '<button type="button" class="mode-btn" id="btnSimMode" aria-pressed="false">Simulator</button>',
+        "</div>",
+        '<button type="button" class="sync-btn" id="btnSyncState" title="Refresh state"><span aria-hidden="true">↻</span> Sync</button>',
+      ].join("\\s*"),
+    ),
+  );
+  assert.doesNotMatch(dock, /disabled|style=/, "always usable");
 });
 
 test("the page has lang=en, one main and a single h1", () => {

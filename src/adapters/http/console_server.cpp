@@ -140,6 +140,9 @@ void ConsoleServer::answer(mg_connection* c, mg_http_message& request) {
   } else if (mg_strcmp(request.uri, mg_str("/api/volume")) == 0 &&
              mg_strcmp(request.method, mg_str("POST")) == 0) {
     queue_volume(c, request);
+  } else if (mg_strcmp(request.uri, mg_str("/api/sync")) == 0 &&
+             mg_strcmp(request.method, mg_str("POST")) == 0) {
+    sync(c);
   } else {
     mg_http_serve_opts opts{};
     opts.root_dir = kWebRoot;
@@ -213,6 +216,16 @@ void ConsoleServer::queue_volume(mg_connection* c, const mg_http_message& reques
   const core::CommandQueue::Accepted accepted = commands_.enqueue_volume(*level, clock_.now_ms());
   mg_http_reply(c, kAccepted, kJsonHeaders, "{\"v\":1,\"command_id\":%lu}",
                 static_cast<unsigned long>(accepted.id));
+}
+
+// A browser asked for a fresh snapshot: both polls are due now, as
+// poll_now() allows, so one in flight absorbs it and a Retry-After, the
+// reader window and the blocked statuses still hold. AD-5 gives Sync no
+// error, so it always answers 202; the query and the body are ignored. It is
+// not a read, and only the dispatcher ever sends the polls (AD-3).
+void ConsoleServer::sync(mg_connection* c) {
+  poller_.poll_now(clock_.now_ms());
+  mg_http_reply(c, kAccepted, kJsonHeaders, "{\"v\":1}");
 }
 
 // Mongoose clears pfn_data once a response is complete, including a file it

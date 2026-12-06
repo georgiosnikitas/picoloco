@@ -1,13 +1,17 @@
-// The PicoLoco console: polls GET /api/state, renders the stage, the
+// The PicoLoco console: reads GET /api/state, renders the stage, the
 // progress card, the transport keys, the Volume card and the Devices card,
-// and advances progress locally every second. A press sends one command and
-// stays pending until a later snapshot confirms the change, reports a
-// failure, or 10 s pass; a tap on a device card sends a transfer that stays
-// pending until a later snapshot shows that device active, reports a
-// failure, or 10 s pass. The fader and the mute key show a new level at
-// once, send it, and keep it pending until a later snapshot confirms it,
-// reports a failure, or 10 s pass. Everything it loads comes from the Pico,
-// except track artwork.
+// and advances progress locally every second. Reads never overlap, and none
+// starts while the tab is hidden. A press sends one command and stays
+// pending until a later snapshot confirms the change, reports a failure, or
+// 10 s pass; a tap on a device card sends a transfer that stays pending
+// until a later snapshot shows that device active, reports a failure, or
+// 10 s pass. The fader and the mute key show a new level at once, send it,
+// and keep it pending until a later snapshot confirms it, reports a failure,
+// or 10 s pass. The Debug dock opens a drawer with ↻ Sync, which asks the
+// Pico to poll Spotify now, and the Live / Simulator switch: Simulator swaps
+// the Pico for a fake in the page, so nothing reaches the network. Every load
+// starts in Live. Everything it loads comes from the Pico, except track
+// artwork.
 
 import { DEFAULT_AMBIENT_RGB, coverDataUri, designFor } from "./cover.mjs";
 import {
@@ -25,7 +29,9 @@ import {
   switchingText,
   unconfirmedText,
 } from "./devices.mjs";
+import { MODE_COPY, postSync, syncFailedText } from "./modes.mjs";
 import { progressView } from "./progress.mjs";
+import { createSimulator } from "./simulator.mjs";
 import { viewOf } from "./snapshot.mjs";
 import {
   STILL_WAITING_MS,
@@ -70,11 +76,17 @@ const HTTPS = "https://";
 const VOLUME_HELPER_ID = "volHelper";
 
 // One read of the state: the v1 snapshot, or null for a failed fetch, no
-// answer within 5 s, a status other than 200, a body that is not JSON or a
-// `v` other than 1. `env` supplies fetch and the timers.
-export async function fetchSnapshot(env) {
+// answer within 5 s, a status other than 200, a body that is not JSON, a `v`
+// other than 1, or a read that `cancel`, an optional AbortSignal, aborted.
+// `env` supplies fetch and the timers.
+export async function fetchSnapshot(env, cancel) {
   const controller = new AbortController();
-  const timer = env.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const abort = () => controller.abort();
+  const timer = env.setTimeout(abort, FETCH_TIMEOUT_MS);
+  cancel?.addEventListener("abort", abort);
+  if (cancel?.aborted) {
+    abort();
+  }
   try {
     const response = await env.fetch(STATE_URL, { cache: "no-store", signal: controller.signal });
     if (response.status !== 200) {
@@ -86,6 +98,7 @@ export async function fetchSnapshot(env) {
     return null;
   } finally {
     env.clearTimeout(timer);
+    cancel?.removeEventListener("abort", abort);
   }
 }
 
@@ -119,16 +132,36 @@ export function createConsole(doc, env) {
     toast: byId("hwToast"),
     toastLed: byId("toastLed"),
     toastText: byId("toastText"),
+    simulatorTag: byId("simulatorTag"),
+    dockToggle: byId("sysDockToggleBtn"),
+    dockModePill: byId("dockModePill"),
+    drawer: byId("telemetryDrawer"),
+    btnLiveMode: byId("btnLiveMode"),
+    btnSimMode: byId("btnSimMode"),
+    btnSync: byId("btnSyncState"),
   };
   const keys = { prev: byId("btnPrev"), playPause: byId("btnPlayPause"), next: byId("btnNext") };
+  // Every load starts in Live; the mode is never stored. Each switch bumps the
+  // epoch, so a read that began in an earlier mode changes nothing, and gives
+  // the new mode the env its requests go through: env itself in Live, or in
+  // Simulator env with the fetch of a simulator made when it was chosen.
+  let mode = "live";
+  let epoch = 0;
+  let modeEnv = env;
+  // Whether this mode has had a snapshot yet.
+  let connected = false;
   // The last snapshot that arrived, and when; until then, null.
   let snapshot = null;
   let receivedAt = 0;
   let artworkKey = null;
-  // Reads never overlap: each one schedules the next once it settles.
-  let reading = false;
+  // Reads never overlap: each one schedules the next once it settles. The
+  // read in flight's AbortController, or null.
+  let reading = null;
   let readTimer = null;
   let readSoon = false;
+  // The Sync waiting for a read, or null; `post` while that read still has
+  // to post /api/sync.
+  let sync = null;
   let toastTimer = null;
   // This console's one pending transport command, or null.
   let pending = null;
@@ -407,7 +440,7 @@ export function createConsole(doc, env) {
         }
       }, UNCONFIRMED_MS),
     );
-    const reply = await sendCommand(env, kind);
+    const reply = await sendCommand(modeEnv, kind);
     if (!isCurrent()) {
       return;
     }
@@ -494,7 +527,7 @@ export function createConsole(doc, env) {
     };
     renderDevices();
     showToast(switchingText(name), "peach");
-    const reply = await postCommand(env, deviceUrl(id));
+    const reply = await postCommand(modeEnv, deviceUrl(id));
     if (!isCurrent()) {
       return;
     }
@@ -671,7 +704,7 @@ export function createConsole(doc, env) {
         change.overdue = true;
       }
     }, UNCONFIRMED_MS);
-    const reply = await postCommand(env, volumeUrl(current.level));
+    const reply = await postCommand(modeEnv, volumeUrl(current.level));
     if (change?.token !== token) {
       return;
     }
@@ -757,13 +790,34 @@ export function createConsole(doc, env) {
     return true;
   }
 
-  // A failed read keeps the last render; either way the next read goes
-  // 2.5 s after this one settles, or at once when one was requested.
+  // One read in this mode, which first posts /api/sync when a Sync still has
+  // to; a refused or unanswered Sync reads nothing. A failed read keeps the
+  // last render. Either way the next read goes 2.5 s after this one settles,
+  // or at once when one was requested, except that no read starts while the
+  // tab is hidden, and one that settles then schedules none. After every
+  // await, a switch since the read began leaves everything alone.
   async function poll() {
     readTimer = null;
-    reading = true;
-    const next = await fetchSnapshot(env);
-    reading = false;
+    if (doc.hidden) {
+      return;
+    }
+    const mine = epoch;
+    reading = new AbortController();
+    const { signal } = reading;
+    let refusal = null;
+    if (sync?.post) {
+      sync.post = false;
+      const answer = await postSync(modeEnv, signal);
+      if (mine !== epoch) {
+        return;
+      }
+      refusal = answer.ok ? null : answer.message;
+    }
+    const next = refusal === null ? await fetchSnapshot(modeEnv, signal) : null;
+    if (mine !== epoch) {
+      return;
+    }
+    reading = null;
     if (next !== null) {
       snapshot = next;
       receivedAt = env.now();
@@ -771,20 +825,115 @@ export function createConsole(doc, env) {
       settle();
       settleTransfer();
       settleVolume();
+      if (!connected) {
+        connected = true;
+        showToast(MODE_COPY[mode].started.text, MODE_COPY[mode].started.tone);
+      }
     }
-    readTimer = env.setTimeout(poll, readSoon ? 0 : POLL_DELAY_MS);
+    if (sync !== null) {
+      sync = null;
+      if (next !== null) {
+        showToast(MODE_COPY[mode].synced, "green");
+      } else {
+        showToast(syncFailedText(refusal ?? TRANSPORT_COPY.noAnswer), "red");
+      }
+    }
+    if (!doc.hidden) {
+      readTimer = env.setTimeout(poll, readSoon ? 0 : POLL_DELAY_MS);
+    }
     readSoon = false;
   }
 
   // Reads the state as soon as possible, still never two at once: a read in
   // flight is followed at once instead of 2.5 s later.
   function requestPoll() {
-    if (reading) {
+    if (reading !== null) {
       readSoon = true;
       return;
     }
     env.clearTimeout(readTimer);
     readTimer = env.setTimeout(poll, 0);
+  }
+
+  // ↻ Sync: a read in flight answers it, so it posts nothing; otherwise a
+  // read starts at once that first posts /api/sync. A press while a Sync
+  // waits does nothing more.
+  function requestSync() {
+    if (sync !== null) {
+      return;
+    }
+    sync = { post: reading === null };
+    if (sync.post) {
+      requestPoll();
+    }
+  }
+
+  // The dock's pill, the pressed mode button and the stage's Simulator tag.
+  function renderMode() {
+    const simulator = mode === "simulator";
+    el.dockModePill.textContent = MODE_COPY[mode].pill;
+    el.dockModePill.classList.toggle("live", !simulator);
+    el.btnLiveMode.setAttribute("aria-pressed", String(!simulator));
+    el.btnSimMode.setAttribute("aria-pressed", String(simulator));
+    el.simulatorTag.hidden = !simulator;
+  }
+
+  // Switches to `next` unless it is the mode already shown. Everything of the
+  // old mode ends silently: its read or Sync post, the read timer and a
+  // waiting Sync; the pending command, transfer and volume change with their
+  // timers, a drag without a send; the failure note, the level unmute goes
+  // back to, and the toast on screen, which no new one replaces. The
+  // first-load state shows until the new mode, read at once, answers.
+  function setMode(next) {
+    if (next === mode) {
+      return;
+    }
+    mode = next;
+    epoch += 1;
+    modeEnv = next === "simulator" ? { ...env, fetch: createSimulator(env.now).fetch } : env;
+    connected = false;
+    reading?.abort();
+    reading = null;
+    env.clearTimeout(readTimer);
+    readTimer = null;
+    readSoon = false;
+    sync = null;
+    clearPending();
+    if (transfer !== null) {
+      env.clearTimeout(transfer.timer);
+      transfer = null;
+    }
+    if (drag !== null) {
+      endDrag();
+    }
+    if (change !== null) {
+      endChange();
+    }
+    remembered = null;
+    el.failureNote.hidden = true;
+    el.failureNote.textContent = "";
+    env.clearTimeout(toastTimer);
+    el.toast.classList.toggle("visible", false);
+    snapshot = null;
+    receivedAt = 0;
+    renderMode();
+    render();
+    requestPoll();
+  }
+
+  // The dock opens and closes the drawer, which is inert while closed.
+  function toggleDock() {
+    const open = el.dockToggle.getAttribute("aria-expanded") !== "true";
+    el.dockToggle.setAttribute("aria-expanded", String(open));
+    el.drawer.classList.toggle("open", open);
+    el.drawer.inert = !open;
+  }
+
+  // Showing the tab again reads at once, or right after the read in flight.
+  function onVisibilityChange() {
+    if (!doc.hidden) {
+      requestPoll();
+    }
   }
 
   // The focused fader takes its own keys first. A shortcut for a disabled
@@ -832,7 +981,23 @@ export function createConsole(doc, env) {
       for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
         el.volFader.addEventListener(type, onPointerEnd);
       }
+      for (const [button, action] of [
+        [el.dockToggle, toggleDock],
+        [el.btnLiveMode, () => setMode("live")],
+        [el.btnSimMode, () => setMode("simulator")],
+        [el.btnSync, requestSync],
+      ]) {
+        button.addEventListener("click", (event) => {
+          // As for the transport keys.
+          if (event.detail > 0) {
+            button.blur();
+          }
+          action();
+        });
+      }
       doc.addEventListener("keydown", onKeydown);
+      doc.addEventListener("visibilitychange", onVisibilityChange);
+      renderMode();
       render();
       env.setInterval(renderProgress, TICK_MS);
       return poll();

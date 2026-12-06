@@ -17,16 +17,16 @@ namespace picoloco::core {
 // Decides when to poll Spotify and is the only writer of the PlaybackModel
 // (AD-3). There are two polls. The playback poll is due 2.5 s after the
 // previous one settles, and the device poll 10 s after its previous one; both
-// are due as soon as a command reaches Spotify. Neither is due while one of
-// its kind is in flight, before a pending Retry-After wait ends, or unless a
-// browser has read the state in the last 60 s, and neither once the status is
-// unprovisioned or auth_expired. A failure waits at least its own Backoff
-// delay, and a rate limit of either kind holds both polls for its
-// Retry-After. The status stays the boot status until the first successful
-// playback poll, then follows the playback replies; unprovisioned and
-// auth_expired are permanent. The device list merges both polls: the device
-// poll lists the devices, and only the playback poll says which one is
-// active.
+// are due as soon as a command reaches Spotify or a browser asks for a Sync.
+// Neither is due while one of its kind is in flight, before a pending
+// Retry-After wait ends, or unless a browser has read the state in the last
+// 60 s, and neither once the status is unprovisioned or auth_expired; a Sync
+// is not a read. A failure waits at least its own Backoff delay, and a rate
+// limit of either kind holds both polls for its Retry-After. The status
+// stays the boot status until the first successful playback poll, then
+// follows the playback replies; unprovisioned and auth_expired are
+// permanent. The device list merges both polls: the device poll lists the
+// devices, and only the playback poll says which one is active.
 class Poller {
  public:
   static constexpr std::uint64_t kPollDelayMs = 2500;
@@ -58,10 +58,11 @@ class Poller {
   // playback poll when it is due, else none.
   [[nodiscard]] Due next_due(std::uint64_t now_ms) const;
 
-  // A command reached Spotify at `now_ms` (AD-3): both polls are due now, but
-  // never before a pending Retry-After wait ends. A poll in flight absorbs it
-  // for its kind, since its settling schedules the next one. The reader
-  // window and the blocked statuses still apply.
+  // A command reached Spotify at `now_ms`, or a browser asked for a Sync
+  // (AD-3): both polls are due now, but never before a pending Retry-After
+  // wait ends. A poll in flight absorbs it for its kind, since its settling
+  // schedules the next one. The reader window and the blocked statuses still
+  // apply, and it is not a read itself.
   void poll_now(std::uint64_t now_ms);
 
   // A playback poll went out at `now_ms`; it is in flight until it settles

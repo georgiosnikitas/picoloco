@@ -21,12 +21,14 @@ namespace picoloco::adapters::http {
 // /api/volume?percent=<n> checks a volume command for that level, 0 to 100,
 // against the active device and its volume; each is queued with a 202, or
 // answered with the AD-5 error, and the dispatcher alone sends it later.
-// None ever sends anything upstream. Every other request is served from the
-// packed console files. Every response says "Connection: close" and the
-// connection closes once it is sent, so idle keep-alive sockets cannot hold
-// the at most 6 inbound connections (AD-10); a 7th is closed as soon as it
-// is accepted. Mongoose holds a pointer to it for every connection, so it
-// must outlive the manager's connections.
+// POST /api/sync only makes both polls due as the poller allows, and always
+// answers 202; it is not a read (AD-3). None ever sends anything upstream.
+// Every other request is served from the packed console files. Every
+// response says "Connection: close" and the connection closes once it is
+// sent, so idle keep-alive sockets cannot hold the at most 6 inbound
+// connections (AD-10); a 7th is closed as soon as it is accepted. Mongoose
+// holds a pointer to it for every connection, so it must outlive the
+// manager's connections.
 class ConsoleServer {
  public:
   static constexpr std::size_t kMaxConnections = 6;
@@ -58,6 +60,7 @@ class ConsoleServer {
   void queue_transport(mg_connection* c, core::CommandKind kind);
   void queue_device(mg_connection* c, const mg_http_message& request);
   void queue_volume(mg_connection* c, const mg_http_message& request);
+  void sync(mg_connection* c);
   void close_when_sent(mg_connection* c);
   void closed(mg_connection* c);
   Slot* slot_of(const mg_connection* c);
