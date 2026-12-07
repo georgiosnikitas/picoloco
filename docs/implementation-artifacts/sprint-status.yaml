@@ -30,7 +30,7 @@
 # - Retrospective appends its action items to action_items; the status view surfaces open ones
 
 generated: 11-29-2026 22:25
-last_updated: 12-07-2026 20:28
+last_updated: 12-07-2026 22:08
 project: picoloco
 project_key: NOKEY
 tracking_system: file-system
@@ -54,4 +54,69 @@ development_status:
   1-14-make-console-interactions-accessible: done
   1-15-verify-pico-resource-budgets-and-reliability: done
   1-16-resolve-firmware-licensing-before-release: done
-  epic-1-retrospective: optional
+  epic-1-retrospective: done
+action_items:
+  - id: "epic-1-retro-item-1-run-hardware-checks"
+    epic: 1
+    action: "Run every on-device and live check in docs/verification/pico-resource-budgets.md,
+      the live fixture capture and each story hardware check, plus a two-browser reload
+      stress test; record each run under Results (F1, F2, R4)"
+    owner: "George"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-07.md"
+  - id: "epic-1-retro-item-2-empty-token-boot-write"
+    epic: 1
+    action: "Skip the boot write of an empty refresh token in FlashConfigStore and
+      add a host test of the real store, TokenManager and dispatcher across a restart
+      (R2, R3)"
+    owner: "bmad-build"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-07.md"
+  - id: "epic-1-retro-item-3-harden-test-gates"
+    epic: 1
+    action: "Harden test gates: shared golden v1 API fixtures for the firmware and
+      web suites, UpstreamTransport response-path tests, Node required for the host
+      preset, -Wall -Wextra on first-party code, adapters in the layering gate (R1,
+      R11, R13, R14, F7)"
+    owner: "bmad-build"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-07.md"
+  - id: "epic-1-retro-item-4-harden-console-server"
+    epic: 1
+    action: "Before the first release, refuse cross-origin console POSTs, add a minimum
+      gap for Sync-triggered polls, and fix the connection cap if the reload stress
+      test fails (R5, R12, R4)"
+    owner: "George, then bmad-build"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-07.md"
+  - id: "epic-1-retro-item-5-reconcile-bookkeeping"
+    epic: 1
+    action: "Set spec 1.6 to done, mark the resolved deferrals in specs 1.2, 1.4 and
+      1.16, and copy open deferrals D1-D9 and the deferred review findings into deferred-work.md
+      (F5, F6)"
+    owner: "bmad-build"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-07.md"
+  - id: "epic-1-retro-item-6-reconcile-architecture"
+    epic: 1
+    action: "Reconcile ARCHITECTURE-SPINE.md with the code (error-handling convention,
+      AD-1 JSON exception, cross-origin trust boundary) and the story 1.8 AC wording
+      (F3, F4, R5, R18)"
+    owner: "George"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-07.md"
+  - id: "epic-1-retro-item-7-commit-signing"
+    epic: 1
+    action: "Choose a commit-signing approach that lets unattended bmad-build runs
+      finish their commits (F10)"
+    owner: "George"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-07.md"
+  - id: "epic-1-retro-item-8-plan-next-epic"
+    epic: 1
+    action: "Plan the next epic with smaller stories, a createConsole refactor in
+      web/app.mjs with shared web helpers, the AD-5 v2 items and the robustness items
+      (F8, F9, F11, R6-R10, R15-R17)"
+    owner: "George"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-07.md"
