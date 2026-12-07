@@ -1121,11 +1121,11 @@ path.
 ## License
 
 PicoLoco's own code is licensed under the MIT License in [`LICENSE`](LICENSE).
-That license does not cover the files that come from other projects, which
-keep their own terms: Mongoose, in
-[`third_party/mongoose/`](third_party/mongoose/); `pico_sdk_import.cmake`, an
-unmodified copy of the Raspberry Pi Pico SDK's file, under the BSD-3-Clause
-notice it carries; and the CA root certificates in `certs/roots.pem`.
+That license does not cover what comes from other projects, which keeps its
+own terms: Mongoose, in [`third_party/mongoose/`](third_party/mongoose/);
+`pico_sdk_import.cmake`, an unmodified copy of the Raspberry Pi Pico SDK's
+file, under the BSD-3-Clause notice it carries; the CA root certificates in
+`certs/roots.pem`; and the console's icons, described below.
 
 The firmware is not MIT-only. It links Mongoose 7.24, by Sergey Lyubka and
 Cesanta Software Limited. Mongoose is dual-licensed under the GNU General
@@ -1150,11 +1150,23 @@ pins the three vendored files. The notice only points to the GPLv2, but the
 GPLv2 asks for its full text to go with every copy of the source, so the
 repository carries it, unmodified, in `LICENSES/GPL-2.0-only.txt`.
 
+The console's icons, drawn inline in `web/index.html` and `web/devices.mjs`,
+come from two icon sets. From
+[Feather](https://github.com/feathericons/feather), by Cole Bemis, under the
+MIT License: volume-1, volume-2, volume-x, skip-back, skip-forward and
+chevron-down on the page, and monitor, smartphone, speaker, cast and lock on
+the device cards. From [Lucide](https://github.com/lucide-icons/lucide), by
+Lucide Icons and Contributors, under the ISC License: pause, bug, moon and
+sun. Their notices are [`LICENSES/Feather-MIT.txt`](LICENSES/Feather-MIT.txt)
+and [`LICENSES/Lucide-ISC.txt`](LICENSES/Lucide-ISC.txt), each project's
+`LICENSE` file copied unmodified.
+
 A firmware binary also contains other parts, each under its own terms:
 
 - the code that Mongoose bundles for its TLS, from BearSSL by Thomas Pornin
   and from P256-Cortex-M4 by Emil Lenngren and Shortcut Labs AB, both under
   the MIT license, with their notices inside `mongoose.c`;
+- the console's Feather and Lucide icons, under the MIT and ISC licenses;
 - parts of the Raspberry Pi Pico SDK: the SDK's own code, under BSD-3-Clause
   (`LICENSE.TXT` in the SDK); TinyUSB, under MIT (`lib/tinyusb/LICENSE`); the
   CYW43 Wi-Fi driver, whose license (`lib/cyw43-driver/LICENSE.RP`) allows
@@ -1181,15 +1193,19 @@ repository root, on a clean checkout of the commit you will tag:
 1. [`LICENSE`](LICENSE) and this License section disclose the firmware's
    GPLv2 encumbrance, and they present MIT only as the license of PicoLoco's
    own code.
-2. Mongoose's notices are intact, and so is the GPLv2's full text. This
-   command prints the three values in the SHA-256 table of
-   [`third_party/mongoose/README.md`](third_party/mongoose/README.md), then
+2. Mongoose's notices are intact, and so are the GPLv2's full text and the
+   icons' notices. This command prints the three values in the SHA-256 table
+   of [`third_party/mongoose/README.md`](third_party/mongoose/README.md), then
    `edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6` for
    `LICENSES/GPL-2.0-only.txt`, the text that gnu.org publishes at
-   <https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt>.
+   <https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt>,
+   `308028e93fcf84972523cdf6e616f73168546b4953895f516d01287f16fe7bee` for
+   `LICENSES/Feather-MIT.txt` and
+   `b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57` for
+   `LICENSES/Lucide-ISC.txt`.
 
    ```sh
-   shasum -a 256 third_party/mongoose/mongoose.c third_party/mongoose/mongoose.h third_party/mongoose/LICENSE LICENSES/GPL-2.0-only.txt
+   shasum -a 256 third_party/mongoose/mongoose.c third_party/mongoose/mongoose.h third_party/mongoose/LICENSE LICENSES/GPL-2.0-only.txt LICENSES/Feather-MIT.txt LICENSES/Lucide-ISC.txt
    ```
 
 3. The release contains source only. Nothing is attached besides GitHub's own

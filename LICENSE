@@ -1,10 +1,14 @@
 PicoLoco licensing
 
-The MIT License below covers PicoLoco's own code. It does not cover files
-that come from other projects, which keep their own terms: Mongoose in
+The MIT License below covers PicoLoco's own code. It does not cover what
+comes from other projects, which keeps its own terms: Mongoose in
 third_party/mongoose/, pico_sdk_import.cmake (an unmodified copy of the
-Raspberry Pi Pico SDK's file, under the BSD-3-Clause notice it carries) and
-the CA root certificates in certs/roots.pem.
+Raspberry Pi Pico SDK's file, under the BSD-3-Clause notice it carries), the
+CA root certificates in certs/roots.pem, and the console's icons in
+web/index.html and web/devices.mjs. The icons come from Feather, by Cole
+Bemis, under the MIT License, and from Lucide, by Lucide Icons and
+Contributors, under the ISC License; LICENSES/Feather-MIT.txt and
+LICENSES/Lucide-ISC.txt hold their notices.
 
 The firmware is not MIT-only. It links Mongoose 7.24, by Sergey Lyubka and
 Cesanta Software Limited. Mongoose is dual-licensed under the GNU General
@@ -23,9 +27,10 @@ repeated at the top of mongoose.c and mongoose.h. It is not part of
 PicoLoco's MIT notice, and the MIT License does not cover Mongoose.
 
 A firmware binary also contains other parts, each under its own terms: the
-MIT-licensed code that Mongoose bundles for its TLS, parts of the Raspberry
-Pi Pico SDK, the toolchain's runtime libraries and the CA root certificates.
-README.md's License section lists them.
+MIT-licensed code that Mongoose bundles for its TLS, the console's Feather
+and Lucide icons, parts of the Raspberry Pi Pico SDK, the toolchain's runtime
+libraries and the CA root certificates. README.md's License section lists
+them.
 
 ------------------------------------------------------------------------------
 
