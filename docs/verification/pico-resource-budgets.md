@@ -121,16 +121,16 @@ From the `host` preset (`ctest --preset host`, 584 of 584 passed on
 
 | Check | Command or procedure | Status |
 | --- | --- | --- |
-| 48-hour soak: no reboot, peak RAM within 400 KiB, no heap that keeps growing (two rises in a row of more than 4,096 bytes, at one connection shape, from the second quarter to the third and from the third to the last; a single rise is a buffer that grew once), the polling counters (no overlap, polls on schedule), and polling, commands and renewals that keep running | Under the conditions of [a valid soak](#a-valid-soak): flash `build/pico2_w/picoloco.uf2`, then right away run `python3 tools/verify_pico.py soak` (its defaults: 48 h, state every 2.5 s, diagnostics every 15 s, and every 600 s a fresh state read and a volume command at the level it shows). Its caps without a success: renewals 3900 s, playback polls and device polls 600 s each, commands 1800 s (three times 600 s); and at most 1% of the state reads may fail. Record its `report.md` verdict, the first sample's uptime and reset reason, peak RAM, growth, counters, `spotify` statuses and each kind's longest stretch without a success. | Not performed — no Pico 2 W attached to this run (owner: George) |
-| Watchdog recovery | Flash `build/pico2_w_debug/picoloco.uf2`, then run `python3 tools/verify_pico.py hang`. It must come back with `reset_reason` `watchdog`. | Not performed — no Pico 2 W attached to this run (owner: George) |
-| TLS to both hosts with AES-128-GCM | From the soak's report, under "Prototype observations": `accounts.spotify.com` and `api.spotify.com` each answered with an HTTP status. | Not performed — no Pico 2 W attached to this run (owner: George) |
-| `/me/player` within `MG_MAX_RECV_SIZE` | From the soak's report: `GET /v1/me/player` got `200`s while a track played. A reply over `MG_MAX_RECV_SIZE` fails its connection, so it would show as `connection` failures instead. | Not performed — no Pico 2 W attached to this run (owner: George) |
-| mDNS | From the soak's report: `picoloco.local` resolved to the Pico's address. | Not performed — no Pico 2 W attached to this run (owner: George) |
-| A/B write interrupted by a power cut: the last valid record survives and stays in use | The [power-cut procedure](#power-cut-procedure) below, with `python3 tools/verify_pico.py slots`. | Not performed — no Pico 2 W attached to this run (owner: George) |
-| A2 UF2 leaves the config sectors intact | The open item in [`deferred-work.md`](../implementation-artifacts/deferred-work.md): save `0x103FD000`–`0x103FF000` with `picotool save -r`, copy a UF2 onto an A2 board, save the range again and compare. | Not performed — no Pico 2 W attached to this run (owner: George) |
-| Live capture of the Spotify fixtures (left by story 1.6), each reply's size against `MG_MAX_RECV_SIZE` | The [live fixture capture](#live-fixture-capture) below. | Not performed — no Pico 2 W attached to this run (owner: George) |
-| Device restrictions | If Spotify lists an output as restricted (`restricted: true` among `GET /api/state`'s `devices`), check three things: its card shows the lock; `POST /api/device?id=<its id>` is refused with `RESTRICTED_DEVICE`; and `GET /api/diag` shows no Spotify request for it. If no output is restricted, record that. | Not performed — no Pico 2 W attached to this run (owner: George) |
-| Token persistence across a restart | After a renewal that saved a rotated refresh token (`GET /api/diag`'s log shows `refresh token saved`), power-cycle the Pico. Without a reflash, it must renew again: `POST /api/token` with `200`. If no `refresh token saved` line appears during a soak, Spotify isn't rotating the token: record that. | Not performed — no Pico 2 W attached to this run (owner: George) |
+| 48-hour soak: no reboot, peak RAM within 400 KiB, no heap that keeps growing (two rises in a row of more than 4,096 bytes, at one connection shape, from the second quarter to the third and from the third to the last; a single rise is a buffer that grew once), the polling counters (no overlap, polls on schedule), and polling, commands and renewals that keep running | Under the conditions of [a valid soak](#a-valid-soak): flash `build/pico2_w/picoloco.uf2`, then right away run `python3 tools/verify_pico.py soak` (its defaults: 48 h, state every 2.5 s, diagnostics every 15 s, and every 600 s a fresh state read and a volume command at the level it shows). Its caps without a success: renewals 3900 s, playback polls and device polls 600 s each, commands 1800 s (three times 600 s); and at most 1% of the state reads may fail. Record its `report.md` verdict, the first sample's uptime and reset reason, peak RAM, growth, counters, `spotify` statuses and each kind's longest stretch without a success. | Not performed: George chose to skip it on 2026-12-07 (owner: George). A 5-minute smoke soak ran instead; see [Results](#results). |
+| Watchdog recovery | Flash `build/pico2_w_debug/picoloco.uf2`, then run `python3 tools/verify_pico.py hang`. It must come back with `reset_reason` `watchdog`. | **PASS**, 2026-12-07; see [Results](#results). |
+| TLS to both hosts with AES-128-GCM | From the soak's report, under "Prototype observations": `accounts.spotify.com` and `api.spotify.com` each answered with an HTTP status. | **Observed**, 2026-12-07: both hosts answered over the built-in TLS; see [Results](#results). |
+| `/me/player` within `MG_MAX_RECV_SIZE` | From the soak's report: `GET /v1/me/player` got `200`s while a track played. A reply over `MG_MAX_RECV_SIZE` fails its connection, so it would show as `connection` failures instead. | **PASS**, 2026-12-07: about 3.6 KB of 20,480 bytes; see [Results](#results). |
+| mDNS | From the soak's report: `picoloco.local` resolved to the Pico's address. | **PASS, with a finding**, 2026-12-07: `picoloco.local` resolves, but AAAA queries go unanswered; see [Results](#results). |
+| A/B write interrupted by a power cut: the last valid record survives and stays in use | The [power-cut procedure](#power-cut-procedure) below, with `python3 tools/verify_pico.py slots`. | Not performed: George chose to skip it on 2026-12-07 (owner: George). |
+| A2 UF2 leaves the config sectors intact | The open item in [`deferred-work.md`](../implementation-artifacts/deferred-work.md): save `0x103FD000`–`0x103FF000` with `picotool save -r`, copy a UF2 onto an A2 board, save the range again and compare. | **PASS**, 2026-12-07, on an A2 board; see [Results](#results). |
+| Live capture of the Spotify fixtures (left by story 1.6), each reply's size against `MG_MAX_RECV_SIZE` | The [live fixture capture](#live-fixture-capture) below. | **Performed**, 2026-12-07; see [Results](#results). |
+| Device restrictions | If Spotify lists an output as restricted (`restricted: true` among `GET /api/state`'s `devices`), check three things: its card shows the lock; `POST /api/device?id=<its id>` is refused with `RESTRICTED_DEVICE`; and `GET /api/diag` shows no Spotify request for it. If no output is restricted, record that. | Nothing to check, 2026-12-07: Spotify listed no restricted output; see [Results](#results). |
+| Token persistence across a restart | After a renewal that saved a rotated refresh token (`GET /api/diag`'s log shows `refresh token saved`), power-cycle the Pico. Without a reflash, it must renew again: `POST /api/token` with `200`. If no `refresh token saved` line appears during a soak, Spotify isn't rotating the token: record that. | **PASS**, 2026-12-07; Spotify did not rotate the token; see [Results](#results). |
 
 ### A valid soak
 
@@ -214,7 +214,7 @@ run.
 
 ## Results
 
-None yet. Add one entry per run, newest first, with these fields:
+Add one entry per run, newest first, with these fields:
 
 - **Date:**
 - **Check:** (a row of [Checks on a Pico](#checks-on-a-pico))
@@ -237,3 +237,97 @@ None yet. Add one entry per run, newest first, with these fields:
   the power-cut procedure, what `slots` printed before the cut, after it and
   after the recovery
 - **Notes:**
+
+### 2026-12-07: first run on a Pico 2 W
+
+These apply to every entry below:
+
+- **Board:** Pico 2 W with an **A2**-stepping RP2350 (`SYSINFO.CHIP_ID` revision 2) and 4 MB of flash. It ran MicroPython before; that firmware and its files were overwritten, and the flash backup taken first has been deleted.
+- **Firmware:** source `9d20557` plus an uncommitted fix in `src/app/main.cpp` that starts Wi-Fi (`mg_tcpip_init()`) before the console's listener (see *Bring-up*). It was built from a `config.local` that `tools/auth_helper.py` wrote. Both builds passed every check:
+  - Release: flash image 527,912 bytes (25.2%) and static RAM 47,092 bytes; hang route compiled out.
+  - Debug: 547,612 bytes (26.1%) and 50,800 bytes; hang route present.
+- **Network:** 2.4 GHz WPA2 with DHCP. The Mac running the tools was on the same /24.
+
+#### Smoke soak (5 minutes, Release)
+
+The 48-hour soak was skipped; this short run stands in for it.
+
+- **Command:** `caffeinate -i python3 tools/verify_pico.py soak --host 192.168.1.124 --hours 0.0834 --command-every 60`
+- **Output:** `build/verify_pico/soak-20261207T213439Z`
+- **Verdict:** `PASS` for 300 s. It is not the 48-hour evidence.
+- **Measurements:**
+  - Reads and samples: 124 of 124 state reads and 19 of 20 diagnostics samples succeeded. No reboots.
+  - Peak RAM: 112,164 bytes (static 47,092, stack 5,668, heap 59,404), 27.4% of the budget.
+  - Heap: the lowest heap in use at one connection shape went 45,980 → 45,980 → 45,948 bytes, so no growth.
+  - Upstream: 111 of 111 playback polls, 30 of 32 device polls (2 timed out at the 10 s deadline) and 4 of 4 commands succeeded. No renewal was due. No overlaps, early polls or coverage gaps.
+  - Prototype observations: `api.spotify.com` answered 145 requests (`200` ×141, `204` ×4) over AES-128-GCM. Every `GET /v1/me/player` arrived whole within 20,480 bytes. `picoloco.local` resolved to the Pico's address.
+
+#### Live fixture capture
+
+- **Procedure:** as documented, with a separate authorization (`--output build/capture.local`), deleted afterwards.
+- **Measurements:**
+  - `GET /v1/me/player` returned a 3,057-byte body both playing and paused, about 3.6 KB with headers (17% of 20,480).
+  - `GET /v1/me/player/devices` returned a 492-byte body listing two outputs.
+- **Comparison with `tests/fixtures/spotify/`:**
+  - The capture has no field or type that the fixtures lack.
+  - The fixtures carry two fields that Spotify no longer sends: `item.popularity` and `item.external_ids.isrc`.
+  - `device.type` is capitalized (`Computer`), `actions` nests as `{"disallows": {…}}`, and the album images are 640, 300 and 64 px.
+- **Output:** redacted copies in `build/capture/` (git-ignored). The fixtures are unchanged.
+
+#### A2 UF2 leaves the config sectors intact
+
+- **Verdict:** `PASS`.
+- **Procedure:** `picotool save` of `0x103FD000`–`0x103FF000` and of the last sector; copy the Release UF2 onto the `RP2350` drive; save both again and compare.
+- **Measurements:**
+  - The config sectors were byte-identical before and after. Slot A held a valid record with sequence 1 both times, and slot B was erased.
+  - The last sector was unchanged. It holds 256 bytes left by an earlier UF2.
+- **Notes:** the dumps held the refresh token and were deleted.
+
+#### Token persistence across a restart
+
+- **Verdict:** `PASS`.
+- **Measurements:** no `refresh token saved` line appeared, so Spotify isn't rotating this app's token. After a `picotool reboot`, and again after the watchdog reset below, the Pico renewed with its stored token without a reflash: `POST /api/token` returned `200` in 291 ms, and the log said `spotify token renewed`.
+
+#### Watchdog recovery (Debug)
+
+- **Command:** `python3 tools/verify_pico.py hang --host 192.168.1.124`
+- **Output:** `build/verify_pico/hang-20261207T212737Z/hang.json`
+- **Verdict:** `PASS`.
+- **Measurements:** the Pico stopped answering 0 s after the `202` and answered again after 12.1 s, with `reset_reason` `watchdog`.
+
+#### Console, commands and reload stress (Debug)
+
+The stories' manual checks, run against live Spotify.
+
+- **Live render:** 0.94 s after a reload, with title, artist, cover (from `i.scdn.co`), output, progress and volume.
+- **Confirmed commands:**
+  - Pause took 5.7 s, play 2.9 s, previous 2.6 s and next 2.9 s.
+  - Volume ±5, mute and unmute were all confirmed.
+  - Tapping the active output sent nothing.
+  - `POST /api/sync` answered `202`.
+  - Simulator mode sent nothing to the Pico.
+- **A false failure:**
+  - Spotify accepted a `next`, but after 10 s the console said `Next didn't go through`. A device poll had timed out (`spotify device poll failed reason=timeout`) while holding the single upstream channel.
+  - The console also briefly showed `Can't reach picoloco`, because a state read was aborted after 5 s, and `spotify_unavailable`.
+  - Over about 13 minutes the Debug build logged 9 upstream timeouts, several of them during the stress test below.
+- **Reload stress:** `FAIL`.
+  - A scripted browser fetched the 16 console files over 6 connections, with no retries.
+  - 5 of 10 single loads and 9 of 12 paired loads lost at least one file, to resets and 8 s timeouts.
+- **Device restrictions:** none of the listed outputs, a computer and a TV, was restricted.
+- **Unexplained:** one `pause` failed with HTTP 403. Its log was lost at the next reboot.
+- **USB:** the Release firmware printed 0 bytes on USB serial in 12 s.
+- **Peak RAM on Debug:** 123,884 bytes (static 50,800, stack 5,124, heap 67,984), 29.5% of the budget.
+  - The stack's high-water mark, 5.1–5.7 KB, is above the SDK's 2 KB `PICO_STACK_SIZE`.
+  - The excess spills into scratch X, core 1's stack, which is unused.
+- **mDNS:** an A query is answered at once, but AAAA queries get no answer, so dual-stack lookups wait 2.7–5.2 s.
+
+#### Bring-up
+
+- **Verdict:** `FAIL`, then fixed.
+- **Symptom:** the first build reset about every 13 s. It joined Wi-Fi, then hard-faulted on its first DNS query (`pool.ntp.org`) in `mg_bzero` ← `mg_iobuf_resize` ← `close_conn` ← `mg_mgr_poll`, and the watchdog reset it.
+- **Cause:**
+  - `console.start()` created the console's listener before `wifi.start()` ran `mg_tcpip_init()`, which is what sets `mgr.extraconnsize`. So the listener had no per-connection state.
+  - `mg_mgr_poll()` then read the Wi-Fi transmit buffer as that state (`s->is_closing`, `s->txq`), and the DNS name's bytes became a buffer's pointer and size.
+  - A temporary fault probe, since reverted, recorded the fault address `0x0370746e`, which is `"ntp\x03"`.
+- **Fix:** start Wi-Fi before the console's listener (uncommitted).
+- **After the fix:** online at 3.8 s, time synced at 4.8 s, TLS handshake in 173 ms (145 ms of CPU), token renewed at 5.1 s.
