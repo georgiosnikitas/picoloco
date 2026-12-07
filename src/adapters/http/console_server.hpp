@@ -34,7 +34,14 @@ namespace picoloco::adapters::http {
 // platform facts the DiagSource gathers, the model's status, the retry
 // schedules of the poller, the token renewal and the time sync, the open
 // connections, the upstream outcomes and the RAM log; it is not a read
-// either. None ever sends anything upstream. Every
+// either. None ever sends anything upstream. A Debug build alone, where
+// PICOLOCO_DEBUG_BUILD is defined, also answers POST /api/debug/hang with a
+// 202, ignoring the query and the body, and marks its connection; once that
+// connection closes, whether or not the answer reached the client,
+// hang_requested() is true for good, and main() stops feeding the watchdog
+// (AD-11). A request cut short, which Mongoose hands over only as its
+// connection closes, marks nothing.
+// Any other build has no such route. Every
 // other request is served from the packed console files. Every response
 // says "Connection: close" and the connection closes once it is sent, so
 // idle keep-alive sockets cannot hold the at most 6 inbound connections
@@ -62,10 +69,15 @@ class ConsoleServer {
   // The port it listens on, or 0 before a successful start().
   std::uint16_t port() const;
 
+  // True for good once a connection that a Debug build answered with the
+  // hang's 202 has closed. Always false in any other build.
+  bool hang_requested() const { return hang_requested_; }
+
  private:
   struct Slot {
     mg_connection* connection = nullptr;
     bool answered = false;
+    bool hang = false;  // It asked for the Debug hang.
   };
 
   static void on_event(mg_connection* c, int ev, void* ev_data);
@@ -91,6 +103,7 @@ class ConsoleServer {
   const DiagSource& diag_;
   mg_connection* listener_ = nullptr;
   std::array<Slot, kMaxConnections> slots_{};
+  bool hang_requested_ = false;
 };
 
 }  // namespace picoloco::adapters::http

@@ -186,12 +186,38 @@ if(NOT PICOLOCO_HOST)
         COMMENT "Checking that the flash image stays clear of the config sectors"
         VERBATIM
     )
+    # The budgets (NFR-1, AD-10, AD-11): the image, packed console included,
+    # within 2 MiB of flash; static RAM within 400 KiB; every C++ file built
+    # without exceptions or RTTI; no PicoLoco object (under .dir/src/) that
+    # references an allocator; and POST /api/debug/hang in a Debug build
+    # only. Also registered before pico_add_extra_outputs, so that an image
+    # that breaks one gets no UF2.
+    add_custom_command(TARGET picoloco POST_BUILD
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tools/check_firmware.py
+                --elf $<TARGET_FILE:picoloco>
+                --readelf ${CMAKE_READELF}
+                --nm ${CMAKE_NM}
+                --compile-commands ${CMAKE_BINARY_DIR}/compile_commands.json
+                --build-type=$<CONFIG>
+                --objects $<TARGET_OBJECTS:picoloco> $<TARGET_OBJECTS:picoloco_core>
+        COMMENT "Checking the firmware's flash, RAM, build-flag and allocation budgets"
+        COMMAND_EXPAND_LISTS
+        VERBATIM
+    )
     pico_add_extra_outputs(picoloco)
     add_custom_command(TARGET picoloco POST_BUILD
         COMMAND ${CMAKE_COMMAND} -DMAP_FILE=$<TARGET_FILE_DIR:picoloco>/picoloco.elf.map
                 -P ${CMAKE_SOURCE_DIR}/tools/check_no_lwip.cmake
         COMMENT "Checking the link map for lwIP and mbedTLS"
         VERBATIM
+    )
+    # The post-build checks run only when the firmware links, so editing one
+    # relinks it: a changed check always runs again, rather than being
+    # skipped by an ELF that is already up to date.
+    set_property(TARGET picoloco APPEND PROPERTY LINK_DEPENDS
+        ${CMAKE_SOURCE_DIR}/tools/check_flash_reserve.cmake
+        ${CMAKE_SOURCE_DIR}/tools/check_firmware.py
+        ${CMAKE_SOURCE_DIR}/tools/check_no_lwip.cmake
     )
 
     # cyw43_driver always lists the CYW43 lwIP glue. pico_cyw43_arch_none builds

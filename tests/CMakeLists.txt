@@ -181,9 +181,10 @@ gtest_discover_tests(spotify_upstream_test)
 
 # The console's HTTP surface over loopback: the snapshot printer, the packed
 # console generated from web/, the connection cap, the diagnostics report,
-# and state reads end to end through the core poller and the dispatcher with
-# a fake sender behind the recording sender.
-add_executable(console_http_test
+# the hang route's absence outside a Debug build, and state reads end to end
+# through the core poller and the dispatcher with a fake sender behind the
+# recording sender.
+set(PICOLOCO_CONSOLE_HTTP_SOURCES
     adapters/console_server_test.cpp
     adapters/state_json_test.cpp
     ${PROJECT_SOURCE_DIR}/src/adapters/http/console_server.cpp
@@ -194,6 +195,7 @@ add_executable(console_http_test
     ${PICOLOCO_WEB_FS}
     ${PROJECT_SOURCE_DIR}/third_party/mongoose/mongoose.c
 )
+add_executable(console_http_test ${PICOLOCO_CONSOLE_HTTP_SOURCES})
 add_dependencies(console_http_test picoloco_web)
 target_include_directories(console_http_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -204,6 +206,21 @@ target_compile_definitions(console_http_test PRIVATE
 )
 target_link_libraries(console_http_test PRIVATE picoloco_ports GTest::gtest_main)
 gtest_discover_tests(console_http_test)
+
+# The same, built as a Debug firmware is, with PICOLOCO_DEBUG_BUILD: only its
+# tests of POST /api/debug/hang run, as debug.<test>.
+add_executable(console_debug_http_test ${PICOLOCO_CONSOLE_HTTP_SOURCES})
+add_dependencies(console_debug_http_test picoloco_web)
+target_include_directories(console_debug_http_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${PROJECT_SOURCE_DIR}/third_party/mongoose
+)
+target_compile_definitions(console_debug_http_test PRIVATE
+    PICOLOCO_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+    PICOLOCO_DEBUG_BUILD
+)
+target_link_libraries(console_debug_http_test PRIVATE picoloco_ports GTest::gtest_main)
+gtest_discover_tests(console_debug_http_test TEST_PREFIX "debug." TEST_FILTER "*DebugHang*")
 
 # Live TLS to the Spotify hosts. Labelled `network`: only the host-network
 # test preset runs it. The definitions mirror the TLS-relevant settings of
@@ -262,6 +279,21 @@ add_test(NAME check_no_lwip
 )
 set_tests_properties(check_no_lwip PROPERTIES
     ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/check_no_lwip_work;PICOLOCO_CMAKE=${CMAKE_COMMAND}"
+)
+add_test(NAME check_firmware
+    COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_check_firmware
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools
+)
+set_tests_properties(check_firmware PROPERTIES
+    ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/check_firmware_work"
+)
+add_test(NAME verify_pico
+    COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_verify_pico
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools
+)
+set_tests_properties(verify_pico PROPERTIES
+    ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/verify_pico_work"
+    TIMEOUT 120
 )
 add_test(NAME auth_helper
     COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_auth_helper

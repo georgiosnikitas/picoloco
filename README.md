@@ -52,10 +52,61 @@ $CMAKE/cmake --build --preset pico2_w
 ```
 
 This produces a Release firmware, `build/pico2_w/picoloco.uf2` (and `.elf`),
-for flashing. The build fails if the link map references lwIP or mbedTLS, or
-if any loadable part of the image reaches the config sectors at flash offset
-`0x3FD000` (see [Configuration](#configuration)). To flash, hold BOOTSEL while
-plugging in the board and copy the `.uf2` to the `RP2350` drive.
+for flashing. To flash, hold BOOTSEL while plugging in the board and copy the
+`.uf2` to the `RP2350` drive.
+
+Before it makes the `.uf2`, the build checks the linked image, and fails
+without one if:
+
+- any loadable part of the image reaches the config sectors at flash offset
+  `0x3FD000` (see [Configuration](#configuration));
+- the image, packed console included, is over its 2 MiB budget of the 4 MB
+  flash;
+- the static RAM, `.data` and `.bss` plus the two scratch sections, is over
+  its 400 KiB budget of the 520 KiB SRAM;
+- a C++ file in the build's `compile_commands.json` is built without
+  `-fno-exceptions` or `-fno-rtti`, or with `-fexceptions` or `-frtti` after
+  them;
+- an object built from `src/` references `operator new` or `new[]`, a C
+  allocator (`malloc`, `free`, `sbrk` and the like), a function that returns
+  heap memory (`strdup`, `asprintf`, `getline` and the like) or one of
+  Mongoose's heap helpers (`mg_mprintf`, `mg_json_get_str`, `mg_file_read`,
+  `mg_fs_open`, the `mg_iobuf_` functions and the like): the Pico SDK and
+  Mongoose may allocate, but PicoLoco's own code may neither allocate nor own
+  heap memory (`ALLOCATORS` in `tools/check_firmware.py` lists every name).
+  The check sees only the names an object references directly, so a library
+  function that allocates inside, such as newlib's `strtod`, would pass it;
+- an object that the build's `compile_commands.json` compiles from `src/`
+  is missing from the objects the allocation check is given, so that no
+  source in `src/` escapes that check;
+- a Release image contains the Debug-only route below, or a Debug image
+  lacks it.
+
+`tools/check_firmware.py` makes all but the first of these checks, and on
+success prints four lines, here a Release build's:
+
+```text
+check_firmware: flash image 527600 bytes, 25.2% of the 2 MiB budget (2097152 bytes) and 12.6% of the 4 MB flash; the packed console is 50834 bytes of it (9.6%)
+check_firmware: static RAM 47092 bytes, 11.5% of the 400 KiB budget (409600 bytes); the runtime peak adds the stack and heap high-water marks that GET /api/diag reports
+check_firmware: 35 C++ files built with -fno-exceptions -fno-rtti, and 34 PicoLoco objects that reference no allocator
+check_firmware: hang route /api/debug/hang compiled out (Release)
+```
+
+The static RAM is only part of the 400 KiB budget: the rest is the stack and
+heap the running firmware uses, which only a Pico can measure (see
+[Verifying on a Pico](#verifying-on-a-pico)). The build also fails if the
+link map references lwIP or mbedTLS. Editing any of these checks relinks the
+firmware, so the next build runs the edited check rather than skipping it.
+
+The firmware arms the RP2350's watchdog with an 8-second timeout just before
+its main loop starts, once everything that can block at boot is done: the
+config write, USB stdio and the start of the Wi-Fi chip. The loop feeds it at
+the top of every pass, and nothing else does, so a pass that hangs for 8
+seconds resets the Pico, and the next [`GET /api/diag`](#console) reports
+`reset_reason` `watchdog`. A crash ends the same way: a `panic()` or a fault
+stops the core at a breakpoint, which without a debugger locks it up, so
+`watchdog` means a pass that hung or crashed. The watchdog pauses while a
+debugger halts the core.
 
 A Release firmware prints nothing on its USB serial console, apart from the
 Pico SDK's own message if the firmware ever panics. To see its log there,
@@ -71,6 +122,194 @@ This produces `build/pico2_w_debug/picoloco.uf2`, which prints every line of
 `picoloco: status=<name>` every 5 seconds, followed by ` ip=<a.b.c.d>` while
 it is online. Every build, Release or Debug, keeps the log in RAM, where
 [`GET /api/diag`](#console) returns it.
+
+Only the Debug firmware answers `POST /api/debug/hang`, the route that
+checks the watchdog (see [Verifying on a Pico](#verifying-on-a-pico)): it
+answers `202`, and once the request's connection closes, whether or not that
+answer reached the client, the main loop stops, so nothing feeds the
+watchdog and it resets the Pico about 8 seconds later. Its build
+says so in its last check line, `check_firmware: hang route /api/debug/hang
+present (Debug)`. A Release firmware has no such route and answers `404`.
+
+### Verifying on a Pico
+
+`tools/verify_pico.py` (Python 3.9 or later, no packages) checks a running
+Pico on the LAN. Its `soak` and `hang` commands take `--host` (default
+`picoloco.local`; use the IP address where mDNS does not work) and
+`--out DIR` (default `build/verify_pico/soak-<time>` or
+`build/verify_pico/hang-<time>`, with the UTC time as `YYYYmmddTHHMMSSZ`),
+and never overwrite an earlier run's files. Each request times out after 5
+seconds, a limit that doesn't cover looking up the host's name: a lookup of
+`picoloco.local` that gets no answer can take longer. The files hold only
+what `GET /api/state`, `GET /api/diag` and the
+tool's own requests return, so no credential. `soak`, `hang` and `report`
+exit with status 0 only for `PASS`.
+
+The soak is the 48-hour endurance run, on the Release firmware:
+
+```sh
+python3 tools/verify_pico.py soak
+```
+
+For `--hours` (default `48`) it reads `GET /api/state` every `--read-every`
+seconds (`2.5`), as an open console does, which keeps the Pico polling
+Spotify; samples `GET /api/diag` every `--diag-every` seconds (`15`); and
+every `--command-every` seconds (`600`; `0` sends none) reads
+`GET /api/state` once more, counted like any other read, and when that read
+shows a volume the Pico can set, posts `POST /api/volume?percent=<n>` with
+that same level, so a command reaches Spotify but nothing sounds different.
+When that read fails, or the volume can't be set, it records the command as
+skipped, with `state read failed` or `volume unavailable`. A failed read also
+clears the last state, so a command never sets a level from an older read.
+The level is still the one the Pico reports, which is Spotify's as of its
+last playback poll, up to a poll late: a volume change made in the few
+seconds before a command can still be undone by it. Ctrl-C ends it early. It
+appends each sample to `samples.jsonl` as it goes, then writes `report.json`
+and `report.md`, and prints `report.md`. Its verdict is:
+
+- `FAIL` when the Pico rebooted (between two samples its uptime dropped,
+  which never happens within one boot, however short; its `reset_reason`
+  changed, which the Pico reads once per boot; or its uptime advanced more
+  than 30 seconds less than the wall clock); its peak RAM, the static RAM
+  plus the stack and heap high-water marks, went over 400 KiB; its heap kept
+  growing: at one connection shape (the inbound and outbound connections
+  open), the lowest heap in use rose more than 4096 bytes from the second
+  quarter of the run to the third, and again from the third to the last; or,
+  among the last 20 upstream requests of one sample, a request was sent
+  before the one before it ended, or the playback or device polls came
+  faster than every 2.5 or 10 seconds allows, one poll early for each command
+  and each unsuccessful request in them;
+- otherwise `INCOMPLETE` when it stopped early (Ctrl-C, no last line, or
+  more than a millisecond short of its hours); saw no successful command,
+  playback poll or device poll; went longer than a kind of request's cap
+  without a success of that kind; had more than 1% of its state reads fail;
+  saw no successful diagnostics sample, or more than 600 seconds without one;
+  or found no connection shape in all three of the second, third and last
+  quarters, so that its growth is unmeasured;
+- otherwise `PASS`.
+
+A single rise of the heap, of any size, is not growth. Mongoose never
+shrinks a connection's buffers while it stays open, and the Pico reuses its
+connection to each Spotify host, so the first larger reply on one, such as a
+device list with a new device in it, steps the heap in use up once, and it
+stays there. A leak keeps rising, quarter after quarter: over 48 hours, one
+of more than about 340 bytes an hour fails. A difference between connection
+shapes isn't growth either, since each open connection holds buffers of its
+own.
+
+The caps keep polling, commands and renewals running for the whole run.
+Each sits above the firmware's own cadence plus its retry backoff, of at
+most 60 seconds:
+
+| Kind of request | Cap without a success |
+| --- | --- |
+| Renewal of the access token (`POST /api/token`) | 3900 seconds: one is due about every 3300, 300 seconds before each one-hour token expires |
+| Playback poll (`GET /v1/me/player`) | 600 seconds |
+| Device poll (`GET /v1/me/player/devices`) | 600 seconds |
+| Command (`PUT` or `POST` to `/v1/…`) | three times `--command-every`, or 1800 seconds with `0` |
+
+Each stretch counts from the run's start to its end, and a success from
+before the run, such as the renewal at boot, counts at its start, so a run
+shorter than a cap needs nothing more of that kind than the one success the
+rule above asks for, and no renewal at all. A longer outage, a wait for
+Spotify's rate limit of over 10 minutes, an authorization that expired
+(`auth_expired`, after which the Pico neither polls nor renews) or an output
+that went inactive (after which the soak skips every command) leaves a kind
+over its cap. That makes the run `INCOMPLETE`, never `FAIL`, as do failed
+state reads: the soak can't tell a fault of the Pico from one of the network
+or of Spotify, and the report's `spotify` statuses show which it was.
+
+The report also gives the host and the run's start and length, the samples
+and state reads that succeeded and failed and the share of failed state
+reads, the first sample's uptime and `reset_reason`, the tool's commands
+(sent, accepted, refused, unanswered, and skipped, with why), how many
+samples showed each `spotify` status (such as `playing` or `auth_expired`),
+the reboots, the peak RAM against the 400 KiB budget and the 520 KiB SRAM,
+the heap growth (each connection shape's lowest heap in use in the second,
+third and last quarters, and the two rises between them) and the heap
+high-water mark at mid-run and at the end, each kind of upstream request
+(playback poll, device poll, renewal, command) counted as succeeded or
+unsuccessful, with its longest stretch without a success against its cap,
+the overlapping requests, the polls that came too fast, the coverage gaps
+(twenty or more requests between two samples, so some may have gone unseen)
+and the prototype observations: how often `accounts.spotify.com` (renewals)
+and `api.spotify.com` answered with an HTTP status, each a TLS exchange over
+AES-128-GCM, the only cipher the firmware offers; how many
+`GET /v1/me/player` replies arrived whole, within the 20480 bytes Mongoose
+accepts, and how the others failed; and what `picoloco.local` resolved to.
+
+For a valid soak:
+
+- start it right after flashing, which makes the run cover the new firmware
+  from its first boot. On a Pico that was already running, check the first
+  sample's uptime and reset reason in the report: they show how long the
+  firmware had been running, and why it last started;
+- keep the host awake for the whole run, for example under `caffeinate -i`
+  on macOS: a host that sleeps misses its samples and state reads;
+- run it where closing a window won't stop it, such as `tmux`, `screen` or
+  `nohup`;
+- keep music playing on repeat for the whole run, on one output whose volume
+  Spotify can set, so that the Pico keeps polling and every command reaches
+  Spotify;
+- don't press `↻ Sync` in a console: a Sync makes the polls come sooner and
+  leaves no trace in the diagnostics, so the soak would count them as too
+  fast. Open consoles are fine: they only read the state, which adds no
+  polls, and their commands show in the diagnostics.
+
+For example, in a `tmux` session on a Mac:
+
+```sh
+caffeinate -i python3 tools/verify_pico.py soak
+```
+
+To rebuild the reports from a run's `samples.jsonl`, for example after a run
+was killed (without its last line, a run counts as stopped early, at its last
+sample):
+
+```sh
+python3 tools/verify_pico.py report build/verify_pico/soak-<time>
+```
+
+The watchdog check needs the Debug firmware:
+
+```sh
+python3 tools/verify_pico.py hang
+```
+
+It reads `GET /api/diag`, posts `POST /api/debug/hang`, then polls
+`GET /api/diag` every second, each with a 2-second timeout that, as above,
+doesn't cover the name lookup, until a reply's uptime
+is below the time since the `202`, for up to `--timeout` seconds (`120`). It
+writes `hang.json`, with the uptime and reset reason before and after, the
+seconds until the Pico stopped answering and answered again, and the
+verdict, and prints a summary. It is `PASS` when the Pico comes back with
+`reset_reason` `watchdog`, and `FAIL` on a `404` (a Release firmware: flash
+`build/pico2_w_debug/picoloco.uf2`), another reset reason, a Pico that keeps
+answering without rebooting, no reply before the timeout, or no first report.
+
+`slots` decodes the two config sectors of the A/B store, for the check that
+a power cut during a write leaves the last valid record in use. `picotool`
+saves them from a Pico in BOOTSEL mode:
+
+```sh
+picotool save -r 0x103FD000 0x103FF000 build/slots.bin
+python3 tools/verify_pico.py slots build/slots.bin
+```
+
+It prints each slot's state, `erased`, `invalid (<check>)` with the first of
+the magic, layout version, token length and CRC to fail, or
+`valid, sequence <n>`, then the newest valid record, the one the firmware
+would use, or `no valid record`. It never prints the refresh token, its
+length or the generation, and writes no file, but the dump holds the refresh
+token in plain text: keep it private, and delete it once you are done. It
+exits with status 0 once it has decoded the dump, and 2 when the file is
+missing, unreadable or not 8192 bytes. The power-cut procedure that uses it
+is in the A/B row of the evidence record's
+[checks on a Pico](docs/verification/pico-resource-budgets.md#checks-on-a-pico).
+
+[`docs/verification/pico-resource-budgets.md`](docs/verification/pico-resource-budgets.md)
+records the budgets, the build's measurements and every check on a Pico,
+with its command or procedure; add each run's results there.
 
 ### Wi-Fi, mDNS and time
 
@@ -828,9 +1067,11 @@ Any other method on this path gets `404`.
 (`"v":1`), as JSON without white space; open `http://picoloco.local/api/diag`
 in a browser, or fetch it with `curl`. Its fields, in this order, are
 `uptime_ms` (milliseconds since the Pico started); `reset_reason`, why it last
-started: `watchdog` after a timeout of the watchdog the firmware armed
-(it arms none yet, so this does not occur), `reboot` after any other
-watchdog reset, `run_pin` after a reset from the RUN pin, `debugger` after
+started: `watchdog` after the firmware's 8-second watchdog ran out, because
+a pass of its main loop hung or crashed, in a `panic()` or a fault (see
+[Pico 2 W firmware](#pico-2-w-firmware)),
+`reboot` after any other watchdog reset, `run_pin` after a reset from the
+RUN pin, `debugger` after
 one from a debugger, `glitch` after a supply glitch,
 `brown_out`, `power_on` or `unknown`; `wifi`, which is `off` until Wi-Fi has
 started (never without credentials, or after its driver failed), `online`
@@ -861,6 +1102,17 @@ made; and `log`, the 4 KB [log](#log), oldest first, each
 no-store`, and any other method gets `404`. It is not a read: it never makes
 the Pico poll or contact Spotify, and it never contains credentials, tokens,
 the client ID, request headers, request or response bodies, or query strings.
+
+`POST /api/debug/hang` exists only in a Debug firmware, to check the
+watchdog (see [Verifying on a Pico](#verifying-on-a-pico)). It answers `202`
+with `{"v":1}` and `Cache-Control: no-store`, whatever the query and the
+body. Once its connection has closed, whether or not that answer reached
+the client, the Pico stops serving and polling, and its watchdog resets it
+about 8 seconds later; the next `GET /api/diag` then reports `reset_reason`
+`watchdog`. A request cut
+short does nothing, and any other method on this path gets `404`. A Release
+firmware answers `404` to `POST /api/debug/hang` too, as to any unknown
+path.
 
 ## License
 

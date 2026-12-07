@@ -1,0 +1,3978 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5ad5c29..b1afb30 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -186,6 +186,24 @@ if(NOT PICOLOCO_HOST)
+         COMMENT "Checking that the flash image stays clear of the config sectors"
+         VERBATIM
+     )
++    # The budgets (NFR-1, AD-10, AD-11): the image, packed console included,
++    # within 2 MiB of flash; static RAM within 400 KiB; every C++ file built
++    # without exceptions or RTTI; no PicoLoco object (under .dir/src/) that
++    # references an allocator; and POST /api/debug/hang in a Debug build
++    # only. Also registered before pico_add_extra_outputs, so that an image
++    # that breaks one gets no UF2.
++    add_custom_command(TARGET picoloco POST_BUILD
++        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tools/check_firmware.py
++                --elf $<TARGET_FILE:picoloco>
++                --readelf ${CMAKE_READELF}
++                --nm ${CMAKE_NM}
++                --compile-commands ${CMAKE_BINARY_DIR}/compile_commands.json
++                --build-type=$<CONFIG>
++                --objects $<TARGET_OBJECTS:picoloco> $<TARGET_OBJECTS:picoloco_core>
++        COMMENT "Checking the firmware's flash, RAM, build-flag and allocation budgets"
++        COMMAND_EXPAND_LISTS
++        VERBATIM
++    )
+     pico_add_extra_outputs(picoloco)
+     add_custom_command(TARGET picoloco POST_BUILD
+         COMMAND ${CMAKE_COMMAND} -DMAP_FILE=$<TARGET_FILE_DIR:picoloco>/picoloco.elf.map
+diff --git a/README.md b/README.md
+index c2bbfd7..de81915 100644
+--- a/README.md
++++ b/README.md
+@@ -52,10 +52,53 @@ $CMAKE/cmake --build --preset pico2_w
+ ```
+ 
+ This produces a Release firmware, `build/pico2_w/picoloco.uf2` (and `.elf`),
+-for flashing. The build fails if the link map references lwIP or mbedTLS, or
+-if any loadable part of the image reaches the config sectors at flash offset
+-`0x3FD000` (see [Configuration](#configuration)). To flash, hold BOOTSEL while
+-plugging in the board and copy the `.uf2` to the `RP2350` drive.
++for flashing. To flash, hold BOOTSEL while plugging in the board and copy the
++`.uf2` to the `RP2350` drive.
++
++Before it makes the `.uf2`, the build checks the linked image, and fails
++without one if:
++
++- any loadable part of the image reaches the config sectors at flash offset
++  `0x3FD000` (see [Configuration](#configuration));
++- the image, packed console included, is over its 2 MiB budget of the 4 MB
++  flash;
++- the static RAM, `.data` and `.bss` plus the two scratch sections, is over
++  its 400 KiB budget of the 520 KiB SRAM;
++- a C++ file in the build's `compile_commands.json` is built without
++  `-fno-exceptions` or `-fno-rtti`, or with `-fexceptions` or `-frtti` after
++  them;
++- an object built from `src/` references `operator new` or `new[]`, a C
++  allocator (`malloc`, `free` and the like), a function that returns heap
++  memory (`strdup`, `asprintf`, `getline` and the like) or one of Mongoose's
++  heap helpers (`mg_mprintf`, `mg_json_get_str` and the like): the Pico SDK
++  and Mongoose may allocate, but PicoLoco's own code may neither allocate
++  nor own heap memory (`ALLOCATORS` in `tools/check_firmware.py` lists every
++  name);
++- a Release image contains the Debug-only route below, or a Debug image
++  lacks it.
++
++`tools/check_firmware.py` makes all but the first of these checks, and on
++success prints four lines, here a Release build's:
++
++```text
++check_firmware: flash image 527600 bytes, 25.2% of the 2 MiB budget (2097152 bytes) and 12.6% of the 4 MB flash; the packed console is 50834 bytes of it (9.6%)
++check_firmware: static RAM 47092 bytes, 11.5% of the 400 KiB budget (409600 bytes); the runtime peak adds the stack and heap high-water marks that GET /api/diag reports
++check_firmware: 35 C++ files built with -fno-exceptions -fno-rtti, and 34 PicoLoco objects that reference no allocator
++check_firmware: hang route /api/debug/hang compiled out (Release)
++```
++
++The static RAM is only part of the 400 KiB budget: the rest is the stack and
++heap the running firmware uses, which only a Pico can measure (see
++[Verifying on a Pico](#verifying-on-a-pico)). The build also fails if the
++link map references lwIP or mbedTLS.
++
++The firmware arms the RP2350's watchdog with an 8-second timeout just before
++its main loop starts, once everything that can block at boot is done: the
++config write, USB stdio and the start of the Wi-Fi chip. The loop feeds it at
++the top of every pass, and nothing else does, so a pass that hangs for 8
++seconds resets the Pico, and the next [`GET /api/diag`](#console) reports
++`reset_reason` `watchdog`. The watchdog pauses while a debugger halts the
++core.
+ 
+ A Release firmware prints nothing on its USB serial console, apart from the
+ Pico SDK's own message if the firmware ever panics. To see its log there,
+@@ -72,6 +115,167 @@ This produces `build/pico2_w_debug/picoloco.uf2`, which prints every line of
+ it is online. Every build, Release or Debug, keeps the log in RAM, where
+ [`GET /api/diag`](#console) returns it.
+ 
++Only the Debug firmware answers `POST /api/debug/hang`, the route that
++checks the watchdog (see [Verifying on a Pico](#verifying-on-a-pico)): it
++answers `202`, and once that answer is sent the main loop stops, so nothing
++feeds the watchdog and it resets the Pico about 8 seconds later. Its build
++says so in its last check line, `check_firmware: hang route /api/debug/hang
++present (Debug)`. A Release firmware has no such route and answers `404`.
++
++### Verifying on a Pico
++
++`tools/verify_pico.py` (Python 3.9 or later, no packages) checks a running
++Pico on the LAN. Its `soak` and `hang` commands take `--host` (default
++`picoloco.local`; use the IP address where mDNS does not work) and
++`--out DIR` (default `build/verify_pico/soak-<time>` or
++`build/verify_pico/hang-<time>`, with the UTC time as `YYYYmmddTHHMMSSZ`),
++and never overwrite an earlier run's files. Each request times out after 5
++seconds. The files hold only what `GET /api/state`, `GET /api/diag` and the
++tool's own requests return, so no credential. `soak`, `hang` and `report`
++exit with status 0 only for `PASS`.
++
++The soak is the 48-hour endurance run, on the Release firmware:
++
++```sh
++python3 tools/verify_pico.py soak
++```
++
++For `--hours` (default `48`) it reads `GET /api/state` every `--read-every`
++seconds (`2.5`), as an open console does, which keeps the Pico polling
++Spotify; samples `GET /api/diag` every `--diag-every` seconds (`15`); and
++every `--command-every` seconds (`600`; `0` sends none), when the last state
++shows a volume the Pico can set, posts `POST /api/volume?percent=<n>` with
++that same level, so a command reaches Spotify but nothing sounds different;
++otherwise it records the command as skipped. Ctrl-C ends it early. It appends
++each sample to `samples.jsonl` as it goes, then writes `report.json` and
++`report.md`, and prints `report.md`. Its verdict is:
++
++- `FAIL` when the Pico rebooted (between two samples its uptime dropped,
++  which never happens within one boot, however short, or advanced more than
++  30 seconds less than the wall clock); its peak RAM, the static RAM plus the
++  stack and heap high-water marks, went over 400 KiB; the lowest heap in use
++  at one connection shape (the inbound and outbound connections open) rose
++  more than 4096 bytes from the second quarter of the run to the last; or,
++  among the last 20 upstream requests of one sample, a request was sent
++  before the one before it ended, or the playback or device polls came
++  faster than every 2.5 or 10 seconds allows, one poll early for each command
++  and each unsuccessful request in them;
++- otherwise `INCOMPLETE` when it stopped early (Ctrl-C, no last line, or
++  more than a millisecond short of its hours); saw no successful command,
++  playback poll or device poll; went longer than a kind of request's cap
++  without a success of that kind; had more than 1% of its state reads fail;
++  saw no successful diagnostics sample, or more than 600 seconds without one;
++  or found no connection shape in both quarters it compares;
++- otherwise `PASS`.
++
++The caps keep polling, commands and renewals running for the whole run.
++Each sits above the firmware's own cadence plus its retry backoff, of at
++most 60 seconds:
++
++| Kind of request | Cap without a success |
++| --- | --- |
++| Renewal of the access token (`POST /api/token`) | 3900 seconds: one is due about every 3300, 300 seconds before each one-hour token expires |
++| Playback poll (`GET /v1/me/player`) | 600 seconds |
++| Device poll (`GET /v1/me/player/devices`) | 600 seconds |
++| Command (`PUT` or `POST` to `/v1/…`) | three times `--command-every`, or 1800 seconds with `0` |
++
++Each stretch counts from the run's start to its end, and a success from
++before the run, such as the renewal at boot, counts at its start, so a run
++shorter than a cap needs nothing more of that kind than the one success the
++rule above asks for, and no renewal at all. A longer outage, a wait for
++Spotify's rate limit of over 10 minutes, an authorization that expired
++(`auth_expired`, after which the Pico neither polls nor renews) or an output
++that went inactive (after which the soak skips every command) leaves a kind
++over its cap. That makes the run `INCOMPLETE`, never `FAIL`, as do failed
++state reads: the soak can't tell a fault of the Pico from one of the network
++or of Spotify, and the report's `spotify` statuses show which it was.
++
++The report also gives the host and the run's start and length, the samples
++and state reads that succeeded and failed and the share of failed state
++reads, how many samples showed each `spotify` status (such as `playing` or
++`auth_expired`), the reboots, the peak RAM against the 400 KiB budget and
++the 520 KiB SRAM, the heap growth and the heap high-water mark at mid-run
++and at the end, each kind of upstream request (playback poll, device poll,
++renewal, command) counted as succeeded or unsuccessful, with its longest
++stretch without a success against its cap, the overlapping requests, the
++polls that came too fast, the coverage gaps (twenty or more requests between
++two samples, so some may have gone unseen) and the prototype observations:
++how often `accounts.spotify.com` (renewals) and `api.spotify.com` answered
++with an HTTP status, each a TLS exchange over AES-128-GCM, the only cipher
++the firmware offers; how many `GET /v1/me/player` replies arrived whole,
++within the 20480 bytes Mongoose accepts, and how the others failed; and what
++`picoloco.local` resolved to.
++
++A soak is valid only when:
++
++- it starts right after flashing, so that it covers the firmware from its
++  first boot;
++- the host stays awake for the whole run, for example under `caffeinate -i`
++  on macOS: a host that sleeps misses its samples and state reads;
++- it runs where closing a window won't stop it, such as `tmux`, `screen` or
++  `nohup`;
++- music plays on repeat for the whole run, on one output whose volume
++  Spotify can set, so that the Pico keeps polling and every command reaches
++  Spotify;
++- nobody presses `↻ Sync` in a console: a Sync makes the polls come sooner
++  and leaves no trace in the diagnostics, so the soak would count them as
++  too fast. Open consoles are fine: they only read the state, which adds no
++  polls, and their commands show in the diagnostics.
++
++For example, in a `tmux` session on a Mac:
++
++```sh
++caffeinate -i python3 tools/verify_pico.py soak
++```
++
++To rebuild the reports from a run's `samples.jsonl`, for example after a run
++was killed (without its last line, a run counts as stopped early, at its last
++sample):
++
++```sh
++python3 tools/verify_pico.py report build/verify_pico/soak-<time>
++```
++
++The watchdog check needs the Debug firmware:
++
++```sh
++python3 tools/verify_pico.py hang
++```
++
++It reads `GET /api/diag`, posts `POST /api/debug/hang`, then polls
++`GET /api/diag` every second, with a 2-second timeout, until a reply's uptime
++is below the time since the `202`, for up to `--timeout` seconds (`120`). It
++writes `hang.json`, with the uptime and reset reason before and after, the
++seconds until the Pico stopped answering and answered again, and the
++verdict, and prints a summary. It is `PASS` when the Pico comes back with
++`reset_reason` `watchdog`, and `FAIL` on a `404` (a Release firmware: flash
++`build/pico2_w_debug/picoloco.uf2`), another reset reason, a Pico that keeps
++answering without rebooting, no reply before the timeout, or no first report.
++
++`slots` decodes the two config sectors of the A/B store, for the check that
++a power cut during a write leaves the last valid record in use. `picotool`
++saves them from a Pico in BOOTSEL mode:
++
++```sh
++picotool save -r 0x103FD000 0x103FF000 build/slots.bin
++python3 tools/verify_pico.py slots build/slots.bin
++```
++
++It prints each slot's state, `erased`, `invalid (<check>)` with the first of
++the magic, layout version, token length and CRC to fail, or
++`valid, sequence <n>`, then the newest valid record, the one the firmware
++would use, or `no valid record`. It never prints the refresh token, its
++length or the generation, and writes no file, but the dump holds the refresh
++token in plain text: keep it private, and delete it once you are done. It
++exits with status 0 once it has decoded the dump, and 2 when the file is
++missing, unreadable or not 8192 bytes. The power-cut procedure that uses it
++is in the A/B row of the evidence record's
++[checks on a Pico](docs/verification/pico-resource-budgets.md#checks-on-a-pico).
++
++[`docs/verification/pico-resource-budgets.md`](docs/verification/pico-resource-budgets.md)
++records the budgets, the build's measurements and every check on a Pico,
++with its command or procedure; add each run's results there.
++
+ ### Wi-Fi, mDNS and time
+ 
+ When `WIFI_SSID` and `WIFI_PASSWORD` are both set, the firmware joins that
+@@ -828,9 +1032,10 @@ Any other method on this path gets `404`.
+ (`"v":1`), as JSON without white space; open `http://picoloco.local/api/diag`
+ in a browser, or fetch it with `curl`. Its fields, in this order, are
+ `uptime_ms` (milliseconds since the Pico started); `reset_reason`, why it last
+-started: `watchdog` after a timeout of the watchdog the firmware armed
+-(it arms none yet, so this does not occur), `reboot` after any other
+-watchdog reset, `run_pin` after a reset from the RUN pin, `debugger` after
++started: `watchdog` after the firmware's 8-second watchdog ran out, because
++a pass of its main loop hung (see [Pico 2 W firmware](#pico-2-w-firmware)),
++`reboot` after any other watchdog reset, `run_pin` after a reset from the
++RUN pin, `debugger` after
+ one from a debugger, `glitch` after a supply glitch,
+ `brown_out`, `power_on` or `unknown`; `wifi`, which is `off` until Wi-Fi has
+ started (never without credentials, or after its driver failed), `online`
+@@ -862,6 +1067,16 @@ no-store`, and any other method gets `404`. It is not a read: it never makes
+ the Pico poll or contact Spotify, and it never contains credentials, tokens,
+ the client ID, request headers, request or response bodies, or query strings.
+ 
++`POST /api/debug/hang` exists only in a Debug firmware, to check the
++watchdog (see [Verifying on a Pico](#verifying-on-a-pico)). It answers `202`
++with `{"v":1}` and `Cache-Control: no-store`, whatever the query and the
++body. Once that answer is sent and its connection has closed, the Pico stops
++serving and polling, and its watchdog resets it about 8 seconds later; the
++next `GET /api/diag` then reports `reset_reason` `watchdog`. A request cut
++short does nothing, and any other method on this path gets `404`. A Release
++firmware answers `404` to `POST /api/debug/hang` too, as to any unknown
++path.
++
+ ## License
+ 
+ The firmware links [Mongoose](third_party/mongoose/), which is licensed under
+diff --git a/docs/verification/pico-resource-budgets.md b/docs/verification/pico-resource-budgets.md
+new file mode 100644
+index 0000000..994153c
+--- /dev/null
++++ b/docs/verification/pico-resource-budgets.md
+@@ -0,0 +1,214 @@
++# Pico resource budgets and reliability: evidence record
++
++This record holds what NFR-1, NFR-2, AD-10 and AD-11 require of the Pico 2 W
++firmware, what the build measured, and every check that needs a Pico, with
++its command or procedure and its status. A check on a Pico counts only from
++a real run on a Pico 2 W: add each run under [Results](#results).
++
++## Budgets
++
++From the architecture (AD-7, AD-10, AD-11) and the PRD (NFR-1, NFR-2):
++
++| Budget | Limit | Checked by |
++| --- | --- | --- |
++| Flash: the image, packed console included | at most 2 MiB (2,097,152 bytes) of the 4 MB flash | the build, `tools/check_firmware.py` |
++| Config sectors | the image stays clear of `0x3FD000`–`0x3FFFFF` | the build, `tools/check_flash_reserve.cmake` |
++| RAM: peak static + stack high-water + heap high-water | at most 400 KiB (409,600 bytes) of the 520 KiB (532,480 bytes) SRAM | static part: the build; the peak: `verify_pico.py soak` |
++| Inbound HTTP connections | 6; a 7th is closed on accept | host tests |
++| Outbound Spotify connections | 2, one per host | host tests |
++| `MG_IO_SIZE` | 2048 | `static_assert` in `src/app/main.cpp` |
++| `MG_MAX_RECV_SIZE` | 20480 | `static_assert` in `src/app/main.cpp` |
++| C++ build flags | `-fno-exceptions -fno-rtti` on every C++ file | the build, `tools/check_firmware.py` |
++| Allocation | none by PicoLoco's own code (`src/`); Mongoose's connections, timers, I/O buffers and TLS are the heap's users | the build, `tools/check_firmware.py`; growth: `verify_pico.py soak` |
++| Polling | one upstream request at a time; playback polls 2.5 s and device polls 10 s after the previous one | `verify_pico.py soak` |
++| Endurance | 48 hours without a reboot or heap growth, with polling, commands and renewals that keep running: no kind of request without a success for longer than its cap, and at most 1% of the state reads failed | `verify_pico.py soak` |
++| Watchdog | 8 s, fed only at the top of the main loop; recovery reported as `reset_reason` `watchdog` | `verify_pico.py hang`, Debug build |
++
++## Build measurements
++
++- Date: 2026-12-07.
++- Source: baseline 29cc82d702f0281dfe78c637aec478863726ce71 plus story 1.15's
++  changes.
++- Toolchain: Pico SDK 2.3.1, Arm GNU Toolchain 15.2.Rel1 (`arm-none-eabi-g++`
++  15.2.1 20251203), CMake 4.3.4, Ninja 1.13.2, on macOS.
++- Each build was built from clean
++  (`cmake --build --preset <preset> --clean-first`, 139 objects each), and
++  also relinked after deleting `picoloco.elf` and `picoloco.uf2`, with the
++  same measurements. Both passed every check, the config-sector and
++  lwIP/mbedTLS checks included, and produced their `.uf2`.
++
++| Build | Image bytes | Packed console bytes | Static RAM bytes | Gate |
++| --- | ---: | ---: | ---: | --- |
++| Release (`pico2_w`) | 527,600 | 50,834 | 47,092 | passed; hang route compiled out |
++| Debug (`pico2_w_debug`) | 547,412 | 50,834 | 50,800 | passed; hang route present |
++
++The Release build's lines:
++
++```text
++check_firmware: flash image 527600 bytes, 25.2% of the 2 MiB budget (2097152 bytes) and 12.6% of the 4 MB flash; the packed console is 50834 bytes of it (9.6%)
++check_firmware: static RAM 47092 bytes, 11.5% of the 400 KiB budget (409600 bytes); the runtime peak adds the stack and heap high-water marks that GET /api/diag reports
++check_firmware: 35 C++ files built with -fno-exceptions -fno-rtti, and 34 PicoLoco objects that reference no allocator
++check_firmware: hang route /api/debug/hang compiled out (Release)
++```
++
++The Debug build's lines:
++
++```text
++check_firmware: flash image 547412 bytes, 26.1% of the 2 MiB budget (2097152 bytes) and 13.1% of the 4 MB flash; the packed console is 50834 bytes of it (9.3%)
++check_firmware: static RAM 50800 bytes, 12.4% of the 400 KiB budget (409600 bytes); the runtime peak adds the stack and heap high-water marks that GET /api/diag reports
++check_firmware: 35 C++ files built with -fno-exceptions -fno-rtti, and 34 PicoLoco objects that reference no allocator
++check_firmware: hang route /api/debug/hang present (Debug)
++```
++
++Run by hand on the Debug ELF with `--build-type Release`, the gate exits 1
++with `check_firmware: the Release build contains /api/debug/hang, which only
++a Debug build may`.
++
++## Host evidence
++
++From the `host` preset (`ctest --preset host`, 584 of 584 passed on
++2026-12-07):
++
++- **Inbound cap.** `ConsoleServerTest.ASeventhConnectionIsClosedOnAcceptAndTheOthersCarryOn`
++  (`tests/adapters/console_server_test.cpp`): a 7th connection is closed on
++  accept, and the other 6 are still served.
++- **One connection per host.** `UpstreamTransportTest.ARequestWithoutAResponseTimesOutOnceAfterTenSeconds`
++  and `UpstreamTransportTest.OpenConnectionsCountsAConnectionUntilItCloses`
++  (`tests/adapters/upstream_transport_test.cpp`): a host's second request is
++  refused while its one connection is still open.
++- **Torn A/B writes.** `FlashConfigStoreTest.TornWriteLeavesThePreviousRecordAfterReboot`
++  and `FlashConfigStoreTest.TornWriteIntoSlotALeavesSlotBAfterReboot`
++  (`tests/adapters/flash_config_store_test.cpp`), over a fake flash.
++- **The Debug hang route.** `debug.ConsoleServerTest.DebugHang*`, built with
++  `PICOLOCO_DEBUG_BUILD` (the `202`, the hang requested once the connection
++  closes and not while it is open, a client that drops early, partial
++  requests, other methods and paths), and
++  `ConsoleServerTest.DebugHangIsNotInThisBuild` (`404` in any other build).
++- **The gate and the device tool.** `check_firmware` (every gate rule, its
++  output, missing inputs) and `verify_pico` (each soak rule over synthetic
++  samples, the continuity caps and failed state reads included; `soak`,
++  `report` and `hang` end to end against a stand-in Pico; `slots` over dumps
++  built from the record layout).
++- **Live TLS.** `ctest --preset host-network` passed 4 of 4 on 2026-12-07,
++  from this Mac, not a Pico: `SpotifyTlsLiveTest` completed verified TLS
++  exchanges over AES-128-GCM with `api.spotify.com` and
++  `accounts.spotify.com`, two requests on one connection per host, using only
++  the embedded roots, and rejected a wrong host name and a bundle without the
++  issuing root.
++
++## Checks on a Pico
++
++| Check | Command or procedure | Status |
++| --- | --- | --- |
++| 48-hour soak: no reboot, peak RAM within 400 KiB, no heap growth, the polling counters (no overlap, polls on schedule), and polling, commands and renewals that keep running | Under the conditions of [a valid soak](#a-valid-soak): flash `build/pico2_w/picoloco.uf2`, then right away run `python3 tools/verify_pico.py soak` (its defaults: 48 h, state every 2.5 s, diagnostics every 15 s, a volume command every 600 s). Its caps without a success: renewals 3900 s, playback polls and device polls 600 s each, commands 1800 s (three times 600 s); and at most 1% of the state reads may fail. Record its `report.md` verdict, peak RAM, growth, counters, `spotify` statuses and each kind's longest stretch without a success. | Not performed — no Pico 2 W attached to this run (owner: George) |
++| Watchdog recovery | Flash `build/pico2_w_debug/picoloco.uf2`, then run `python3 tools/verify_pico.py hang`. It must come back with `reset_reason` `watchdog`. | Not performed — no Pico 2 W attached to this run (owner: George) |
++| TLS to both hosts with AES-128-GCM | From the soak's report, under "Prototype observations": `accounts.spotify.com` and `api.spotify.com` each answered with an HTTP status. | Not performed — no Pico 2 W attached to this run (owner: George) |
++| `/me/player` within `MG_MAX_RECV_SIZE` | From the soak's report: `GET /v1/me/player` got `200`s while a track played. A reply over `MG_MAX_RECV_SIZE` fails its connection, so it would show as `connection` failures instead. | Not performed — no Pico 2 W attached to this run (owner: George) |
++| mDNS | From the soak's report: `picoloco.local` resolved to the Pico's address. | Not performed — no Pico 2 W attached to this run (owner: George) |
++| A/B write interrupted by a power cut: the last valid record survives and stays in use | The [power-cut procedure](#power-cut-procedure) below, with `python3 tools/verify_pico.py slots`. | Not performed — no Pico 2 W attached to this run (owner: George) |
++| A2 UF2 leaves the config sectors intact | The open item in [`deferred-work.md`](../implementation-artifacts/deferred-work.md): save `0x103FD000`–`0x103FF000` with `picotool save -r`, copy a UF2 onto an A2 board, save the range again and compare. | Not performed — no Pico 2 W attached to this run (owner: George) |
++| Live capture of the Spotify fixtures (left by story 1.6), each reply's size against `MG_MAX_RECV_SIZE` | The [live fixture capture](#live-fixture-capture) below. | Not performed — no Pico 2 W attached to this run (owner: George) |
++| Device restrictions | If Spotify lists an output as restricted (`restricted: true` among `GET /api/state`'s `devices`), check three things: its card shows the lock; `POST /api/device?id=<its id>` is refused with `RESTRICTED_DEVICE`; and `GET /api/diag` shows no Spotify request for it. If no output is restricted, record that. | Not performed — no Pico 2 W attached to this run (owner: George) |
++| Token persistence across a restart | After a renewal that saved a rotated refresh token (`GET /api/diag`'s log shows `refresh token saved`), power-cycle the Pico. Without a reflash, it must renew again: `POST /api/token` with `200`. If no `refresh token saved` line appears during a soak, Spotify isn't rotating the token: record that. | Not performed — no Pico 2 W attached to this run (owner: George) |
++
++### A valid soak
++
++A soak shows what the firmware does over 48 hours only when:
++
++- it starts right after flashing, so that it covers the firmware from its
++  first boot;
++- the host stays awake for the whole run, for example under `caffeinate -i`
++  on macOS: a host that sleeps misses its samples and state reads;
++- it runs where closing a window won't stop it, such as `tmux`, `screen` or
++  `nohup`;
++- music plays on repeat for the whole run, on one output whose volume
++  Spotify can set: an output that goes inactive skips every later command,
++  and the run ends `INCOMPLETE` through the command cap;
++- nobody presses `↻ Sync` in a console: its polls leave no trace in the
++  diagnostics, so the soak would count them as too fast.
++
++A kind of request over its cap, or more than 1% of failed state reads, makes
++a run `INCOMPLETE`, never `FAIL`: the soak can't tell a fault of the Pico
++from one of the network or of Spotify. The report's `spotify` statuses show
++which it was.
++
++### Power-cut procedure
++
++The A/B property is that a torn write leaves the previous valid record intact
++and in use. On a Pico, the only write a person can trigger on demand is the
++boot-time write after a change of generation. A torn write of that kind
++heals at the next boot, so "it still renews" proves nothing: only a dump of
++both slots, taken right after the cut, shows which record survived.
++
++1. **Two configs.** Make a second config with a new refresh token:
++   `python3 tools/auth_helper.py --output build/config-b.local`. Build a
++   Release UF2 from each config, swapping each in as `config.local`, and
++   keep both, e.g. `build/picoloco-a.uf2` and `build/picoloco-b.uf2`. Their
++   generations differ, so each one's first boot writes a record.
++2. **Before.** Flash A and let it come online. Then hold BOOTSEL while
++   plugging in, and run
++   `picotool save -r 0x103FD000 0x103FF000 build/slots-before.bin` and
++   `python3 tools/verify_pico.py slots build/slots-before.bin`. Note the
++   newest valid record.
++3. **Load B.** In BOOTSEL, run `picotool load build/picoloco-b.uf2` without
++   `-x`, then unplug.
++4. **Cut.** Plug in, and cut the power within about the first 0.3 s, while
++   B's first boot rewrites the other slot. By hand it can take many tries. A
++   hub whose port power `uhubctl` switches makes the delay repeatable.
++5. **After.** Hold BOOTSEL, plug in, save `build/slots-after.bin` and decode
++   it:
++   - the other slot is `erased` or `invalid`, and the newest valid record is
++     unchanged: the cut tore the write and the last valid record survived;
++     go to 6;
++   - nothing changed: the cut came before the write; repeat 4;
++   - a valid record has the next sequence: the write finished; flash A again
++     (step 2) and retry.
++6. **Recovery.** Plug in normally. The Pico must come online, and its boot
++   writes B's record again: a new dump shows it valid, with the next
++   sequence. With B's token it renews: `GET /api/diag` lists
++   `POST /api/token` with `200`.
++7. **Clean up.** Delete the dumps and `build/config-b.local`: they hold
++   refresh tokens. So do the two UF2 files, which embed the configs: keep
++   them private, or delete them too.
++
++### Live fixture capture
++
++Story 1.6 left a live capture of the Spotify fixtures to the first hardware
++run.
++
++- Use a token from a separate authorization:
++  `python3 tools/auth_helper.py --output build/capture.local`. Refreshing
++  the Pico's own token elsewhere can rotate it away from the Pico.
++- Exchange it for an access token at `https://accounts.spotify.com/api/token`
++  (`grant_type=refresh_token`, with the client ID).
++- While a track plays, fetch
++  `GET /v1/me/player?market=from_token&additional_types=track` and
++  `GET /v1/me/player/devices`. Record each body's size against
++  `MG_MAX_RECV_SIZE` (20480 bytes).
++- Redact names and IDs, and compare the fields with `tests/fixtures/spotify/`.
++- Never commit an unredacted capture, and delete `build/capture.local`
++  afterwards.
++
++## Results
++
++None yet. Add one entry per run, newest first, with these fields:
++
++- **Date:**
++- **Check:** (a row of [Checks on a Pico](#checks-on-a-pico))
++- **Board:** Pico 2 W, its RP2350 stepping (A2 or A4)
++- **Firmware:** the source revision, Release or Debug, and its four
++  `check_firmware:` lines
++- **Command or procedure:** as run, with any options
++- **Output:** the `--out` directory, or the files kept
++- **Verdict:** `PASS`, `FAIL` or `INCOMPLETE`, with its failures and
++  shortfalls
++- **Measurements:** for a soak, its length, the share of failed state reads,
++  the `spotify` statuses, reboots, peak RAM (static, stack and heap
++  high-water), heap growth and high-water marks at mid-run and at the end,
++  the request counts with each kind's longest stretch without a success,
++  overlaps, pace violations and coverage gaps, and the prototype
++  observations; for `hang`, the uptimes and reset reasons before and after,
++  and the seconds until the Pico stopped answering and answered again; for
++  the power-cut procedure, what `slots` printed before the cut, after it and
++  after the recovery
++- **Notes:**
+diff --git a/src/adapters/http/console_server.cpp b/src/adapters/http/console_server.cpp
+index 51aaabe..b6acc3c 100644
+--- a/src/adapters/http/console_server.cpp
++++ b/src/adapters/http/console_server.cpp
+@@ -159,6 +159,17 @@ void ConsoleServer::answer(mg_connection* c, mg_http_message& request) {
+   } else if (mg_strcmp(request.uri, mg_str("/api/diag")) == 0 &&
+              mg_strcmp(request.method, mg_str("GET")) == 0) {
+     diagnose(c);
++#ifdef PICOLOCO_DEBUG_BUILD
++  } else if (mg_strcmp(request.uri, mg_str("/api/debug/hang")) == 0 &&
++             mg_strcmp(request.method, mg_str("POST")) == 0) {
++    // AD-11's watchdog check: closed() records the request once the answer
++    // is out, and main() then hangs. A request that only arrives as its
++    // connection closes can never be answered, so it asks for nothing.
++    if (Slot* slot = slot_of(c); slot != nullptr && !c->is_closing) {
++      slot->hang = true;
++    }
++    mg_http_reply(c, kAccepted, kJsonHeaders, "{\"v\":1}");
++#endif
+   } else {
+     mg_http_serve_opts opts{};
+     opts.root_dir = kWebRoot;
+@@ -275,6 +286,7 @@ void ConsoleServer::closed(mg_connection* c) {
+   }
+   Slot* slot = c->is_accepted ? slot_of(c) : nullptr;
+   if (slot != nullptr) {
++    hang_requested_ = hang_requested_ || slot->hang;
+     *slot = Slot{};
+   }
+ }
+diff --git a/src/adapters/http/console_server.hpp b/src/adapters/http/console_server.hpp
+index e8b159b..aa87112 100644
+--- a/src/adapters/http/console_server.hpp
++++ b/src/adapters/http/console_server.hpp
+@@ -34,7 +34,13 @@ namespace picoloco::adapters::http {
+ // platform facts the DiagSource gathers, the model's status, the retry
+ // schedules of the poller, the token renewal and the time sync, the open
+ // connections, the upstream outcomes and the RAM log; it is not a read
+-// either. None ever sends anything upstream. Every
++// either. None ever sends anything upstream. A Debug build alone, where
++// PICOLOCO_DEBUG_BUILD is defined, also answers POST /api/debug/hang with a
++// 202, ignoring the query and the body, and marks its connection; once that
++// connection closes, after the answer is sent, hang_requested() is true for
++// good, and main() stops feeding the watchdog (AD-11). A request cut short,
++// which Mongoose hands over only as its connection closes, marks nothing.
++// Any other build has no such route. Every
+ // other request is served from the packed console files. Every response
+ // says "Connection: close" and the connection closes once it is sent, so
+ // idle keep-alive sockets cannot hold the at most 6 inbound connections
+@@ -62,10 +68,15 @@ class ConsoleServer {
+   // The port it listens on, or 0 before a successful start().
+   std::uint16_t port() const;
+ 
++  // True for good once a connection that a Debug build answered with the
++  // hang's 202 has closed. Always false in any other build.
++  bool hang_requested() const { return hang_requested_; }
++
+  private:
+   struct Slot {
+     mg_connection* connection = nullptr;
+     bool answered = false;
++    bool hang = false;  // It asked for the Debug hang.
+   };
+ 
+   static void on_event(mg_connection* c, int ev, void* ev_data);
+@@ -91,6 +102,7 @@ class ConsoleServer {
+   const DiagSource& diag_;
+   mg_connection* listener_ = nullptr;
+   std::array<Slot, kMaxConnections> slots_{};
++  bool hang_requested_ = false;
+ };
+ 
+ }  // namespace picoloco::adapters::http
+diff --git a/src/adapters/platform/chip_diagnostics.hpp b/src/adapters/platform/chip_diagnostics.hpp
+index 1f6d91d..091b351 100644
+--- a/src/adapters/platform/chip_diagnostics.hpp
++++ b/src/adapters/platform/chip_diagnostics.hpp
+@@ -16,8 +16,8 @@ namespace picoloco::adapters::platform {
+ // The RAM in use and the high-water marks since start_memory_marks().
+ core::MemoryMarks memory_marks();
+ 
+-// Why the chip last reset: "watchdog" after a timeout of a watchdog that
+-// watchdog_enable() armed, "reboot" after any other watchdog reset, then
++// Why the chip last reset: "watchdog" after a timeout of the watchdog that
++// main() arms, "reboot" after any other watchdog reset, then
+ // "run_pin", "debugger", "glitch", "brown_out" or "power_on", else
+ // "unknown". Read it once at boot, before anything could arm the watchdog.
+ std::string_view read_reset_reason();
+diff --git a/src/app/main.cpp b/src/app/main.cpp
+index d2a4f86..b4b0b6c 100644
+--- a/src/app/main.cpp
++++ b/src/app/main.cpp
+@@ -26,6 +26,7 @@
+ #include "core/token_manager.hpp"
+ #include "core/upstream_outcomes.hpp"
+ #include "core/upstream_scheduler.hpp"
++#include "hardware/watchdog.h"
+ #include "mongoose.h"
+ #include "pico/stdlib.h"
+ 
+@@ -37,6 +38,10 @@ namespace {
+ // USB serial; and nothing hands them to the PicoLoco log, so they never reach
+ // its RAM log either.
+ static_assert(MG_ENABLE_POSIX_FS == 0, "Mongoose must not print to USB serial");
++// AD-10's buffer limits. Host builds of Mongoose ignore mongoose_config.h, so
++// only the firmware can show that it sees them.
++static_assert(MG_IO_SIZE == 2048, "Mongoose must grow its buffers 2048 bytes at a time");
++static_assert(MG_MAX_RECV_SIZE == 20480, "Mongoose must receive at most 20480 bytes at once");
+ 
+ // Only a Debug build prints the log on USB serial; every build keeps it in RAM
+ // for GET /api/diag (AD-12).
+@@ -49,6 +54,8 @@ constexpr bool kLogEcho = false;
+ constexpr std::uint64_t kStatusReportPeriodMs = 5000;
+ constexpr std::uint64_t kTimeSyncPollPeriodMs = 1000;
+ constexpr int kPollTimeoutMs = 10;
++// A main-loop pass that takes this long has hung (AD-11).
++constexpr std::uint32_t kWatchdogTimeoutMs = 8000;
+ constexpr const char* kConsoleUrl = "http://0.0.0.0:80";
+ 
+ const adapters::store::CompiledConfigStore compiled_config;
+@@ -98,6 +105,17 @@ void report_status(void*) {
+ 
+ void poll_time_sync(void*) { sntp.poll(wifi.ready()); }
+ 
++#ifdef PICOLOCO_DEBUG_BUILD
++// The Debug hang (AD-11): nothing feeds the watchdog any more, so it resets
++// the Pico about 8 s later. The empty asm is a side effect, which keeps the
++// compiler from dropping the loop.
++[[noreturn]] void hang_until_watchdog_reset() {
++  for (;;) {
++    __asm volatile("");
++  }
++}
++#endif
++
+ }  // namespace
+ }  // namespace picoloco::app
+ 
+@@ -145,9 +163,20 @@ int main() {
+   }
+   mg_timer_add(&mgr, kStatusReportPeriodMs, MG_TIMER_REPEAT, report_status, nullptr);
+   mg_timer_add(&mgr, kTimeSyncPollPeriodMs, MG_TIMER_REPEAT, poll_time_sync, nullptr);
++  // Armed last (AD-11): everything that blocks, the config write, USB stdio
++  // and the Wi-Fi chip's start, is done, and the loop only polls. It pauses
++  // while a debugger halts the core.
++  watchdog_enable(kWatchdogTimeoutMs, true);
+   for (;;) {
++    // The only place that feeds it.
++    watchdog_update();
+     mg_mgr_poll(&mgr, kPollTimeoutMs);
+     // Saves and sends from the loop, never from a Mongoose callback.
+     dispatcher.poll(wifi.ready() && sntp.time_sync().trusted());
++#ifdef PICOLOCO_DEBUG_BUILD
++    if (console.hang_requested()) {
++      hang_until_watchdog_reset();
++    }
++#endif
+   }
+ }
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index a4a3222..7ad9f28 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -181,9 +181,10 @@ gtest_discover_tests(spotify_upstream_test)
+ 
+ # The console's HTTP surface over loopback: the snapshot printer, the packed
+ # console generated from web/, the connection cap, the diagnostics report,
+-# and state reads end to end through the core poller and the dispatcher with
+-# a fake sender behind the recording sender.
+-add_executable(console_http_test
++# the hang route's absence outside a Debug build, and state reads end to end
++# through the core poller and the dispatcher with a fake sender behind the
++# recording sender.
++set(PICOLOCO_CONSOLE_HTTP_SOURCES
+     adapters/console_server_test.cpp
+     adapters/state_json_test.cpp
+     ${PROJECT_SOURCE_DIR}/src/adapters/http/console_server.cpp
+@@ -194,6 +195,7 @@ add_executable(console_http_test
+     ${PICOLOCO_WEB_FS}
+     ${PROJECT_SOURCE_DIR}/third_party/mongoose/mongoose.c
+ )
++add_executable(console_http_test ${PICOLOCO_CONSOLE_HTTP_SOURCES})
+ add_dependencies(console_http_test picoloco_web)
+ target_include_directories(console_http_test PRIVATE
+     ${CMAKE_CURRENT_SOURCE_DIR}
+@@ -205,6 +207,21 @@ target_compile_definitions(console_http_test PRIVATE
+ target_link_libraries(console_http_test PRIVATE picoloco_ports GTest::gtest_main)
+ gtest_discover_tests(console_http_test)
+ 
++# The same, built as a Debug firmware is, with PICOLOCO_DEBUG_BUILD: only its
++# tests of POST /api/debug/hang run, as debug.<test>.
++add_executable(console_debug_http_test ${PICOLOCO_CONSOLE_HTTP_SOURCES})
++add_dependencies(console_debug_http_test picoloco_web)
++target_include_directories(console_debug_http_test PRIVATE
++    ${CMAKE_CURRENT_SOURCE_DIR}
++    ${PROJECT_SOURCE_DIR}/third_party/mongoose
++)
++target_compile_definitions(console_debug_http_test PRIVATE
++    PICOLOCO_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
++    PICOLOCO_DEBUG_BUILD
++)
++target_link_libraries(console_debug_http_test PRIVATE picoloco_ports GTest::gtest_main)
++gtest_discover_tests(console_debug_http_test TEST_PREFIX "debug." TEST_FILTER "*DebugHang*")
++
+ # Live TLS to the Spotify hosts. Labelled `network`: only the host-network
+ # test preset runs it. The definitions mirror the TLS-relevant settings of
+ # src/adapters/mongoose_config.h, which the host build of Mongoose ignores.
+@@ -263,6 +280,21 @@ add_test(NAME check_no_lwip
+ set_tests_properties(check_no_lwip PROPERTIES
+     ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/check_no_lwip_work;PICOLOCO_CMAKE=${CMAKE_COMMAND}"
+ )
++add_test(NAME check_firmware
++    COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_check_firmware
++    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools
++)
++set_tests_properties(check_firmware PROPERTIES
++    ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/check_firmware_work"
++)
++add_test(NAME verify_pico
++    COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_verify_pico
++    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools
++)
++set_tests_properties(verify_pico PROPERTIES
++    ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/verify_pico_work"
++    TIMEOUT 120
++)
+ add_test(NAME auth_helper
+     COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_auth_helper
+     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools
+diff --git a/tests/adapters/console_server_test.cpp b/tests/adapters/console_server_test.cpp
+index f6b44d8..96971cc 100644
+--- a/tests/adapters/console_server_test.cpp
++++ b/tests/adapters/console_server_test.cpp
+@@ -1,9 +1,12 @@
+ // The console server over loopback: the packed assets generated from web/,
+ // the connection cap, the transport, device and volume command endpoints, the
+-// Sync endpoint, the diagnostics report, and end-to-end state reads,
+-// commands, Syncs and reports through a real Poller, model, command queue and
+-// dispatcher with a fake upstream sender behind the recording sender. The log
+-// echoes to stdout, as a Debug build's does.
++// Sync endpoint, the diagnostics report, the Debug hang route, and end-to-end
++// state reads, commands, Syncs and reports through a real Poller, model,
++// command queue and dispatcher with a fake upstream sender behind the
++// recording sender. The log echoes to stdout, as a Debug build's does. This
++// file is also built with PICOLOCO_DEBUG_BUILD, as a Debug firmware is, and
++// there only its DebugHang tests run: a Debug build answers POST
++// /api/debug/hang, and any other build has no such route.
+ 
+ #include "adapters/http/console_server.hpp"
+ 
+@@ -88,6 +91,12 @@ class RawClient {
+     mg_send(connection_, text.data(), text.size());
+   }
+ 
++  // Closes once what was sent has gone out.
++  void close() {
++    ASSERT_NE(connection_, nullptr);
++    connection_->is_draining = 1;
++  }
++
+   std::string received;
+   bool closed = false;
+ 
+@@ -1130,6 +1139,127 @@ TEST_F(ConsoleServerTest, OnlyGetAsksForTheReport) {
+   EXPECT_EQ(poller_.next_due(0), core::Poller::Due::kNone) << "nothing is due";
+ }
+ 
++// --- Debug hang ------------------------------------------------------------------
++
++constexpr std::string_view kHangRequest =
++    "POST /api/debug/hang HTTP/1.1\r\nHost: picoloco.local\r\nContent-Length: 0\r\n\r\n";
++
++#ifdef PICOLOCO_DEBUG_BUILD
++
++// AD-11's watchdog check, in a Debug build: the query and the body are
++// ignored, and nothing but the hang changes.
++TEST_F(ConsoleServerTest, DebugHangAnswers202AndChangesNothingElse) {
++  list_devices({"device-a"});
++  poll_with(speaker(true, false));
++  ASSERT_EQ(poller_.next_due(1000), core::Poller::Due::kNone);
++  const std::uint32_t seq = model_.seq();
++  clock_.set(1000);
++  Response response(post("/api/debug/hang?id=device-a", R"({"kind":"next"})"));
++  expect_api_reply(response, 202, R"({"v":1})");
++  EXPECT_EQ(commands_.revision(), 0U) << "a hang queues nothing";
++  EXPECT_EQ(poller_.next_due(1000), core::Poller::Due::kNone) << "a hang is not a read";
++  EXPECT_EQ(model_.seq(), seq);
++}
++
++// The hang is requested once the connection that asked has closed, after its
++// answer, and then for good; the server itself carries on until main() hangs.
++TEST_F(ConsoleServerTest, DebugHangIsRequestedOnceItsConnectionClosesAndForGood) {
++  EXPECT_FALSE(server_.hang_requested());
++  RawClient& client = connect();
++  client.send(kHangRequest);
++  ASSERT_TRUE(poll_until([&] { return client.closed; }));
++  Response response(client.received);
++  expect_api_reply(response, 202, R"({"v":1})");
++  EXPECT_TRUE(server_.hang_requested());
++  EXPECT_EQ(server_.open_connections(), 0U);
++
++  Response state(get("/api/state"));
++  EXPECT_EQ(state.status(), 200);
++  EXPECT_TRUE(server_.hang_requested());
++}
++
++// The request was whole, so a client that drops before reading the answer
++// still gets its hang.
++TEST_F(ConsoleServerTest, DebugHangIsRequestedWhenTheClientDropsEarly) {
++  RawClient& client = connect();
++  ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 1; }));
++  client.send(kHangRequest);
++  client.close();
++  ASSERT_TRUE(poll_until([&] { return client.closed && server_.open_connections() == 0; }));
++  EXPECT_TRUE(server_.hang_requested());
++}
++
++// Not while the connection that asked is still open: the latch is on close,
++// once its answer has gone out.
++TEST_F(ConsoleServerTest, DebugHangIsNotRequestedWhileItsConnectionIsOpen) {
++  RawClient& client = connect();
++  ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 1; }));
++  client.send(kHangRequest);
++  ASSERT_TRUE(poll_until([&] { return server_.hang_requested(); }));
++  EXPECT_EQ(server_.open_connections(), 0U);
++}
++
++// Neither a request cut short in its head nor one cut short in its body asks
++// for anything; Mongoose hands the second over only as its connection closes.
++TEST_F(ConsoleServerTest, DebugHangPartialRequestsLeaveItFalse) {
++  for (const std::string_view partial :
++       {std::string_view("POST /api/debug/hang HTTP/1.1\r\nHost: picoloco.local\r\n"),
++        std::string_view("POST /api/debug/hang HTTP/1.1\r\nHost: picoloco.local\r\n"
++                         "Content-Length: 10\r\n\r\n{}")}) {
++    RawClient& client = connect();
++    ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 1; }));
++    client.send(partial);
++    client.close();
++    ASSERT_TRUE(poll_until([&] { return client.closed && server_.open_connections() == 0; }))
++        << partial;
++    EXPECT_FALSE(server_.hang_requested()) << partial;
++  }
++}
++
++// Only POST on exactly that path asks for the hang; anything else gets its
++// usual answer, the packed files' 404 for the rest of the path.
++TEST_F(ConsoleServerTest, DebugHangOnlyPostOnItsPathAsksForIt) {
++  for (const std::string_view method : {"GET", "PUT", "DELETE"}) {
++    Response response(request(method, "/api/debug/hang", "Content-Length: 0\r\n"));
++    ASSERT_TRUE(response.parsed()) << response.text();
++    EXPECT_EQ(response.status(), 404) << method;
++    EXPECT_EQ(response.header("Cache-Control"), "no-cache") << method;
++  }
++  for (const std::string_view target :
++       {"/api/debug/hang/x", "/api/debug/hang/", "/api/debug/hangs", "/api/debug", "/api/hang"}) {
++    Response response(post(target));
++    EXPECT_EQ(response.status(), 404) << target;
++  }
++  Response state(get("/api/state"));
++  EXPECT_EQ(state.status(), 200);
++  Response sync(post("/api/sync"));
++  expect_api_reply(sync, 202, kSynced);
++  Response diag(get("/api/diag"));
++  EXPECT_EQ(diag.status(), 200);
++  EXPECT_FALSE(server_.hang_requested());
++}
++
++#else
++
++// Any other build compiles the route out: the packed files' 404, and no hang.
++TEST_F(ConsoleServerTest, DebugHangIsNotInThisBuild) {
++  RawClient& client = connect();
++  client.send(kHangRequest);
++  ASSERT_TRUE(poll_until([&] { return client.closed; }));
++  Response response(client.received);
++  ASSERT_TRUE(response.parsed()) << response.text();
++  EXPECT_EQ(response.status(), 404);
++  EXPECT_EQ(response.header("Cache-Control"), "no-cache");
++  EXPECT_EQ(server_.open_connections(), 0U);
++  EXPECT_FALSE(server_.hang_requested());
++
++  Response state(get("/api/state"));
++  EXPECT_EQ(state.status(), 200) << "the server carries on";
++  EXPECT_FALSE(server_.hang_requested());
++}
++
++#endif
++
+ constexpr std::string_view kPlayerTarget = "/v1/me/player?market=from_token&additional_types=track";
+ constexpr std::string_view kDevicesTarget = "/v1/me/player/devices";
+ // A device poll's reply that lists nothing, so the device list is only the
+diff --git a/tests/tools/test_check_firmware.py b/tests/tools/test_check_firmware.py
+new file mode 100644
+index 0000000..c7e0577
+--- /dev/null
++++ b/tests/tools/test_check_firmware.py
+@@ -0,0 +1,335 @@
++"""Tests for tools/check_firmware.py (run by ctest as `check_firmware`)."""
++
++from __future__ import annotations
++
++import json
++import os
++import shutil
++import stat
++import subprocess
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++
++REPO_ROOT = Path(__file__).resolve().parents[2]
++WORK_ROOT = Path(os.environ.get("PICOLOCO_TEST_WORK_DIR", REPO_ROOT / "build" / "check_firmware_test"))
++SCRIPT = REPO_ROOT / "tools" / "check_firmware.py"
++
++HEADER = "  Type           Offset   VirtAddr   PhysAddr   FileSiz MemSiz  Flg Align\n"
++# The Release firmware's segments: the image ends at 0x10080c40, 527424 bytes.
++SEGMENTS = (
++    "ARM_EXIDX      0x07fca8 0x1007eca8 0x1007eca8 0x00008 0x00008 R   0x4",
++    "LOAD           0x001000 0x10000000 0x10000000 0x7ecd0 0x7ecd0 R E 0x1000",
++    "LOAD           0x080120 0x20000120 0x1007ecd0 0x01f5c 0x01f5c R E 0x1000",
++    "LOAD           0x082c2c 0x10080c2c 0x10080c2c 0x00014 0x00014 R   0x1000",
++    "LOAD           0x000080 0x20002080 0x10080c2c 0x00000 0x09770 RW  0x1000",
++    "LOAD           0x001000 0x20000000 0x20000000 0x00000 0x00120 RW  0x1000",
++)
++# nm --print-size: a packed console of 0x53e + 0x358a = 15048 bytes, and a
++# static RAM of 0xb7f0 = 47088 bytes with both scratch sections empty.
++SYMBOLS = {
++    "end": "2000b7f0 B end",
++    "__scratch_x_start__": "20080000 ? __scratch_x_start__",
++    "__scratch_x_end__": "20080000 ? __scratch_x_end__",
++    "__scratch_y_start__": "20081000 ? __scratch_y_start__",
++    "__scratch_y_end__": "20081000 ? __scratch_y_end__",
++    "picoloco_web_0": "10047088 0000053e r picoloco_web_0",
++    "picoloco_web_1": "10043afc 0000358a r picoloco_web_1",
++    "picoloco_web_files": "1003ad88 00000198 R picoloco_web_files",
++    "main": "10000234 00000044 T main",
++}
++CXX = "/toolchain/bin/arm-none-eabi-g++"
++COMPILE_COMMANDS = [
++    {
++        "directory": "/build",
++        "command": f"{CXX} -DX=1 -fno-exceptions -fno-rtti -o main.cpp.o -c /repo/src/app/main.cpp",
++        "file": "/repo/src/app/main.cpp",
++    },
++    {
++        "directory": "/build",
++        "arguments": [CXX, "-fexceptions", "-fno-exceptions", "-frtti", "-fno-rtti", "-c", "/repo/src/core/poller.cc"],
++        "file": "/repo/src/core/poller.cc",
++    },
++    {
++        "directory": "/build",
++        "command": "/toolchain/bin/arm-none-eabi-gcc -c /repo/third_party/mongoose/mongoose.c",
++        "file": "/repo/third_party/mongoose/mongoose.c",
++    },
++]
++# As $<TARGET_OBJECTS> gives them, with a "./" after the target's directory.
++MAIN_OBJECT = "CMakeFiles/picoloco.dir/./src/app/main.cpp.o"
++CORE_OBJECT = "CMakeFiles/picoloco_core.dir/./src/core/poller.cpp.o"
++SDK_OBJECT = "CMakeFiles/picoloco.dir/./Users/me/.pico-sdk/sdk/2.3.1/src/rp2_common/pico_malloc/malloc.c.o"
++MONGOOSE_OBJECT = "CMakeFiles/picoloco.dir/./third_party/mongoose/mongoose.c.o"
++WEB_OBJECT = "CMakeFiles/picoloco.dir/./generated_web/picoloco_web_fs.c.o"
++# nm -u of each object.
++UNDEFINED = {
++    MAIN_OBJECT: ("_ZdlPvj", "__cxa_guard_acquire", "__cxa_guard_release", "mg_mgr_poll"),
++    CORE_OBJECT: ("_ZdlPvj", "memcpy"),
++    SDK_OBJECT: ("_malloc_r", "_free_r"),
++    MONGOOSE_OBJECT: ("malloc", "calloc", "free"),
++    WEB_OBJECT: (),
++}
++
++# Stands in for readelf and nm: prints what the test stored next to the file.
++FAKE_TOOL = f"""#!{sys.executable}
++import os, sys
++path = sys.argv[-1]
++suffix = {{"readelf": ".readelf", "nm": ".nm-u" if "-u" in sys.argv else ".nm-size"}}[os.path.basename(sys.argv[0])]
++if os.path.exists(path + suffix):
++    sys.stdout.write(open(path + suffix).read())
++"""
++
++
++class CheckFirmwareTest(unittest.TestCase):
++    def setUp(self) -> None:
++        WORK_ROOT.mkdir(parents=True, exist_ok=True)
++        self.work = Path(tempfile.mkdtemp(dir=WORK_ROOT))
++        self.addCleanup(shutil.rmtree, self.work)
++        for name in ("readelf", "nm"):
++            tool = self.work / name
++            tool.write_text(FAKE_TOOL)
++            tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
++        self.elf = self.work / "picoloco.elf"
++        self.compile_commands = self.work / "compile_commands.json"
++        self.segments = list(SEGMENTS)
++        self.symbols = dict(SYMBOLS)
++        self.entries = [dict(entry) for entry in COMPILE_COMMANDS]
++        self.undefined = dict(UNDEFINED)
++        self.image = b"\x7fELF...GET /api/state..."
++
++    def write_inputs(self) -> None:
++        self.elf.write_bytes(self.image)
++        (self.work / "picoloco.elf.readelf").write_text(
++            HEADER + "".join(f"  {segment}\n" for segment in self.segments)
++        )
++        (self.work / "picoloco.elf.nm-size").write_text("".join(f"{line}\n" for line in self.symbols.values()))
++        self.compile_commands.write_text(json.dumps(self.entries))
++        for name, symbols in self.undefined.items():
++            path = self.work / name
++            path.parent.mkdir(parents=True, exist_ok=True)
++            path.write_bytes(b"object")
++            Path(f"{path}.nm-u").write_text("".join(f"         U {symbol}\n" for symbol in symbols))
++
++    def run_script(self, build_type: str = "Release", objects: list[str] | None = None) -> tuple[int, str, str]:
++        names = list(self.undefined) if objects is None else objects
++        result = subprocess.run(
++            [
++                sys.executable,
++                "-B",
++                str(SCRIPT),
++                "--elf",
++                str(self.elf),
++                "--readelf",
++                str(self.work / "readelf"),
++                "--nm",
++                str(self.work / "nm"),
++                "--compile-commands",
++                str(self.compile_commands),
++                f"--build-type={build_type}",
++                "--objects",
++                *(f"{self.work}/{name}" for name in names),
++            ],
++            capture_output=True,
++            text=True,
++            check=False,
++        )
++        return result.returncode, result.stdout, result.stderr
++
++    def run_check(self, build_type: str = "Release", objects: list[str] | None = None) -> tuple[int, str, str]:
++        self.write_inputs()
++        return self.run_script(build_type, objects)
++
++    def assert_violation(self, result: tuple[int, str, str], *parts: str) -> None:
++        code, stdout, stderr = result
++        self.assertEqual(code, 1, stdout + stderr)
++        self.assertEqual(stdout, "")
++        lines = stderr.splitlines()
++        self.assertEqual(len(lines), 1, stderr)
++        self.assertTrue(lines[0].startswith("check_firmware: "), stderr)
++        for part in parts:
++            self.assertIn(part, lines[0])
++
++    def assert_passes(self, result: tuple[int, str, str]) -> list[str]:
++        code, stdout, stderr = result
++        self.assertEqual(code, 0, stdout + stderr)
++        self.assertEqual(stderr, "")
++        lines = stdout.splitlines()
++        self.assertEqual(len(lines), 4, stdout)
++        for line in lines:
++            self.assertTrue(line.startswith("check_firmware: "), line)
++        return lines
++
++    # --- Success ---------------------------------------------------------------
++
++    def test_a_release_build_within_its_budgets_prints_four_lines(self) -> None:
++        flash, ram, objects, route = self.assert_passes(self.run_check())
++        self.assertIn("flash image 527424 bytes, 25.1% of the 2 MiB budget (2097152 bytes)", flash)
++        self.assertIn("12.6% of the 4 MB flash; the packed console is 15048 bytes of it (2.9%)", flash)
++        self.assertIn("static RAM 47088 bytes, 11.5% of the 400 KiB budget (409600 bytes)", ram)
++        self.assertIn("stack and heap high-water marks that GET /api/diag reports", ram)
++        self.assertIn("2 C++ files built with -fno-exceptions -fno-rtti, and 2 PicoLoco objects", objects)
++        self.assertEqual(route, "check_firmware: hang route /api/debug/hang compiled out (Release)")
++
++    def test_a_debug_build_has_the_hang_route(self) -> None:
++        self.image += b"\0/api/debug/hang\0"
++        route = self.assert_passes(self.run_check("Debug"))[3]
++        self.assertEqual(route, "check_firmware: hang route /api/debug/hang present (Debug)")
++
++    # --- Flash -----------------------------------------------------------------
++
++    def test_an_image_ending_at_2_mib_passes(self) -> None:
++        self.segments = ["LOAD 0x001000 0x10000000 0x10000000 0x200000 0x200000 R E 0x1000"]
++        flash = self.assert_passes(self.run_check())[0]
++        self.assertIn("flash image 2097152 bytes, 100.0% of the 2 MiB budget", flash)
++
++    def test_an_image_past_2_mib_fails(self) -> None:
++        self.segments.append("LOAD 0x082c40 0x20003000 0x101fff00 0x00101 0x00101 RW  0x1000")
++        self.assert_violation(
++            self.run_check(),
++            "the flash image is 2097153 bytes, ending at 0x10200001, over the 2 MiB budget of 2097152 bytes",
++        )
++
++    def test_only_flash_segments_with_file_bytes_count(self) -> None:
++        self.segments += [
++            "LOAD 0x000000 0x20003000 0x10300000 0x00000 0x01000 RW  0x1000",
++            "LOAD 0x000000 0x20004000 0x20004000 0x40000 0x40000 RW  0x1000",
++        ]
++        self.assertIn("flash image 527424 bytes", self.assert_passes(self.run_check())[0])
++
++    def test_an_image_without_a_flash_segment_fails(self) -> None:
++        self.segments = ["LOAD 0x001000 0x20000000 0x20000000 0x01000 0x01000 RW  0x1000"]
++        self.assert_violation(self.run_check(), "no LOAD segment of", "loads into flash")
++
++    def test_an_image_without_the_packed_console_fails(self) -> None:
++        del self.symbols["picoloco_web_0"], self.symbols["picoloco_web_1"]
++        self.assert_violation(self.run_check(), "no packed console symbol (picoloco_web_<n>)")
++
++    # --- Static RAM --------------------------------------------------------------
++
++    def test_static_ram_at_400_kib_passes(self) -> None:
++        # 405504 bytes to the end of .bss, and 4096 in SCRATCH_X.
++        self.symbols["end"] = "20063000 B end"
++        self.symbols["__scratch_x_start__"] = "20080000 ? __scratch_x_start__"
++        self.symbols["__scratch_x_end__"] = "20081000 ? __scratch_x_end__"
++        ram = self.assert_passes(self.run_check())[1]
++        self.assertIn("static RAM 409600 bytes, 100.0% of the 400 KiB budget", ram)
++
++    def test_static_ram_over_400_kib_fails(self) -> None:
++        self.symbols["end"] = "20063000 B end"
++        self.symbols["__scratch_y_start__"] = "20081000 ? __scratch_y_start__"
++        self.symbols["__scratch_y_end__"] = "20082001 ? __scratch_y_end__"
++        self.assert_violation(
++            self.run_check(), "static RAM is 409601 bytes, over the 400 KiB budget of 409600 bytes"
++        )
++
++    def test_a_missing_static_symbol_fails(self) -> None:
++        del self.symbols["__scratch_y_end__"]
++        self.assert_violation(self.run_check(), "no __scratch_y_end__ symbol in")
++
++    # --- C++ flags -----------------------------------------------------------------
++
++    def test_a_cpp_file_without_fno_rtti_fails(self) -> None:
++        self.entries[0]["command"] = f"{CXX} -fno-exceptions -c /repo/src/app/main.cpp"
++        self.assert_violation(self.run_check(), "/repo/src/app/main.cpp is built without -fno-rtti")
++
++    def test_a_cpp_file_ending_with_fexceptions_fails(self) -> None:
++        self.entries[1]["arguments"] = [CXX, "-fno-exceptions", "-fno-rtti", "-fexceptions", "-c", "x.cc"]
++        self.assert_violation(
++            self.run_check(), "/repo/src/core/poller.cc is built with -fexceptions, not -fno-exceptions"
++        )
++
++    def test_a_cxx_file_with_frtti_last_fails(self) -> None:
++        self.entries.append(
++            {"directory": "/build", "command": f"{CXX} -fno-exceptions -fno-rtti -frtti -c x.cxx", "file": "/sdk/x.cxx"}
++        )
++        self.assert_violation(self.run_check(), "/sdk/x.cxx is built with -frtti, not -fno-rtti")
++
++    def test_c_files_need_neither_flag(self) -> None:
++        self.entries[2]["command"] = "/toolchain/bin/arm-none-eabi-gcc -fexceptions -c mongoose.c"
++        self.assert_passes(self.run_check())
++
++    def test_compile_commands_without_a_cpp_file_fail(self) -> None:
++        self.entries = [self.entries[2]]
++        self.assert_violation(self.run_check(), "no C++ file in")
++
++    # --- Allocation ------------------------------------------------------------------
++
++    def test_a_picoloco_object_calling_operator_new_fails(self) -> None:
++        self.undefined[MAIN_OBJECT] += ("_Znwj",)
++        self.assert_violation(self.run_check(), f"{os.path.normpath(MAIN_OBJECT)} references _Znwj, which can allocate")
++
++    def test_a_picoloco_object_calling_malloc_fails(self) -> None:
++        self.undefined[CORE_OBJECT] += ("malloc",)
++        self.assert_violation(self.run_check(), f"{os.path.normpath(CORE_OBJECT)} references malloc, which can allocate")
++
++    def test_array_and_aligned_new_and_strdup_fail_too(self) -> None:
++        for symbol in ("_Znaj", "_ZnwjSt11align_val_t", "_ZnajRKSt9nothrow_t", "strdup", "_realloc_r"):
++            with self.subTest(symbol=symbol):
++                self.undefined[MAIN_OBJECT] = UNDEFINED[MAIN_OBJECT] + (symbol,)
++                self.assert_violation(self.run_check(), f"references {symbol}, which can allocate")
++
++    def test_heap_returning_helpers_and_free_fail_too(self) -> None:
++        # Each means PicoLoco code owns heap memory: Mongoose's printf and
++        # JSON string helpers, a C function that returns heap memory, and free.
++        for symbol, does in (
++            ("mg_mprintf", "can allocate"),
++            ("mg_json_get_str", "can allocate"),
++            ("asprintf", "can allocate"),
++            ("free", "frees heap memory"),
++        ):
++            with self.subTest(symbol=symbol):
++                self.undefined[CORE_OBJECT] = UNDEFINED[CORE_OBJECT] + (symbol,)
++                self.assert_violation(
++                    self.run_check(), f"{os.path.normpath(CORE_OBJECT)} references {symbol}, which {does}"
++                )
++
++    def test_allocation_outside_picoloco_code_and_delete_pass(self) -> None:
++        # The SDK and Mongoose allocate; PicoLoco's objects only reference
++        # operator delete, from virtual destructors, and the static-guard calls.
++        lines = self.assert_passes(self.run_check())
++        self.assertIn("2 PicoLoco objects that reference no allocator", lines[2])
++
++    def test_no_picoloco_object_fails(self) -> None:
++        self.assert_violation(
++            self.run_check(objects=[SDK_OBJECT, MONGOOSE_OBJECT, WEB_OBJECT]),
++            "no PicoLoco object (under .dir/src/) among 3 objects",
++        )
++
++    # --- Hang route ------------------------------------------------------------------
++
++    def test_a_release_build_with_the_hang_route_fails(self) -> None:
++        self.image += b"/api/debug/hang"
++        self.assert_violation(
++            self.run_check("Release"), "the Release build contains /api/debug/hang, which only a Debug build may"
++        )
++
++    def test_a_debug_build_without_the_hang_route_fails(self) -> None:
++        self.assert_violation(self.run_check("Debug"), "the Debug build lacks /api/debug/hang")
++
++    # --- Inputs ------------------------------------------------------------------------
++
++    def test_a_missing_elf_fails(self) -> None:
++        self.write_inputs()
++        self.elf.unlink()
++        self.assert_violation(self.run_script(), f"the ELF file {self.elf} is missing")
++
++    def test_a_missing_compile_commands_file_fails(self) -> None:
++        self.write_inputs()
++        self.compile_commands.unlink()
++        self.assert_violation(self.run_script(), f"the compile commands file {self.compile_commands} is missing")
++
++    def test_a_missing_object_fails(self) -> None:
++        missing = "CMakeFiles/picoloco.dir/./src/app/gone.cpp.o"
++        self.assert_violation(
++            self.run_check(objects=[MAIN_OBJECT, missing]), f"the object {self.work / os.path.normpath(missing)} is missing"
++        )
++
++    def test_a_missing_tool_fails(self) -> None:
++        (self.work / "nm").unlink()
++        self.assert_violation(self.run_check(), f"cannot run {self.work / 'nm'}")
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/tools/test_verify_pico.py b/tests/tools/test_verify_pico.py
+new file mode 100644
+index 0000000..640d2fd
+--- /dev/null
++++ b/tests/tools/test_verify_pico.py
+@@ -0,0 +1,1004 @@
++"""Tests for tools/verify_pico.py (run by ctest as `verify_pico`).
++
++The analysis runs as pure functions over synthetic samples. The commands run
++end to end, with sub-second settings, against a threaded HTTP server that
++stands in for a Pico, and slots decodes dumps built from core::ConfigRecord's
++documented layout; no Pico or Spotify is involved.
++"""
++
++from __future__ import annotations
++
++import _thread
++import contextlib
++import http.server
++import io
++import json
++import os
++import re
++import shutil
++import socket
++import struct
++import sys
++import tempfile
++import threading
++import time
++import unittest
++import urllib.parse
++import zlib
++from pathlib import Path
++from typing import Any, Dict, List, Optional, Tuple
++from unittest import mock
++
++REPO_ROOT = Path(__file__).resolve().parents[2]
++WORK_ROOT = Path(os.environ.get("PICOLOCO_TEST_WORK_DIR", REPO_ROOT / "build" / "verify_pico_test"))
++
++sys.path.insert(0, str(REPO_ROOT / "tools"))
++import verify_pico  # noqa: E402
++from verify_pico import FAIL, INCOMPLETE, PASS  # noqa: E402
++
++
++def outcome(at_ms: int, method: str = "GET", path: str = "/v1/me/player", status: Optional[int] = 200,
++            failure: Optional[str] = None, duration_ms: int = 100) -> Dict[str, Any]:
++    return {"at_ms": at_ms, "method": method, "path": path, "status": status, "failure": failure,
++            "duration_ms": duration_ms}
++
++
++def poll(at_ms: int, **fields: Any) -> Dict[str, Any]:
++    return outcome(at_ms, **fields)
++
++
++def devices(at_ms: int, **fields: Any) -> Dict[str, Any]:
++    return outcome(at_ms, path="/v1/me/player/devices", **fields)
++
++
++def command(at_ms: int, **fields: Any) -> Dict[str, Any]:
++    fields.setdefault("status", 204)
++    return outcome(at_ms, method="PUT", path="/v1/me/player/volume", **fields)
++
++
++def renewal(at_ms: int, **fields: Any) -> Dict[str, Any]:
++    return outcome(at_ms, method="POST", path="/api/token", **fields)
++
++
++# A window as the Pico keeps it: one request at a time, polls on schedule,
++# and the command bringing one device poll forward.
++HEALTHY = [
++    devices(1100),
++    poll(1300, duration_ms=150),
++    command(4000, duration_ms=120),
++    devices(4200),
++    poll(4400, duration_ms=120),
++    poll(7000),
++]
++
++
++def diag(uptime_ms: float, upstream: Optional[List[Dict[str, Any]]] = None, heap_in_use: int = 40_000,
++         inbound: int = 1, outbound: int = 1, static: int = 47_088, stack: int = 2_304, heap_high_water: int = 61_440,
++         reset_reason: str = "power_on", spotify: str = "playing") -> Dict[str, Any]:
++    return {
++        "v": 1,
++        "uptime_ms": int(uptime_ms),
++        "reset_reason": reset_reason,
++        "wifi": "online",
++        "sntp": "synced",
++        "spotify": spotify,
++        "memory": {
++            "static_bytes": static,
++            "stack_high_water_bytes": stack,
++            "heap_high_water_bytes": heap_high_water,
++            "heap_in_use_bytes": heap_in_use,
++        },
++        "connections": {"inbound": inbound, "outbound": outbound},
++        "upstream": list(HEALTHY if upstream is None else upstream),
++        "log": [],
++    }
++
++
++def sample(t: float, uptime_ms: Optional[float] = None, **fields: Any) -> Dict[str, Any]:
++    return {"t": t, "diag": diag(600_000 + t * 1000 if uptime_ms is None else uptime_ms, **fields)}
++
++
++def steady(every: float = 15.0, length: float = 60.0, **fields: Any) -> List[Dict[str, Any]]:
++    """Samples from t=0 to `length`, the uptime keeping pace with the clock."""
++    count = int(length / every) + 1
++    return [sample(index * every, **fields) for index in range(count)]
++
++
++def at(run_s: float) -> int:
++    """The at_ms of an outcome recorded at `run_s` on the run's clock, by the
++    uptime that sample() gives."""
++    return round(600_000 + run_s * 1000)
++
++
++BUILDERS = {
++    "playback": poll,
++    "devices": devices,
++    "renewal": renewal,
++    "command": command,
++    "refused renewal": lambda at_ms: renewal(at_ms, status=400),
++}
++
++
++def activity(stop: float, every: float = 300.0) -> List[Tuple[float, str]]:
++    """A reader's polls and the tool's commands, coarsened: from t=10 s, every
++    `every` s until `stop`, a playback poll, a device poll a second later and
++    a command a second after that, each a success."""
++    events: List[Tuple[float, str]] = []
++    start = 10.0
++    while start < stop:
++        events += [(start, "playback"), (start + 1, "devices"), (start + 2, "command")]
++        start += every
++    return events
++
++
++def renewals(stop: float) -> List[Tuple[float, str]]:
++    """A successful renewal at boot, 595 s before the run, then every 3300 s
++    until `stop`."""
++    return [(float(start), "renewal") for start in range(-595, int(stop), 3_300)]
++
++
++def timeline(length: float, events: List[Tuple[float, str]], every: float = 600.0,
++             spotify: Any = lambda t: "playing") -> List[Dict[str, Any]]:
++    """Samples every `every` s from t=0 to `length`, each holding, as the Pico
++    keeps them, the newest 20 `events` (run time, kind) recorded by then."""
++    ordered = sorted(events)
++    samples = []
++    for index in range(int(length / every) + 1):
++        t = index * every
++        window = [BUILDERS[kind](at(time)) for time, kind in ordered if time <= t][-20:]
++        samples.append(sample(t, upstream=window, spotify=spotify(t)))
++    return samples
++
++
++def soak(samples: List[Dict[str, Any]], hours: float = 1 / 60, end_t: Optional[float] = None,
++         stopped_early: bool = False, ended: bool = True, command_every: float = 600.0, reads_ok: int = 24,
++         reads_failed: int = 0) -> List[Dict[str, Any]]:
++    run = {
++        "host": "picoloco.local",
++        "hours": hours,
++        "read_every": 2.5,
++        "diag_every": 15.0,
++        "command_every": command_every,
++        "start": "2026-12-07T00:00:00Z",
++        "mdns": {"name": "picoloco.local", "addresses": ["192.0.2.7"]},
++    }
++    records: List[Dict[str, Any]] = [{"run": run}] + samples
++    if ended:
++        t = hours * 3600 if end_t is None else end_t
++        records.append(
++            {"end": {"t": t, "reads_ok": reads_ok, "reads_failed": reads_failed, "stopped_early": stopped_early}}
++        )
++    return records
++
++
++class AnalysisTest(unittest.TestCase):
++    def assert_only(self, report: Dict[str, Any], verdict: str, *parts: str) -> None:
++        reasons = report["failures"] if verdict == FAIL else report["shortfalls"]
++        self.assertEqual(report["verdict"], verdict, report["failures"] + report["shortfalls"])
++        for part in parts:
++            self.assertTrue(any(part in reason for reason in reasons), f"{part!r} not in {reasons}")
++
++    def test_a_steady_paced_run_passes(self) -> None:
++        report = verify_pico.analyze(soak(steady()))
++        self.assertEqual(report["verdict"], PASS, report["failures"] + report["shortfalls"])
++        self.assertEqual(report["failures"], [])
++        self.assertEqual(report["shortfalls"], [])
++        self.assertEqual(report["samples"]["diag_ok"], 5)
++        self.assertEqual(report["ram"]["peak"]["peak_bytes"], 47_088 + 2_304 + 61_440)
++        self.assertEqual(report["growth"]["max_growth_bytes"], 0)
++        self.assertEqual(report["requests"]["playback"], {"succeeded": 3, "unsuccessful": 0})
++        self.assertEqual(report["requests"]["devices"], {"succeeded": 2, "unsuccessful": 0})
++        self.assertEqual(report["requests"]["command"], {"succeeded": 1, "unsuccessful": 0})
++        self.assertEqual(report["requests"]["distinct_outcomes"], 6, "repeated windows count once")
++
++    # --- Reboot ------------------------------------------------------------------
++
++    def test_a_reboot_fails_with_the_new_reset_reason(self) -> None:
++        samples = steady()
++        samples[2] = sample(30.0, uptime_ms=4_000, reset_reason="watchdog")
++        samples[3] = sample(45.0, uptime_ms=19_000, reset_reason="watchdog")
++        samples[4] = sample(60.0, uptime_ms=34_000, reset_reason="watchdog")
++        report = verify_pico.analyze(soak(samples))
++        self.assert_only(report, FAIL, "it rebooted before t=30.0 s: uptime 4000 ms, reset_reason watchdog")
++        self.assertEqual(len(report["reboots"]), 1)
++
++    def test_a_reboot_that_comes_back_with_a_higher_uptime_still_counts(self) -> None:
++        samples = [sample(0.0, uptime_ms=100_000), sample(3_600.0, uptime_ms=200_000, reset_reason="brown_out")]
++        report = verify_pico.analyze(soak(samples, hours=1.0))
++        self.assert_only(report, FAIL, "reset_reason brown_out")
++
++    def test_a_sleeping_laptop_or_30_s_of_slack_is_no_reboot(self) -> None:
++        # The uptime rises 15 s while the wall clock moves 45 s: 30 s behind,
++        # but no drop.
++        samples = [sample(0.0), sample(3_600.0), sample(3_645.0, uptime_ms=600_000 + 3_645_000 - 30_000)]
++        report = verify_pico.analyze(soak(samples, hours=1.0))
++        self.assertEqual(report["reboots"], [])
++
++    def test_a_boot_loop_faster_than_30_s_fails(self) -> None:
++        # A Pico that reboots every 25 s, from 5 s before the run, sampled
++        # every 15 s: its uptime only ever drops by less than 30 s - 15 s.
++        samples = [sample(t, uptime_ms=(t + 5) % 25 * 1000, reset_reason="watchdog") for t in (0.0, 15.0, 30.0, 45.0, 60.0)]
++        report = verify_pico.analyze(soak(samples))
++        self.assert_only(report, FAIL, "it rebooted before t=30.0 s: uptime 10000 ms, reset_reason watchdog",
++                         "it rebooted before t=45.0 s: uptime 0 ms")
++        self.assertEqual(len(report["reboots"]), 2)
++
++    def test_a_backward_step_of_the_host_clock_is_no_reboot(self) -> None:
++        # After t=30 s the host's clock steps back 20 s, while the uptime keeps
++        # rising; the samples keep their order in samples.jsonl.
++        uptimes = (600_000, 615_000, 630_000, 645_000, 660_000)
++        samples = [sample(t, uptime_ms=uptime) for t, uptime in zip((0.0, 15.0, 30.0, 25.0, 40.0), uptimes)]
++        report = verify_pico.analyze(soak(samples))
++        self.assertEqual(report["reboots"], [])
++        self.assertEqual(report["verdict"], PASS, report["failures"] + report["shortfalls"])
++
++    # --- RAM ---------------------------------------------------------------------
++
++    def test_peak_ram_over_400_kib_fails_with_the_peak(self) -> None:
++        samples = steady()
++        samples[3] = sample(45.0, heap_high_water=409_601 - 47_088 - 2_304)
++        report = verify_pico.analyze(soak(samples))
++        self.assert_only(report, FAIL, "peak RAM 409601 bytes at t=45.0 s is over the 400 KiB budget")
++        self.assertEqual(report["ram"]["peak"]["peak_bytes"], 409_601)
++
++    def test_peak_ram_at_400_kib_passes(self) -> None:
++        report = verify_pico.analyze(soak(steady(heap_high_water=409_600 - 47_088 - 2_304)))
++        self.assertEqual(report["verdict"], PASS, report["failures"])
++
++    # --- Growth ------------------------------------------------------------------
++
++    def test_heap_growth_at_one_shape_fails(self) -> None:
++        # Quarters of 0..60 s: t=15 is the second, t=45 and t=60 the last.
++        samples = steady()
++        samples[3] = sample(45.0, heap_in_use=44_097)
++        samples[4] = sample(60.0, heap_in_use=44_200)
++        report = verify_pico.analyze(soak(samples))
++        self.assert_only(report, FAIL, "the heap keeps growing", "rose 4097 bytes")
++
++    def test_growth_within_the_tolerance_passes(self) -> None:
++        samples = steady()
++        samples[3] = sample(45.0, heap_in_use=44_096)
++        samples[4] = sample(60.0, heap_in_use=50_000)
++        report = verify_pico.analyze(soak(samples))
++        self.assertEqual(report["verdict"], PASS, report["failures"])
++        self.assertEqual(report["growth"]["max_growth_bytes"], 4_096)
++
++    def test_a_difference_only_between_shapes_is_not_growth(self) -> None:
++        samples = steady()
++        samples.insert(4, sample(50.0, heap_in_use=90_000, inbound=3, outbound=2))
++        samples.insert(2, sample(20.0, heap_in_use=20_000, inbound=0, outbound=0))
++        report = verify_pico.analyze(soak(samples))
++        self.assertEqual(report["verdict"], PASS, report["failures"])
++        self.assertEqual([(shape["inbound"], shape["outbound"]) for shape in report["growth"]["shapes"]], [(1, 1)])
++
++    def test_no_shape_in_both_quarters_is_a_shortfall(self) -> None:
++        samples = steady()
++        samples[1] = sample(15.0, inbound=2)
++        report = verify_pico.analyze(soak(samples))
++        self.assert_only(report, INCOMPLETE, "no connection shape in both the second and the last quarter")
++
++    def test_the_high_water_mark_is_reported_at_mid_run_and_at_the_end(self) -> None:
++        samples = steady()
++        samples[2] = sample(30.0, heap_high_water=70_000)
++        samples[4] = sample(60.0, heap_high_water=80_000)
++        growth = verify_pico.analyze(soak(samples))["growth"]
++        self.assertEqual(growth["mid_run"], {"t": 30.0, "heap_high_water_bytes": 70_000})
++        self.assertEqual(growth["end"], {"t": 60.0, "heap_high_water_bytes": 80_000})
++
++    # --- Overlap and pace --------------------------------------------------------------
++
++    def test_overlapping_requests_fail(self) -> None:
++        window = HEALTHY[:3] + [devices(4200, duration_ms=250)] + HEALTHY[4:]  # Sent at 3950, before 4000.
++        samples = steady()
++        samples[2] = sample(30.0, upstream=window)
++        report = verify_pico.analyze(soak(samples))
++        self.assert_only(report, FAIL, "overlapping upstream requests: 1, the first in the sample at t=30.0 s")
++        self.assertEqual(report["overlaps"][0]["sent_ms"], 3950)
++        # Sent the moment the one before ended is no overlap.
++        self.assertEqual(verify_pico.window_overlaps([poll(1000), poll(1600, duration_ms=600)]), [])
++
++    def test_playback_polls_faster_than_the_schedule_fail_with_the_samples_t(self) -> None:
++        # 3 polls in 1700 ms, where 1 fits and the command brings 1 forward.
++        samples = steady()
++        samples[1] = sample(15.0, upstream=[poll(1000), poll(1600), poll(2200), devices(2400), command(2600)])
++        report = verify_pico.analyze(soak(samples))
++        self.assert_only(report, FAIL, "polls faster than the schedule in 1 sample(s), the first at t=15.0 s")
++        self.assertEqual(
++            report["pace_violations"],
++            [{"kind": "playback", "polls": 3, "allowed": 2, "span_ms": 1700, "allowance": 1, "t": 15.0}],
++        )
++        # Both kinds too fast in one sample still make one sample.
++        samples[1]["diag"]["upstream"] += [devices(2800), devices(3000)]
++        report = verify_pico.analyze(soak(samples))
++        self.assertEqual([violation["kind"] for violation in report["pace_violations"]], ["playback", "devices"])
++        self.assert_only(report, FAIL, "polls faster than the schedule in 1 sample(s)")
++
++    def test_commands_and_unsuccessful_outcomes_each_allow_one_earlier_poll(self) -> None:
++        # Span 1300 ms: one poll fits, and E is 2 for the command and the 503.
++        window = [poll(1000), command(1300), poll(1600, status=503), poll(2200)]
++        self.assertEqual(verify_pico.window_pace(window), [])
++        # Without the command, E is 1 and a poll too many remains.
++        window[1] = renewal(1300)
++        self.assertEqual(
++            verify_pico.window_pace(window),
++            [{"kind": "playback", "polls": 3, "allowed": 2, "span_ms": 1300, "allowance": 1}],
++        )
++        # Device polls keep their own 10 s schedule, and a failure counts as
++        # unsuccessful too.
++        window = [devices(1000), command(3000), devices(3200), devices(13_300)]
++        self.assertEqual(verify_pico.window_pace(window), [])
++        window = [devices(1000), devices(3200, failure="timeout", status=None), devices(13_300)]
++        self.assertEqual(verify_pico.window_pace(window), [])
++        window[1] = devices(3200)
++        self.assertEqual(
++            verify_pico.window_pace(window),
++            [{"kind": "devices", "polls": 3, "allowed": 2, "span_ms": 12_400, "allowance": 0}],
++        )
++
++    # --- Shortfalls ----------------------------------------------------------------------
++
++    def test_stopping_early_is_a_shortfall(self) -> None:
++        report = verify_pico.analyze(soak(steady(length=30.0), end_t=31.0, stopped_early=True))
++        self.assert_only(report, INCOMPLETE, "it stopped after 0.01 h of the 0.0166667 h requested")
++
++    def test_runs_of_fractional_hours_that_reach_their_end_did_not_stop_early(self) -> None:
++        # The tool writes end.t rounded to the millisecond: 360.0 and 3960.0,
++        # where 0.1 h and 1.1 h are 360.00000000000006 s and 3960.0000000000005 s.
++        for hours in (0.1, 1.1):
++            with self.subTest(hours=hours):
++                length = round(hours * 3600, 3)
++                samples = timeline(length, activity(length) + renewals(length), every=120.0)
++                report = verify_pico.analyze(soak(samples, hours=hours, end_t=length))
++                self.assertFalse(report["run"]["stopped_early"])
++                self.assertEqual(report["verdict"], PASS, report["failures"] + report["shortfalls"])
++        # 1 ms short still ran to its end; more than that stopped early.
++        samples = timeline(360.0, activity(360.0), every=120.0)
++        self.assertFalse(verify_pico.analyze(soak(samples, hours=0.1, end_t=359.999))["run"]["stopped_early"])
++        report = verify_pico.analyze(soak(samples, hours=0.1, end_t=359.998))
++        self.assert_only(report, INCOMPLETE, "it stopped after 0.10 h of the 0.1 h requested")
++        self.assertTrue(report["run"]["stopped_early"])
++
++    def test_a_run_without_an_end_line_stopped_at_its_last_sample(self) -> None:
++        report = verify_pico.analyze(soak(steady(), ended=False))
++        self.assert_only(report, INCOMPLETE, "it stopped after 0.02 h")
++        self.assertEqual(report["run"]["length_s"], 60.0)
++        self.assertIsNone(report["samples"]["reads_ok"])
++
++    def test_no_successful_command_or_poll_is_a_shortfall(self) -> None:
++        for kind, window in (
++            ("command", [devices(1100), poll(1300), command(4000, status=404), poll(4400), devices(11_200)]),
++            ("playback poll", [devices(1100), command(4000), poll(4400, failure="timeout", status=None)]),
++            ("device poll", [poll(1300), command(4000), devices(4200, status=429)]),
++        ):
++            with self.subTest(kind=kind):
++                report = verify_pico.analyze(soak(steady(upstream=window)))
++                self.assert_only(report, INCOMPLETE, f"no successful {kind}")
++
++    # --- Continuity -----------------------------------------------------------------------
++
++    def test_authorization_expiring_at_hour_2_leaves_every_kind_over_its_cap(self) -> None:
++        # Spotify refuses the renewal due at 7200 s; then the Pico, auth_expired,
++        # neither polls nor renews, and refuses the tool's commands.
++        events = activity(7_200) + renewals(7_200) + [(7_200.0, "refused renewal")]
++        status = lambda t: "playing" if t < 7_200 else "auth_expired"  # noqa: E731
++        report = verify_pico.analyze(soak(timeline(10_800, events, spotify=status), hours=3.0))
++        self.assert_only(
++            report,
++            INCOMPLETE,
++            "3890.0 s without a successful playback poll (GET /v1/me/player), from t=6910.0 s to "
++            "t=10800.0 s, over its cap of 600 s",
++            "3889.0 s without a successful device poll (GET /v1/me/player/devices), from t=6911.0 s to "
++            "t=10800.0 s, over its cap of 600 s",
++            "4795.0 s without a successful renewal (POST /api/token), from t=6005.0 s to t=10800.0 s, "
++            "over its cap of 3900 s",
++            "3888.0 s without a successful command (PUT or POST /v1/…), from t=6912.0 s to t=10800.0 s, "
++            "over its cap of 1800 s",
++        )
++        self.assertEqual(len(report["shortfalls"]), 4, report["shortfalls"])
++        self.assertEqual(report["requests"]["renewal"], {"succeeded": 3, "unsuccessful": 1})
++
++        # The report gives the statuses, and each kind's longest stretch
++        # against its cap, in report.json and in report.md.
++        stored = json.loads(json.dumps(report))
++        self.assertEqual(stored["spotify_statuses"], {"playing": 12, "auth_expired": 7})
++        self.assertEqual(
++            stored["continuity"]["playback"],
++            {"stretch_s": 3890.0, "from_t": 6910.0, "to_t": 10800.0, "cap_s": 600.0, "over_cap": True},
++        )
++        self.assertEqual(stored["continuity"]["command"]["cap_s"], 1800.0)
++        markdown = verify_pico.render_markdown(report)
++        self.assertIn("| `playing` | 12 |\n| `auth_expired` | 7 |", markdown)
++        self.assertIn(
++            "| playback poll (GET /v1/me/player) | 24 | 0 | 3890.0 s, from t=6910.0 s to t=10800.0 s, "
++            "over the cap | 600 s |",
++            markdown,
++        )
++        self.assertIn(
++            "| renewal (POST /api/token) | 3 | 1 | 4795.0 s, from t=6005.0 s to t=10800.0 s, over the cap | 3900 s |",
++            markdown,
++        )
++
++    def test_an_output_going_inactive_leaves_only_the_skipped_commands_over_their_cap(self) -> None:
++        # From 3000 s the output is inactive: the Pico keeps polling, but the
++        # tool skips every command.
++        events = [event for event in activity(7_200) if event[1] != "command" or event[0] < 3_000]
++        status = lambda t: "playing" if t < 3_000 else "no_active_device"  # noqa: E731
++        samples = timeline(7_200, events + renewals(7_200), spotify=status)
++        samples += [{"t": t, "command": {"skipped": "volume unavailable"}} for t in (3_600.0, 4_200.0, 4_800.0)]
++        report = verify_pico.analyze(soak(samples, hours=2.0))
++        self.assert_only(
++            report,
++            INCOMPLETE,
++            "4488.0 s without a successful command (PUT or POST /v1/…), from t=2712.0 s to t=7200.0 s, "
++            "over its cap of 1800 s",
++        )
++        self.assertEqual(len(report["shortfalls"]), 1, report["shortfalls"])
++        self.assertEqual(report["own_commands"]["skipped"], 3)
++        self.assertEqual(report["spotify_statuses"], {"playing": 5, "no_active_device": 8})
++
++    def test_a_run_within_every_cap_passes(self) -> None:
++        report = verify_pico.analyze(soak(timeline(10_800, activity(10_800) + renewals(10_800)), hours=3.0))
++        self.assertEqual(report["verdict"], PASS, report["failures"] + report["shortfalls"])
++        continuity = report["continuity"]
++        self.assertEqual(
++            continuity["renewal"],
++            {"stretch_s": 3300.0, "from_t": 2705.0, "to_t": 6005.0, "cap_s": 3900.0, "over_cap": False},
++        )
++        self.assertEqual(
++            continuity["playback"],
++            {"stretch_s": 300.0, "from_t": 10.0, "to_t": 310.0, "cap_s": 600.0, "over_cap": False},
++        )
++        self.assertEqual(continuity["command"]["stretch_s"], 300.0)
++
++    def test_a_run_shorter_than_a_cap_needs_nothing_more_of_that_kind_than_presence(self) -> None:
++        # No renewal at all: within the 3900 s cap, and presence asks for none.
++        report = verify_pico.analyze(soak(timeline(3_800, activity(3_800)), hours=3_800 / 3600))
++        self.assertEqual(report["verdict"], PASS, report["failures"] + report["shortfalls"])
++        self.assertEqual(report["requests"]["renewal"]["succeeded"], 0)
++        self.assertEqual(
++            report["continuity"]["renewal"],
++            {"stretch_s": 3800.0, "from_t": 0.0, "to_t": 3800.0, "cap_s": 3900.0, "over_cap": False},
++        )
++        # A second past the cap is not.
++        report = verify_pico.analyze(soak(timeline(3_901, activity(3_901)), hours=3_901 / 3600))
++        self.assert_only(
++            report,
++            INCOMPLETE,
++            "3901.0 s without a successful renewal (POST /api/token), from t=0.0 s to t=3901.0 s, "
++            "over its cap of 3900 s",
++        )
++        self.assertEqual(len(report["shortfalls"]), 1, report["shortfalls"])
++
++    def test_without_the_tools_commands_the_command_cap_is_1800_s(self) -> None:
++        # Commands from a console only, with --command-every 0.
++        polls = [event for event in activity(2_000) if event[1] != "command"]
++        for commands, shortfall in (
++            ((100.0, 1_900.0), None),
++            ((100.0, 1_950.0), "1850.0 s without a successful command (PUT or POST /v1/…), from t=100.0 s "
++                               "to t=1950.0 s, over its cap of 1800 s"),
++        ):
++            with self.subTest(commands=commands):
++                events = polls + [(time, "command") for time in commands]
++                records = soak(timeline(2_000, events, every=500.0), hours=2_000 / 3600, command_every=0.0)
++                report = verify_pico.analyze(records)
++                self.assertEqual(report["continuity"]["command"]["cap_s"], 1_800.0)
++                if shortfall is None:
++                    self.assertEqual(report["verdict"], PASS, report["failures"] + report["shortfalls"])
++                else:
++                    self.assert_only(report, INCOMPLETE, shortfall)
++
++    def test_successes_from_before_the_run_count_at_its_start(self) -> None:
++        # The boot's renewal, 500 s before the run, is its only one: it counts
++        # as a renewal, and its stretch starts at t=0, not t=-500.
++        events = activity(4_000) + [(-500.0, "renewal")]
++        report = verify_pico.analyze(soak(timeline(4_000, events, every=500.0), hours=4_000 / 3600))
++        self.assert_only(
++            report,
++            INCOMPLETE,
++            "4000.0 s without a successful renewal (POST /api/token), from t=0.0 s to t=4000.0 s, "
++            "over its cap of 3900 s",
++        )
++        self.assertEqual(report["requests"]["renewal"]["succeeded"], 1)
++        # A run whose only polls and command came before it meets the
++        # presence rule, and its stretches start at t=0.
++        report = verify_pico.analyze(soak(steady()))
++        self.assertEqual(report["verdict"], PASS, report["failures"] + report["shortfalls"])
++        self.assertEqual((report["continuity"]["playback"]["from_t"], report["continuity"]["playback"]["to_t"]),
++                         (0.0, 60.0))
++
++    # --- State reads -----------------------------------------------------------------------
++
++    def test_more_than_1_percent_of_failed_state_reads_is_a_shortfall(self) -> None:
++        report = verify_pico.analyze(soak(steady(), reads_ok=989, reads_failed=11))
++        self.assert_only(report, INCOMPLETE, "11 of 1000 state reads failed (1.1%), over 1%")
++        self.assertEqual(report["samples"]["reads_failed_percent"], 1.1)
++        self.assertIn("Share of failed state reads: 1.1% (at most 1%).", verify_pico.render_markdown(report))
++        report = verify_pico.analyze(soak(steady(), reads_ok=990, reads_failed=10))
++        self.assertEqual(report["verdict"], PASS, report["shortfalls"])
++        self.assertEqual(report["samples"]["reads_failed_percent"], 1.0)
++        # Without an end line the share is unknown, and judged by nothing.
++        report = verify_pico.analyze(soak(steady(), ended=False))
++        self.assertIsNone(report["samples"]["reads_failed_percent"])
++        self.assertFalse(any("state reads" in reason for reason in report["shortfalls"]), report["shortfalls"])
++        self.assertIn("Share of failed state reads: unknown (at most 1%).", verify_pico.render_markdown(report))
++
++    def test_no_successful_diag_sample_is_a_shortfall(self) -> None:
++        errors = [{"t": 0.0, "diag_error": "TimeoutError: timed out"}, {"t": 15.0, "diag": {"v": 1}}]
++        report = verify_pico.analyze(soak(errors))
++        self.assert_only(report, INCOMPLETE, "no successful diag sample")
++        self.assertEqual(report["samples"]["diag_failed"], 2)
++
++    def test_more_than_600_s_without_a_sample_is_a_shortfall(self) -> None:
++        for times in ((0.0, 601.0, 1_200.0), (601.0, 1_200.0), (0.0, 599.0)):
++            with self.subTest(times=times):
++                report = verify_pico.analyze(soak([sample(t) for t in times], hours=1_200 / 3600))
++                self.assert_only(report, INCOMPLETE, "without a successful diag sample, over 600 s")
++        report = verify_pico.analyze(soak([sample(t) for t in (0.0, 600.0, 1_200.0)], hours=1_200 / 3600))
++        self.assertEqual(report["samples"]["longest_gap_s"], 600.0)
++        self.assertFalse(any("diag sample" in reason for reason in report["shortfalls"]), report["shortfalls"])
++
++    # --- Counts and observations ----------------------------------------------------------
++
++    def test_outcomes_count_once_per_boot_and_coverage_gaps_are_reported(self) -> None:
++        full = [poll(1000 + 2600 * index) for index in range(19)] + [command(60_000)]
++        later = [poll(100_000 + 2600 * index) for index in range(19)] + [devices(160_000)]
++        samples = [sample(0.0, upstream=full), sample(15.0, upstream=full), sample(200.0, upstream=later)]
++        report = verify_pico.analyze(soak(samples, hours=200 / 3600))
++        self.assertEqual(report["requests"]["playback"]["succeeded"], 38)
++        self.assertEqual(report["coverage_gaps"], [{"t": 200.0, "previous_t": 15.0}])
++        # After a reboot the same outcomes are new ones, and a window that
++        # shares none with the last boot's is no gap.
++        samples.append(sample(215.0, uptime_ms=5_000, upstream=full, reset_reason="watchdog"))
++        report = verify_pico.analyze(soak(samples, hours=215 / 3600))
++        self.assertEqual(report["requests"]["playback"]["succeeded"], 57)
++        self.assertEqual(len(report["coverage_gaps"]), 1)
++
++    def test_a_window_sharing_none_of_the_last_non_empty_one_is_a_coverage_gap_full_or_not(self) -> None:
++        # Nothing was recorded by t=0; then two requests, then two others
++        # that leave the window sharing none of them.
++        samples = [
++            sample(0.0, upstream=[]),
++            sample(15.0, upstream=[poll(601_000), devices(601_200)]),
++            sample(30.0, upstream=[poll(601_000), devices(601_200), poll(603_800)]),
++            sample(45.0, upstream=[poll(640_000), command(640_300)]),
++        ]
++        report = verify_pico.analyze(soak(samples))
++        self.assertEqual(report["coverage_gaps"], [{"t": 45.0, "previous_t": 30.0}])
++        self.assertIn("between t=30.0 s and t=45.0 s", verify_pico.render_markdown(report))
++
++    def test_the_prototype_observations_are_reported_not_judged(self) -> None:
++        window = [
++            renewal(100, duration_ms=50),
++            devices(1100),
++            poll(1300, duration_ms=150),
++            poll(3900, failure="connection", status=None),
++            poll(6500, status=503),
++            command(7000),
++            poll(9600),
++        ]
++        report = verify_pico.analyze(soak(steady(upstream=window)))
++        prototype = report["prototype"]
++        self.assertEqual(prototype["accounts"], {"answered": 1, "statuses": {"200": 1}})
++        self.assertEqual(prototype["api"], {"answered": 5, "statuses": {"200": 3, "204": 1, "503": 1}})
++        self.assertEqual(prototype["player"], {"ok_200": 2, "unsuccessful": {"connection": 1, "http_503": 1}})
++        self.assertEqual(prototype["mdns"], {"name": "picoloco.local", "addresses": ["192.0.2.7"]})
++        markdown = verify_pico.render_markdown(report)
++        self.assertIn("`accounts.spotify.com` answered 1 renewals with an HTTP status (200 ×1)", markdown)
++        self.assertIn("mDNS: `picoloco.local` resolved to 192.0.2.7", markdown)
++
++    def test_the_markdown_holds_the_verdict_and_every_section(self) -> None:
++        markdown = verify_pico.render_markdown(verify_pico.analyze(soak(steady())))
++        self.assertIn("**Verdict: PASS**", markdown)
++        for heading in ("Failures", "Shortfalls", "Run", "Samples", "Spotify status", "Reboots", "RAM",
++                        "Heap growth", "Upstream requests", "Polling discipline", "Prototype observations"):
++            self.assertIn(f"## {heading}\n", markdown)
++        self.assertIn("| 110832 | 47088 | 2304 | 61440 | 409600 | 532480 |", markdown)
++
++    def test_volume_is_sent_only_when_the_state_says_it_can_be_set(self) -> None:
++        self.assertEqual(verify_pico.settable_volume({"volume": {"supported": True, "percent": 0}}), 0)
++        for state in (None, {}, {"volume": {"supported": False, "percent": 40}},
++                      {"volume": {"supported": True, "percent": None}}, {"volume": {"supported": True, "percent": True}}):
++            self.assertIsNone(verify_pico.settable_volume(state), state)
++
++
++class FakePico:
++    """What the tool sees of a Pico, from loopback. While the tool reads the
++    state it polls as a Pico does, and each volume command it accepts reaches
++    Spotify, so its diagnostics hold fresh outcomes, the newest 20."""
++
++    def __init__(self) -> None:
++        self.lock = threading.Lock()
++        self.started = time.monotonic()
++        self.volume: Dict[str, Any] = {"supported": True, "percent": 37}
++        self.hang_status = 202
++        self.after_hang = "reboot"  # Or "answer", without rebooting, or "silent".
++        self.down_s = 0.3
++        self.reboot_reason = "watchdog"
++        self.hang_at: Optional[float] = None
++        self.volume_posts: List[int] = []
++        self.state_reads = 0
++        self.interrupt_on_read: Optional[int] = None
++        self.outcomes: List[Dict[str, Any]] = []
++        self.last_poll_ms: Dict[str, int] = {}
++
++    def uptime_ms(self) -> int:
++        return int(600_000 + (time.monotonic() - self.started) * 1000)
++
++    def record(self, method: str, path: str, status: int) -> None:
++        """One request, sent once the one before ended, as the Pico sends them."""
++        at_ms = self.uptime_ms() if not self.outcomes else max(self.uptime_ms(), self.outcomes[-1]["at_ms"] + 1)
++        self.outcomes = (self.outcomes + [outcome(at_ms, method, path, status, duration_ms=1)])[-20:]
++
++    def read_state(self) -> None:
++        """A playback poll 2.5 s and a device poll 10 s after the last of each."""
++        with self.lock:
++            for path, delay_ms in (("/v1/me/player", 2_500), ("/v1/me/player/devices", 10_000)):
++                last = self.last_poll_ms.get(path)
++                if last is None or self.uptime_ms() - last >= delay_ms:
++                    self.record("GET", path, 200)
++                    self.last_poll_ms[path] = self.outcomes[-1]["at_ms"]
++
++    def diag(self) -> Optional[Dict[str, Any]]:
++        now = time.monotonic()
++        if self.hang_at is not None and self.after_hang != "answer":
++            back = self.hang_at + self.down_s
++            if self.after_hang == "silent" or now < back:
++                return None
++            return diag((now - back) * 1000, upstream=[], reset_reason=self.reboot_reason)
++        with self.lock:
++            return diag(self.uptime_ms(), upstream=self.outcomes)
++
++
++class Handler(http.server.BaseHTTPRequestHandler):
++    def do_GET(self) -> None:
++        pico: FakePico = self.server.pico  # type: ignore[attr-defined]
++        path = urllib.parse.urlsplit(self.path).path
++        if path == "/api/state":
++            with pico.lock:
++                pico.state_reads += 1
++                reads = pico.state_reads
++            if pico.interrupt_on_read == reads:
++                _thread.interrupt_main()  # As Ctrl-C would.
++            pico.read_state()
++            self.reply(200, {"v": 1, "status": "playing", "volume": pico.volume})
++        elif path == "/api/diag":
++            report = pico.diag()
++            if report is None:
++                self.close_connection = True  # A Pico that does not answer.
++                return
++            self.reply(200, report)
++        else:
++            self.reply(404, None)
++
++    def do_POST(self) -> None:
++        pico: FakePico = self.server.pico  # type: ignore[attr-defined]
++        self.rfile.read(int(self.headers.get("Content-Length") or 0))
++        target = urllib.parse.urlsplit(self.path)
++        if target.path == "/api/volume":
++            with pico.lock:
++                pico.volume_posts.append(int(urllib.parse.parse_qs(target.query)["percent"][0]))
++                count = len(pico.volume_posts)
++                pico.record("PUT", "/v1/me/player/volume", 204)
++            self.reply(202, {"v": 1, "command_id": count})
++        elif target.path == "/api/debug/hang" and pico.hang_status == 202:
++            pico.hang_at = time.monotonic()
++            self.reply(202, {"v": 1})
++        else:
++            self.reply(pico.hang_status if target.path == "/api/debug/hang" else 404, None)
++
++    def reply(self, status: int, body: Optional[Dict[str, Any]]) -> None:
++        data = b"Not found" if body is None else json.dumps(body).encode()
++        self.send_response(status)
++        self.send_header("Content-Type", "application/json" if body is not None else "text/plain")
++        self.send_header("Content-Length", str(len(data)))
++        self.end_headers()
++        self.wfile.write(data)
++
++    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
++        pass
++
++
++class CommandTest(unittest.TestCase):
++    def setUp(self) -> None:
++        WORK_ROOT.mkdir(parents=True, exist_ok=True)
++        self.work = Path(tempfile.mkdtemp(dir=WORK_ROOT))
++        self.addCleanup(shutil.rmtree, self.work)
++        self.pico = FakePico()
++        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
++        server.pico = self.pico  # type: ignore[attr-defined]
++        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
++        thread.start()
++        self.addCleanup(server.server_close)
++        self.addCleanup(server.shutdown)
++        self.host = f"127.0.0.1:{server.server_address[1]}"
++        lookup = mock.patch.object(verify_pico, "lookup_ipv4", return_value={"name": "picoloco.local", "addresses": ["192.0.2.7"]})
++        lookup.start()
++        self.addCleanup(lookup.stop)
++        poll_interval = mock.patch.object(verify_pico, "HANG_POLL_INTERVAL_S", 0.05)
++        poll_interval.start()
++        self.addCleanup(poll_interval.stop)
++
++    def run_tool(self, *argv: str) -> tuple[int, str]:
++        printed = io.StringIO()
++        with contextlib.redirect_stdout(printed):
++            code = verify_pico.main(list(argv))
++        return code, printed.getvalue()
++
++    def run_soak(self, out: Path, hours: str = "0.0005", *extra: str) -> tuple[int, str]:
++        return self.run_tool(
++            "soak", "--host", self.host, "--out", str(out), "--hours", hours, "--read-every", "0.05",
++            "--diag-every", "0.1", "--command-every", "0.5", *extra,
++        )
++
++    @staticmethod
++    def lines(out: Path) -> List[Dict[str, Any]]:
++        return [json.loads(line) for line in (out / "samples.jsonl").read_text().splitlines()]
++
++    # --- soak and report -----------------------------------------------------------------
++
++    def test_a_soak_writes_its_samples_and_reports_and_passes(self) -> None:
++        out = self.work / "soak"
++        code, printed = self.run_soak(out)
++        self.assertEqual(code, 0, printed)
++        lines = self.lines(out)
++        run = lines[0]["run"]
++        self.assertEqual(run["host"], self.host)
++        self.assertEqual((run["hours"], run["read_every"], run["diag_every"], run["command_every"]), (0.0005, 0.05, 0.1, 0.5))
++        self.assertRegex(run["start"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
++        self.assertEqual(run["mdns"], {"name": "picoloco.local", "addresses": ["192.0.2.7"]})
++        end = lines[-1]["end"]
++        self.assertFalse(end["stopped_early"])
++        self.assertGreaterEqual(end["t"], 1.8)
++        self.assertGreater(end["reads_ok"], 5)
++        self.assertEqual(end["reads_failed"], 0)
++        middle = lines[1:-1]
++        diags = [line for line in middle if "diag" in line]
++        self.assertGreater(len(diags), 5)
++        self.assertEqual(diags[0]["diag"]["memory"]["static_bytes"], 47_088)
++        # Every 0.5 s of the 1.8 s: at 0.5, 1 and 1.5 s, unless a slow host skipped one.
++        commands = [line["command"] for line in middle if "command" in line]
++        self.assertIn(len(commands), (1, 2, 3))
++        self.assertEqual(commands, [{"percent": 37, "status": 202, "error": None}] * len(commands))
++        self.assertEqual(self.pico.volume_posts, [37] * len(commands), "the level the state shows, so it sounds the same")
++        self.assertEqual(sorted({key for line in middle for key in line}), ["command", "diag", "t"])
++
++        report = json.loads((out / "report.json").read_text())
++        self.assertEqual(report["verdict"], PASS, report["failures"] + report["shortfalls"])
++        self.assertEqual(report["own_commands"]["accepted"], len(commands))
++        # The stand-in's outcomes are fresh: each command reached it during the
++        # run, and no kind went longer than its cap, 1.5 s for the commands.
++        self.assertEqual(report["requests"]["command"]["succeeded"], len(commands))
++        self.assertGreaterEqual(report["requests"]["playback"]["succeeded"], 1)
++        self.assertEqual(report["continuity"]["command"]["cap_s"], 1.5)
++        self.assertEqual([kind for kind, stretch in report["continuity"].items() if stretch["over_cap"]], [])
++        self.assertEqual(report["spotify_statuses"], {"playing": len(diags)})
++        self.assertEqual(report["samples"]["reads_failed_percent"], 0.0)
++        markdown = (out / "report.md").read_text()
++        self.assertIn("**Verdict: PASS**", markdown)
++        self.assertIn(markdown, printed)
++
++        # report rebuilds the same reports from the samples.
++        (out / "report.json").unlink()
++        code, reprinted = self.run_tool("report", str(out))
++        self.assertEqual(code, 0)
++        self.assertEqual(json.loads((out / "report.json").read_text()), report)
++        self.assertEqual(reprinted, markdown)
++
++    def test_no_command_goes_while_the_volume_is_unavailable(self) -> None:
++        self.pico.volume = {"supported": False, "percent": None}
++        out = self.work / "soak"
++        self.run_soak(out)
++        commands = [line["command"] for line in self.lines(out) if "command" in line]
++        self.assertIn(len(commands), (1, 2, 3))
++        self.assertEqual(commands, [{"skipped": "volume unavailable"}] * len(commands))
++        self.assertEqual(self.pico.volume_posts, [])
++
++    def test_ctrl_c_ends_a_soak_early_and_it_is_incomplete(self) -> None:
++        self.pico.interrupt_on_read = 3
++        out = self.work / "soak"
++        started = time.monotonic()
++        code, printed = self.run_soak(out, "0.01")
++        self.assertLess(time.monotonic() - started, 20)
++        self.assertEqual(code, 1)
++        end = self.lines(out)[-1]["end"]
++        self.assertTrue(end["stopped_early"])
++        self.assertLess(end["t"], 36)
++        report = json.loads((out / "report.json").read_text())
++        self.assertEqual(report["verdict"], INCOMPLETE)
++        self.assertTrue(any(reason.startswith("it stopped after") for reason in report["shortfalls"]))
++        self.assertIn("**Verdict: INCOMPLETE**", printed)
++
++        code, _ = self.run_tool("report", str(out))
++        self.assertEqual(code, 1)
++        self.assertEqual(json.loads((out / "report.json").read_text())["verdict"], INCOMPLETE)
++
++    def test_a_killed_soak_is_reported_as_stopped_at_its_last_sample(self) -> None:
++        out = self.work / "soak"
++        self.run_soak(out)
++        kept = (out / "samples.jsonl").read_text().splitlines()[:-1]
++        (out / "samples.jsonl").write_text("\n".join(kept) + '\n{"t":9.9,"di')
++        code, printed = self.run_tool("report", str(out))
++        self.assertEqual(code, 1)
++        self.assertIn("samples.jsonl has no end line", printed)
++        self.assertEqual(json.loads((out / "report.json").read_text())["verdict"], INCOMPLETE)
++
++    def test_a_soak_never_overwrites_an_earlier_one(self) -> None:
++        out = self.work / "soak"
++        out.mkdir()
++        (out / "samples.jsonl").write_text("earlier\n")
++        stderr = io.StringIO()
++        with contextlib.redirect_stderr(stderr):
++            code, _ = self.run_soak(out)
++        self.assertEqual(code, 2)
++        self.assertIn("already exists", stderr.getvalue())
++        self.assertEqual((out / "samples.jsonl").read_text(), "earlier\n")
++
++    # --- hang --------------------------------------------------------------------------------
++
++    def run_hang(self, timeout: str = "3") -> tuple[int, str, Dict[str, Any]]:
++        out = self.work / "hang"
++        code, printed = self.run_tool("hang", "--host", self.host, "--out", str(out), "--timeout", timeout)
++        return code, printed, json.loads((out / "hang.json").read_text())
++
++    def test_a_watchdog_reset_passes(self) -> None:
++        code, printed, result = self.run_hang()
++        self.assertEqual(code, 0, printed)
++        self.assertEqual(result["verdict"], PASS)
++        self.assertEqual(result["hang_status"], 202)
++        self.assertEqual(result["before"]["reset_reason"], "power_on")
++        self.assertGreater(result["before"]["uptime_ms"], 600_000)
++        self.assertEqual(result["after"]["reset_reason"], "watchdog")
++        self.assertLess(result["after"]["uptime_ms"], 1_000 * result["answered_again_s"] + 100)
++        self.assertIsNotNone(result["stopped_answering_s"])
++        self.assertGreaterEqual(result["answered_again_s"], 0.3)
++        self.assertIn("hang: PASS", printed)
++
++    def test_a_404_fails_and_says_to_flash_the_debug_build(self) -> None:
++        self.pico.hang_status = 404
++        code, printed, result = self.run_hang()
++        self.assertEqual(code, 1)
++        self.assertEqual((result["verdict"], result["hang_status"]), (FAIL, 404))
++        self.assertIn("pico2_w_debug", result["reason"])
++        self.assertIn("pico2_w_debug", printed)
++
++    def test_another_reset_reason_fails(self) -> None:
++        self.pico.reboot_reason = "brown_out"
++        code, _, result = self.run_hang()
++        self.assertEqual(code, 1)
++        self.assertEqual(result["verdict"], FAIL)
++        self.assertEqual(result["after"]["reset_reason"], "brown_out")
++        self.assertIn("came back with reset_reason brown_out, not watchdog", result["reason"])
++
++    def test_a_pico_that_answers_without_rebooting_fails(self) -> None:
++        self.pico.after_hang = "answer"
++        code, _, result = self.run_hang("0.5")
++        self.assertEqual(code, 1)
++        self.assertEqual(result["verdict"], FAIL)
++        self.assertIsNone(result["after"])
++        self.assertIn("kept answering without rebooting", result["reason"])
++
++    def test_no_reply_before_the_timeout_fails(self) -> None:
++        self.pico.after_hang = "silent"
++        code, _, result = self.run_hang("0.5")
++        self.assertEqual(code, 1)
++        self.assertEqual(result["verdict"], FAIL)
++        self.assertIsNone(result["answered_again_s"])
++        self.assertIsNotNone(result["stopped_answering_s"])
++        self.assertIn("no reply came before the timeout of 0.5 s", result["reason"])
++
++    def test_an_unreachable_first_report_fails(self) -> None:
++        with socket.socket() as probe:
++            probe.bind(("127.0.0.1", 0))
++            self.host = f"127.0.0.1:{probe.getsockname()[1]}"
++        code, _, result = self.run_hang()
++        self.assertEqual(code, 1)
++        self.assertEqual(result["verdict"], FAIL)
++        self.assertIsNone(result["before"])
++        self.assertIn("the first GET /api/diag got no report", result["reason"])
++
++
++# A 211-byte token, a length nothing else prints, and a 32-byte generation.
++TOKEN = b"AQD-refresh-token-marker-" + b"x" * 186
++GENERATION = bytes(range(0xA0, 0xC0))
++
++
++def record(sequence: int, magic: int = 0x50434C43, layout_version: int = 1,
++           token_length: Optional[int] = None) -> bytes:
++    """A record in core::ConfigRecord's documented layout: little-endian
++    magic, layout version, token length and sequence, the generation, the
++    token zero-padded to 512 bytes, then zlib's CRC-32 of those 556 bytes."""
++    length = len(TOKEN) if token_length is None else token_length
++    head = struct.pack("<IHHI", magic, layout_version, length, sequence)
++    body = head + GENERATION + TOKEN.ljust(512, b"\0")
++    return body + struct.pack("<I", zlib.crc32(body))
++
++
++def dump(slot_a: bytes = b"", slot_b: bytes = b"") -> bytes:
++    """Both sectors as picotool saves them: past what was programmed, a slot
++    holds 0xFF, as an erased one does throughout."""
++    return slot_a.ljust(4096, b"\xff") + slot_b.ljust(4096, b"\xff")
++
++
++class SlotsTest(unittest.TestCase):
++    def setUp(self) -> None:
++        WORK_ROOT.mkdir(parents=True, exist_ok=True)
++        self.work = Path(tempfile.mkdtemp(dir=WORK_ROOT))
++        self.addCleanup(shutil.rmtree, self.work)
++        self.path = self.work / "slots.bin"
++
++    def run_slots(self, data: Optional[bytes]) -> Tuple[int, str, str]:
++        if data is not None:
++            self.path.write_bytes(data)
++        printed, errors = io.StringIO(), io.StringIO()
++        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(errors):
++            code = verify_pico.main(["slots", str(self.path)])
++        return code, printed.getvalue(), errors.getvalue()
++
++    def assert_decoded(self, data: bytes, *lines: str) -> None:
++        code, printed, errors = self.run_slots(data)
++        self.assertEqual((code, errors), (0, ""))
++        self.assertEqual(
++            printed.splitlines(),
++            list(lines) + [f"reminder: {self.path} holds the refresh token in plain text: keep it private, "
++                           "and delete it once you are done"],
++        )
++        shown = printed.replace(str(self.path), "DUMP")
++        for secret in (TOKEN.decode(), TOKEN[:12].decode(), str(len(TOKEN)), "513", GENERATION.hex(),
++                       GENERATION.hex().upper(), GENERATION.decode("latin-1")):
++            self.assertNotIn(secret, shown)
++
++    def test_a_torn_write_leaves_the_last_valid_record_the_newest(self) -> None:
++        # The write into slot B stopped 300 bytes in: the rest is still erased.
++        self.assert_decoded(
++            dump(record(7), record(8)[:300]),
++            "slot A: valid, sequence 7",
++            "slot B: invalid (CRC)",
++            "newest valid record: slot A, sequence 7",
++        )
++
++    def test_each_state_and_the_newest_valid_record(self) -> None:
++        for slot_a, slot_b, lines in (
++            (b"", b"", ("slot A: erased", "slot B: erased", "no valid record")),
++            (record(7, magic=0x50434C44), b"", ("slot A: invalid (magic)", "slot B: erased", "no valid record")),
++            (record(7), record(8, layout_version=2),
++             ("slot A: valid, sequence 7", "slot B: invalid (layout version)", "newest valid record: slot A, sequence 7")),
++            (record(7, token_length=513), record(8),
++             ("slot A: invalid (token length)", "slot B: valid, sequence 8", "newest valid record: slot B, sequence 8")),
++            (record(7), record(8),
++             ("slot A: valid, sequence 7", "slot B: valid, sequence 8", "newest valid record: slot B, sequence 8")),
++            (record(8), record(7),
++             ("slot A: valid, sequence 8", "slot B: valid, sequence 7", "newest valid record: slot A, sequence 8")),
++            # As the firmware picks: slot A on a tie.
++            (record(7), record(7),
++             ("slot A: valid, sequence 7", "slot B: valid, sequence 7", "newest valid record: slot A, sequence 7")),
++        ):
++            with self.subTest(lines=lines):
++                self.assert_decoded(dump(slot_a, slot_b), *lines)
++
++    def test_a_missing_dump_or_one_of_another_size_is_a_usage_error(self) -> None:
++        for data, message in (
++            (None, "cannot read"),
++            (dump()[:4096], "is 4096 bytes, not the 8192 of both slots"),
++            (dump() + b"\xff", "is 8193 bytes, not the 8192 of both slots"),
++        ):
++            with self.subTest(message=message):
++                code, printed, errors = self.run_slots(data)
++                self.assertEqual((code, printed), (2, ""))
++                self.assertTrue(errors.startswith("verify_pico: "), errors)
++                self.assertIn(message, errors)
++                self.assertIn(f"picotool save -r 0x103FD000 0x103FF000 {self.path}", errors)
++
++    def test_the_tool_reads_the_layout_that_config_record_hpp_declares(self) -> None:
++        header = (REPO_ROOT / "src" / "core" / "config_record.hpp").read_text(encoding="utf-8")
++        for name, value in (
++            ("kMagic", verify_pico.RECORD_MAGIC),
++            ("kLayoutVersion", verify_pico.RECORD_LAYOUT_VERSION),
++            ("kSize", verify_pico.RECORD_SIZE),
++        ):
++            match = re.search(rf"\b{name} = (0x[0-9A-Fa-f]+|[0-9]+);", header)
++            self.assertIsNotNone(match, name)
++            self.assertEqual(int(match.group(1), 0), value, name)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tools/check_firmware.py b/tools/check_firmware.py
+new file mode 100644
+index 0000000..6552f47
+--- /dev/null
++++ b/tools/check_firmware.py
+@@ -0,0 +1,326 @@
++#!/usr/bin/env python3
++"""Check the linked Pico 2 W firmware against its budgets (NFR-1, AD-10, AD-11).
++
++The firmware build runs it after the link and before the UF2 is made, so an
++image that breaks a budget gets no UF2. At the first violation it prints one
++"check_firmware: <reason>" line on stderr and exits 1. It checks, in order:
++
++  flash       The image, from 0x10000000 to the end of its last LOAD segment
++              in flash, is at most 2 MiB of the 4 MB flash; the packed
++              console (the picoloco_web_<n> symbols) is part of it.
++  static RAM  The end of .bss, plus both scratch sections, is at most 400 KiB
++              of the 520 KiB SRAM. The runtime peak adds the stack and heap
++              high-water marks that GET /api/diag reports.
++  C++ flags   Every C++ file in compile_commands.json is built with
++              -fno-exceptions and -fno-rtti, each the last of its pair.
++  allocation  No PicoLoco object (one under .dir/src/) references operator
++              new or new[], a C allocator such as malloc or free, a
++              function that returns heap memory such as strdup or
++              asprintf, or one of Mongoose's heap helpers such as
++              mg_mprintf or mg_json_get_str: a reference to any of them
++              means PicoLoco code owns heap memory.
++  hang route  The bytes /api/debug/hang are in the ELF exactly when the build
++              type is Debug (AD-11).
++
++On success it prints four "check_firmware:" lines with what it measured.
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++import os
++import re
++import shlex
++import subprocess
++import sys
++from pathlib import Path
++
++XIP_BASE = 0x10000000
++XIP_END = 0x20000000
++SRAM_BASE = 0x20000000
++FLASH_BYTES = 4 * 1024 * 1024
++FLASH_BUDGET_BYTES = 2 * 1024 * 1024
++RAM_BUDGET_BYTES = 400 * 1024
++
++HANG_ROUTE = b"/api/debug/hang"
++CPP_SUFFIXES = (".cpp", ".cc", ".cxx")
++# CMake keeps each target's objects under <target>.dir/, mirroring the source
++# path: PicoLoco's own under .dir/src/, the SDK's under .dir/<its absolute
++# path>/, Mongoose's under .dir/third_party/ and the packed console's under
++# .dir/generated_web/.
++PICOLOCO_OBJECT_MARK = ".dir/src/"
++# Any operator new or new[], including the aligned and nothrow forms.
++NEW_SYMBOL = re.compile(r"^_Zn[wa]")
++# Mongoose's own buffers, connections, timers and TLS stay its business:
++# PicoLoco reaches them only through calls that reference none of these.
++ALLOCATORS = frozenset(
++    {
++        # The C allocators.
++        "malloc",
++        "calloc",
++        "realloc",
++        "_malloc_r",
++        "_calloc_r",
++        "_realloc_r",
++        "memalign",
++        "_memalign_r",
++        "aligned_alloc",
++        "posix_memalign",
++        "valloc",
++        "pvalloc",
++        "reallocarray",
++        "free",
++        "_free_r",
++        # Functions that return heap memory.
++        "strdup",
++        "strndup",
++        "_strdup_r",
++        "_strndup_r",
++        "asprintf",
++        "vasprintf",
++        "_asprintf_r",
++        "_vasprintf_r",
++        "getline",
++        "getdelim",
++        "open_memstream",
++        # Mongoose's heap helpers.
++        "mg_calloc",
++        "mg_free",
++        "mg_mprintf",
++        "mg_vmprintf",
++        "mg_strdup",
++        "mg_json_get_str",
++        "mg_json_get_b64",
++        "mg_json_get_hex",
++    }
++)
++# Of ALLOCATORS, those that release heap memory rather than allocate it.
++FREES = frozenset({"free", "_free_r", "mg_free"})
++WEB_SYMBOL = re.compile(r"^picoloco_web_[0-9]+$")
++STATIC_SYMBOLS = (
++    "end",
++    "__scratch_x_start__",
++    "__scratch_x_end__",
++    "__scratch_y_start__",
++    "__scratch_y_end__",
++)
++# LOAD <offset> <virtual address> <load address> <file size> ...
++HEX = r"0x[0-9a-fA-F]+"
++LOAD_SEGMENT = re.compile(rf"^\s*LOAD\s+{HEX}\s+{HEX}\s+({HEX})\s+({HEX})\b")
++
++
++class Violation(Exception):
++    """A budget the firmware breaks, or an input the check cannot use."""
++
++
++def run_tool(tool: str, *arguments: str) -> str:
++    try:
++        result = subprocess.run([tool, *arguments], capture_output=True, text=True, check=False)
++    except OSError as error:
++        raise Violation(f"cannot run {tool}: {error.strerror or error}") from error
++    if result.returncode != 0:
++        detail = result.stderr.strip() or f"exit status {result.returncode}"
++        raise Violation(f"{tool} {' '.join(arguments)} failed: {detail}")
++    return result.stdout
++
++
++def require_file(path: Path, what: str) -> None:
++    if not path.is_file():
++        raise Violation(f"the {what} {path} is missing")
++
++
++def image_end(program_headers: str, elf: Path) -> int:
++    """The end of the highest LOAD segment that loads into flash."""
++    end = None
++    for line in program_headers.splitlines():
++        match = LOAD_SEGMENT.match(line)
++        if match is None:
++            continue
++        load_address = int(match.group(1), 16)
++        file_size = int(match.group(2), 16)
++        if file_size > 0 and XIP_BASE <= load_address < XIP_END:
++            end = max(end or 0, load_address + file_size)
++    if end is None:
++        raise Violation(f"no LOAD segment of {elf} loads into flash")
++    return end
++
++
++def parse_symbols(listing: str) -> tuple[dict[str, int], int, int]:
++    """The addresses of the static-RAM symbols, and the packed console's size
++    and symbol count, from `nm --print-size`."""
++    addresses: dict[str, int] = {}
++    console_bytes = 0
++    console_symbols = 0
++    for line in listing.splitlines():
++        fields = line.split()
++        if len(fields) == 4 and WEB_SYMBOL.match(fields[3]):
++            console_bytes += int(fields[1], 16)
++            console_symbols += 1
++        elif len(fields) in (3, 4) and fields[-1] in STATIC_SYMBOLS:
++            addresses[fields[-1]] = int(fields[0], 16)
++    return addresses, console_bytes, console_symbols
++
++
++def static_ram_bytes(addresses: dict[str, int], elf: Path) -> int:
++    """chip_diagnostics.cpp's static_bytes: .data and .bss, up to `end`,
++    plus both scratch sections."""
++    for name in STATIC_SYMBOLS:
++        if name not in addresses:
++            raise Violation(f"no {name} symbol in {elf}")
++    return (
++        (addresses["end"] - SRAM_BASE)
++        + (addresses["__scratch_x_end__"] - addresses["__scratch_x_start__"])
++        + (addresses["__scratch_y_end__"] - addresses["__scratch_y_start__"])
++    )
++
++
++def check_cpp_flags(compile_commands: Path) -> int:
++    """The number of C++ files checked."""
++    require_file(compile_commands, "compile commands file")
++    try:
++        entries = json.loads(compile_commands.read_text(encoding="utf-8"))
++    except OSError as error:
++        raise Violation(f"cannot read {compile_commands}: {error.strerror or error}") from error
++    except ValueError as error:
++        raise Violation(f"{compile_commands} is not valid JSON: {error}") from error
++    if not isinstance(entries, list):
++        raise Violation(f"{compile_commands} is not a list of compile commands")
++    checked = 0
++    for entry in entries:
++        source = str(entry.get("file", "")) if isinstance(entry, dict) else ""
++        if not source.endswith(CPP_SUFFIXES):
++            continue
++        checked += 1
++        arguments = entry.get("arguments") or shlex.split(str(entry.get("command", "")))
++        for wanted, unwanted in (("-fno-exceptions", "-fexceptions"), ("-fno-rtti", "-frtti")):
++            last = None
++            for argument in arguments:
++                if argument in (wanted, unwanted):
++                    last = argument
++            if last is None:
++                raise Violation(f"{source} is built without {wanted}")
++            if last == unwanted:
++                raise Violation(f"{source} is built with {unwanted}, not {wanted}")
++    if checked == 0:
++        raise Violation(f"no C++ file in {compile_commands}")
++    return checked
++
++
++def check_allocation(nm: str, objects: list[str]) -> int:
++    """The number of PicoLoco objects checked."""
++    # $<TARGET_OBJECTS> gives paths such as picoloco.dir/./src/app/main.cpp.o.
++    normalized = [os.path.normpath(path).replace("\\", "/") for path in objects]
++    picoloco = [path for path in normalized if PICOLOCO_OBJECT_MARK in path]
++    if not picoloco:
++        raise Violation(f"no PicoLoco object (under {PICOLOCO_OBJECT_MARK}) among {len(objects)} objects")
++    for path in picoloco:
++        require_file(Path(path), "object")
++        for line in run_tool(nm, "-u", path).splitlines():
++            fields = line.split()
++            if not fields:
++                continue
++            symbol = fields[-1]
++            if NEW_SYMBOL.match(symbol) or symbol in ALLOCATORS:
++                does = "frees heap memory" if symbol in FREES else "can allocate"
++                raise Violation(f"{path} references {symbol}, which {does}")
++    return len(picoloco)
++
++
++def check_hang_route(image: bytes, build_type: str) -> bool:
++    """True when the route is in the image, as only a Debug build may have it."""
++    present = HANG_ROUTE in image
++    debug = build_type.lower() == "debug"
++    name = build_type or "unnamed"
++    if present and not debug:
++        raise Violation(f"the {name} build contains /api/debug/hang, which only a Debug build may")
++    if debug and not present:
++        raise Violation(f"the {name} build lacks /api/debug/hang, which a Debug build must have")
++    return present
++
++
++def percent(part: int, whole: int) -> str:
++    return f"{100 * part / whole:.1f}%"
++
++
++def check(args: argparse.Namespace) -> list[str]:
++    """The success lines; raises Violation at the first violation."""
++    elf = args.elf
++    require_file(elf, "ELF file")
++    end = image_end(run_tool(args.readelf, "--program-headers", "--wide", str(elf)), elf)
++    image_bytes = end - XIP_BASE
++    if image_bytes > FLASH_BUDGET_BYTES:
++        raise Violation(
++            f"the flash image is {image_bytes} bytes, ending at {end:#x}, "
++            f"over the 2 MiB budget of {FLASH_BUDGET_BYTES} bytes"
++        )
++    addresses, console_bytes, console_symbols = parse_symbols(run_tool(args.nm, "--print-size", str(elf)))
++    if console_symbols == 0:
++        raise Violation(f"no packed console symbol (picoloco_web_<n>) in {elf}")
++
++    ram_bytes = static_ram_bytes(addresses, elf)
++    if ram_bytes > RAM_BUDGET_BYTES:
++        raise Violation(
++            f"static RAM is {ram_bytes} bytes, over the 400 KiB budget of {RAM_BUDGET_BYTES} bytes"
++        )
++
++    cpp_files = check_cpp_flags(args.compile_commands)
++    picoloco_objects = check_allocation(args.nm, args.objects)
++
++    try:
++        image = elf.read_bytes()
++    except OSError as error:
++        raise Violation(f"cannot read {elf}: {error.strerror or error}") from error
++    route = (
++        f"present ({args.build_type})"
++        if check_hang_route(image, args.build_type)
++        else f"compiled out ({args.build_type or 'unnamed build type'})"
++    )
++
++    return [
++        f"flash image {image_bytes} bytes, {percent(image_bytes, FLASH_BUDGET_BYTES)} of the "
++        f"2 MiB budget ({FLASH_BUDGET_BYTES} bytes) and {percent(image_bytes, FLASH_BYTES)} of the "
++        f"4 MB flash; the packed console is {console_bytes} bytes of it "
++        f"({percent(console_bytes, image_bytes)})",
++        f"static RAM {ram_bytes} bytes, {percent(ram_bytes, RAM_BUDGET_BYTES)} of the 400 KiB "
++        f"budget ({RAM_BUDGET_BYTES} bytes); the runtime peak adds the stack and heap high-water "
++        f"marks that GET /api/diag reports",
++        f"{cpp_files} C++ files built with -fno-exceptions -fno-rtti, and {picoloco_objects} "
++        f"PicoLoco objects that reference no allocator",
++        f"hang route /api/debug/hang {route}",
++    ]
++
++
++def main(argv: list[str] | None = None) -> int:
++    parser = argparse.ArgumentParser(
++        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
++    )
++    parser.add_argument("--elf", type=Path, required=True, help="the linked firmware, picoloco.elf")
++    parser.add_argument("--readelf", required=True, help="the toolchain's readelf")
++    parser.add_argument("--nm", required=True, help="the toolchain's nm")
++    parser.add_argument(
++        "--compile-commands", type=Path, required=True, help="the build's compile_commands.json"
++    )
++    parser.add_argument(
++        "--build-type", required=True, help="the CMake build type, e.g. Release or Debug"
++    )
++    parser.add_argument(
++        "--objects",
++        nargs="*",
++        default=[],
++        metavar="OBJECT",
++        help="every object linked into the firmware; those under .dir/src/ are PicoLoco's",
++    )
++    args = parser.parse_args(argv)
++    try:
++        lines = check(args)
++    except Violation as violation:
++        print(f"check_firmware: {violation}", file=sys.stderr)
++        return 1
++    for line in lines:
++        print(f"check_firmware: {line}")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/tools/verify_pico.py b/tools/verify_pico.py
+new file mode 100644
+index 0000000..a27b086
+--- /dev/null
++++ b/tools/verify_pico.py
+@@ -0,0 +1,1388 @@
++#!/usr/bin/env python3
++"""Verify a PicoLoco Pico 2 W on the LAN (NFR-2, AD-3, AD-4, AD-8, AD-10, AD-11).
++
++Usage:
++  python3 tools/verify_pico.py soak [--host HOST] [--out DIR] [--hours 48]
++      [--read-every 2.5] [--diag-every 15] [--command-every 600]
++  python3 tools/verify_pico.py hang [--host HOST] [--out DIR] [--timeout 120]
++  python3 tools/verify_pico.py report DIR
++  python3 tools/verify_pico.py slots DUMP
++
++soak    The endurance run. It reads GET /api/state every --read-every
++        seconds, as an open console does, which keeps the Pico polling
++        Spotify; samples GET /api/diag every --diag-every seconds; and every
++        --command-every seconds (0: never), when the last state has a volume
++        it can set, posts POST /api/volume?percent=<that level>, which sounds
++        the same. It appends each sample to DIR/samples.jsonl as it goes, and
++        Ctrl-C ends it early. Then it writes DIR/report.json and
++        DIR/report.md, and prints report.md.
++hang    The watchdog check, on a Debug build. It reads GET /api/diag, posts
++        POST /api/debug/hang, then polls GET /api/diag every second until a
++        reply's uptime is below the time since the 202, for up to --timeout
++        seconds. It writes DIR/hang.json and prints a summary.
++report  Rebuilds DIR/report.json and DIR/report.md from DIR/samples.jsonl,
++        and prints report.md.
++slots   Decodes the two config sectors (AD-8) in DUMP, which
++        `picotool save -r 0x103FD000 0x103FF000 DUMP` saves from a Pico in
++        BOOTSEL mode, for the power-cut check: it prints each slot's state
++        and the newest valid record, never the refresh token, its length or
++        the generation, and writes no file.
++
++A soak is FAIL when the Pico rebooted (its uptime dropped, or advanced more
++than 30 s less than the wall clock), its peak RAM went over 400 KiB, its
++heap grew at one connection shape, or within one diagnostics sample two
++upstream requests overlapped or polls came faster than their schedule.
++Otherwise it is INCOMPLETE when it stopped early (Ctrl-C, no end line, or
++more than 1 ms short of the hours requested); saw no successful command,
++playback poll or device poll; went longer than a request kind's cap without
++a success of that kind, counting from the run's start to its end (renewals
++3900 s, playback and device polls 600 s each, commands three times
++--command-every, or 1800 s when it is 0); had more than 1% of its state
++reads fail; saw no successful diagnostics sample, or more than 600 s
++without one; or found no connection shape in both the second and the last
++quarter. Otherwise it is PASS. A hang is PASS when the Pico comes back with
++the reset reason "watchdog". soak, hang and report exit 0 only for PASS;
++slots exits 0 once it has decoded the dump.
++
++DIR defaults to build/verify_pico/<soak|hang>-<UTC YYYYmmddTHHMMSSZ>. Each
++request times out after 5 s, or 2 s while hang waits for the reboot. The
++files hold only what /api/state, /api/diag and the tool's own requests
++return, and none of them holds a credential. A slots DUMP does hold the
++refresh token in plain text: keep it private, and delete it after use.
++"""
++
++from __future__ import annotations
++
++import argparse
++import datetime
++import http.client
++import json
++import math
++import socket
++import struct
++import sys
++import time
++import zlib
++from pathlib import Path
++from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
++
++REPO_ROOT = Path(__file__).resolve().parent.parent
++DEFAULT_HOST = "picoloco.local"
++MDNS_NAME = "picoloco.local"
++
++REQUEST_TIMEOUT_S = 5.0
++REBOOT_POLL_TIMEOUT_S = 2.0
++HANG_POLL_INTERVAL_S = 1.0
++PROGRESS_EVERY_S = 300.0
++
++RAM_BUDGET_BYTES = 409_600  # AD-10: peak RAM within 400 KiB
++SRAM_BYTES = 532_480  # NFR-1: the RP2350's 520 KiB
++# Two MG_IO_SIZE steps, which a connection may keep after a larger reply.
++GROWTH_TOLERANCE_BYTES = 4_096
++REBOOT_SLACK_MS = 30_000
++PLAYBACK_DELAY_MS = 2_500  # core::Poller::kPollDelayMs
++DEVICES_DELAY_MS = 10_000  # core::Poller::kDevicesDelayMs
++MAX_DIAG_GAP_S = 600.0
++# The longest a request kind may go without a success, above the firmware's
++# cadence plus its retry backoff (at most 60 s). A renewal is due about every
++# 3300 s, 300 s before each 3600 s token expires (core::TokenManager), and
++# polls come every 2.5 s and 10 s while a reader reads.
++CAPS_S = {"playback": 600.0, "devices": 600.0, "renewal": 3_900.0}
++# Commands: three periods of --command-every, so two failed or skipped ones
++# in a row still pass; without the tool's commands, 1800 s.
++COMMAND_CAP_PERIODS = 3
++NO_COMMANDS_CAP_S = 1_800.0
++MAX_FAILED_READS_PERCENT = 1
++# A run ended this many ms or fewer before the hours requested still ran to
++# its end: its t is rounded to whole milliseconds.
++STOPPED_EARLY_SLACK_MS = 1
++
++# The A/B config store (AD-8), as `picotool save -r 0x103FD000 0x103FF000`
++# saves it: slot A (flash 0x3FD000), then slot B (0x3FE000).
++SLOTS_DUMP_BYTES = 8_192
++SLOT_BYTES = 4_096
++SLOT_NAMES = ("A", "B")
++# core::ConfigRecord: magic u32, layout version u16, token length u16,
++# sequence u32, generation (32 bytes), token (512 bytes), then the IEEE CRC-32
++# of the 556 bytes before it, little-endian.
++RECORD_MAGIC = 0x50434C43
++RECORD_LAYOUT_VERSION = 1
++RECORD_SIZE = 560
++RECORD_HEAD = struct.Struct("<IHHI")
++RECORD_CRC_OFFSET = 556
++TOKEN_CAPACITY = 512
++
++PASS = "PASS"
++FAIL = "FAIL"
++INCOMPLETE = "INCOMPLETE"
++
++KINDS = ("playback", "devices", "renewal", "command")
++KIND_LABELS = {
++    "playback": "playback poll (GET /v1/me/player)",
++    "devices": "device poll (GET /v1/me/player/devices)",
++    "renewal": "renewal (POST /api/token)",
++    "command": "command (PUT or POST /v1/…)",
++}
++MEMORY_FIELDS = ("static_bytes", "stack_high_water_bytes", "heap_high_water_bytes", "heap_in_use_bytes")
++
++Diag = Dict[str, Any]
++Sample = Tuple[float, Diag]
++Record = Dict[str, Any]
++
++
++class RequestError(Exception):
++    """A request that got no usable reply."""
++
++
++class UsageError(Exception):
++    """Something to fix before the tool can run."""
++
++
++# --- Analysis: pure functions over the samples --------------------------------
++
++
++def is_int(value: Any) -> bool:
++    return isinstance(value, int) and not isinstance(value, bool)
++
++
++def outcome_problem(outcome: Any) -> Optional[str]:
++    if not isinstance(outcome, dict):
++        return "an upstream outcome is not an object"
++    for field in ("at_ms", "duration_ms"):
++        if not is_int(outcome.get(field)):
++            return f"an upstream outcome has no integer {field}"
++    for field in ("method", "path"):
++        if not isinstance(outcome.get(field), str):
++            return f"an upstream outcome has no {field}"
++    if outcome.get("status") is not None and not is_int(outcome.get("status")):
++        return "an upstream outcome's status is not an integer"
++    if outcome.get("failure") is not None and not isinstance(outcome.get("failure"), str):
++        return "an upstream outcome's failure is not text"
++    return None
++
++
++def diag_problem(diag: Any) -> Optional[str]:
++    """Why a GET /api/diag reply cannot be analyzed, or None."""
++    if not isinstance(diag, dict):
++        return "the report is not an object"
++    if not is_int(diag.get("uptime_ms")):
++        return "the report has no integer uptime_ms"
++    if not isinstance(diag.get("reset_reason"), str):
++        return "the report has no reset_reason"
++    memory = diag.get("memory")
++    if not isinstance(memory, dict) or not all(is_int(memory.get(field)) for field in MEMORY_FIELDS):
++        return "the report has no complete memory object"
++    connections = diag.get("connections")
++    if not isinstance(connections, dict) or not all(
++        is_int(connections.get(field)) for field in ("inbound", "outbound")
++    ):
++        return "the report has no complete connections object"
++    upstream = diag.get("upstream")
++    if not isinstance(upstream, list):
++        return "the report has no upstream list"
++    for outcome in upstream:
++        problem = outcome_problem(outcome)
++        if problem is not None:
++            return problem
++    return None
++
++
++def outcome_kind(outcome: Dict[str, Any]) -> Optional[str]:
++    method, path = outcome["method"], outcome["path"]
++    if method == "GET" and path == "/v1/me/player":
++        return "playback"
++    if method == "GET" and path == "/v1/me/player/devices":
++        return "devices"
++    if method == "POST" and path == "/api/token":
++        return "renewal"
++    if method in ("PUT", "POST") and path.startswith("/v1/"):
++        return "command"
++    return None
++
++
++def succeeded(outcome: Dict[str, Any]) -> bool:
++    status = outcome.get("status")
++    return is_int(status) and 200 <= status < 300
++
++
++def unsuccessful(outcome: Dict[str, Any]) -> bool:
++    status = outcome.get("status")
++    return outcome.get("failure") is not None or (is_int(status) and status >= 400)
++
++
++def outcome_key(outcome: Dict[str, Any]) -> tuple:
++    return (
++        outcome["at_ms"],
++        outcome["method"],
++        outcome["path"],
++        outcome.get("status"),
++        outcome.get("failure"),
++        outcome["duration_ms"],
++    )
++
++
++def window_overlaps(outcomes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
++    """Outcomes sent before the one before them was recorded (AD-4)."""
++    found = []
++    for previous, outcome in zip(outcomes, outcomes[1:]):
++        sent_ms = outcome["at_ms"] - outcome["duration_ms"]
++        if sent_ms < previous["at_ms"]:
++            found.append(
++                {
++                    "method": outcome["method"],
++                    "path": outcome["path"],
++                    "sent_ms": sent_ms,
++                    "at_ms": outcome["at_ms"],
++                    "previous_method": previous["method"],
++                    "previous_path": previous["path"],
++                    "previous_at_ms": previous["at_ms"],
++                }
++            )
++    return found
++
++
++def window_pace(outcomes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
++    """The poll kinds of one window that came faster than their schedule
++    (AD-3): k polls need (k - 1) delays, and each command or unsuccessful
++    outcome may bring one forward."""
++    if not outcomes:
++        return []
++    first = outcomes[0]
++    span_ms = max(0, outcomes[-1]["at_ms"] - (first["at_ms"] - first["duration_ms"]))
++    allowance = sum(1 for outcome in outcomes if outcome_kind(outcome) == "command") + sum(
++        1 for outcome in outcomes if unsuccessful(outcome)
++    )
++    found = []
++    for kind, delay_ms in (("playback", PLAYBACK_DELAY_MS), ("devices", DEVICES_DELAY_MS)):
++        polls = sum(1 for outcome in outcomes if outcome_kind(outcome) == kind)
++        allowed = span_ms // delay_ms + 1 + allowance
++        if polls > allowed:
++            found.append(
++                {"kind": kind, "polls": polls, "allowed": allowed, "span_ms": span_ms, "allowance": allowance}
++            )
++    return found
++
++
++def find_reboots(samples: List[Sample]) -> Tuple[List[int], List[Dict[str, Any]]]:
++    """The boot of each sample, counting from 0, and the reboots. Taken in
++    file order, a sample shows a reboot when its uptime is below the previous
++    sample's, which never happens within a boot, however short the boot loop,
++    or advanced less than the wall clock, by more than 30 s, since then."""
++    boots: List[int] = []
++    reboots: List[Dict[str, Any]] = []
++    boot = 0
++    for index, (t, diag) in enumerate(samples):
++        if index > 0:
++            previous_t, previous = samples[index - 1]
++            expected_ms = previous["uptime_ms"] + (t - previous_t) * 1000
++            if diag["uptime_ms"] < previous["uptime_ms"] or diag["uptime_ms"] + REBOOT_SLACK_MS < expected_ms:
++                boot += 1
++                reboots.append(
++                    {
++                        "t": t,
++                        "uptime_ms": diag["uptime_ms"],
++                        "reset_reason": diag["reset_reason"],
++                        "previous_t": previous_t,
++                        "previous_uptime_ms": previous["uptime_ms"],
++                    }
++                )
++        boots.append(boot)
++    return boots, reboots
++
++
++def peak_ram(samples: List[Sample]) -> Optional[Dict[str, Any]]:
++    """The sample with the most static + stack high-water + heap high-water."""
++    peak = None
++    for t, diag in samples:
++        memory = diag["memory"]
++        total = memory["static_bytes"] + memory["stack_high_water_bytes"] + memory["heap_high_water_bytes"]
++        if peak is None or total > peak["peak_bytes"]:
++            peak = {
++                "peak_bytes": total,
++                "t": t,
++                "static_bytes": memory["static_bytes"],
++                "stack_high_water_bytes": memory["stack_high_water_bytes"],
++                "heap_high_water_bytes": memory["heap_high_water_bytes"],
++            }
++    return peak
++
++
++def heap_growth(samples: List[Sample]) -> Dict[str, Any]:
++    """The lowest heap in use at each (inbound, outbound) connection shape in
++    the second and the last quarter of the samples' time, and the heap
++    high-water mark at mid-run and at the end."""
++    growth: Dict[str, Any] = {
++        "tolerance_bytes": GROWTH_TOLERANCE_BYTES,
++        "shapes": [],
++        "max_growth_bytes": None,
++        "mid_run": None,
++        "end": None,
++    }
++    if not samples:
++        return growth
++    first_t, last_t = samples[0][0], samples[-1][0]
++    middle_t = first_t + (last_t - first_t) / 2
++    middle = [sample for sample in samples if sample[0] <= middle_t][-1]
++    for name, (t, diag) in (("mid_run", middle), ("end", samples[-1])):
++        growth[name] = {"t": t, "heap_high_water_bytes": diag["memory"]["heap_high_water_bytes"]}
++    if last_t <= first_t:
++        return growth
++    quarter = (last_t - first_t) / 4
++    lowest: Tuple[Dict[tuple, int], Dict[tuple, int]] = ({}, {})
++    for t, diag in samples:
++        index = min(3, int((t - first_t) / quarter))
++        if index not in (1, 3):
++            continue
++        shape = (diag["connections"]["inbound"], diag["connections"]["outbound"])
++        heap = diag["memory"]["heap_in_use_bytes"]
++        quarter_lowest = lowest[0 if index == 1 else 1]
++        quarter_lowest[shape] = min(quarter_lowest.get(shape, heap), heap)
++    second, last = lowest
++    for shape in sorted(set(second) & set(last)):
++        growth["shapes"].append(
++            {
++                "inbound": shape[0],
++                "outbound": shape[1],
++                "second_quarter_lowest_bytes": second[shape],
++                "last_quarter_lowest_bytes": last[shape],
++                "growth_bytes": last[shape] - second[shape],
++            }
++        )
++    if growth["shapes"]:
++        growth["max_growth_bytes"] = max(shape["growth_bytes"] for shape in growth["shapes"])
++    return growth
++
++
++def coverage_gaps(samples: List[Sample], boots: List[int]) -> List[Dict[str, Any]]:
++    """Windows that share none of the outcomes of the previous non-empty
++    window of the same boot, full or not: twenty or more requests came
++    between the two samples, so some may have gone unseen."""
++    gaps = []
++    previous: Optional[Tuple[int, float, set]] = None  # Boot, t and outcome keys.
++    for (t, diag), boot in zip(samples, boots):
++        keys = {outcome_key(outcome) for outcome in diag["upstream"]}
++        if previous is not None and previous[0] == boot and not keys & previous[2]:
++            gaps.append({"t": t, "previous_t": previous[1]})
++        if keys:
++            previous = (boot, t, keys)
++    return gaps
++
++
++def count_into(counts: Dict[str, int], name: str) -> None:
++    counts[name] = counts.get(name, 0) + 1
++
++
++def distinct_outcomes(samples: List[Sample], boots: List[int]) -> Iterator[Tuple[float, Diag, Dict[str, Any]]]:
++    """Each outcome once, from the first sample that holds it, as (that
++    sample's t, its report, the outcome). Within a boot, an outcome with
++    every field the same is the same outcome."""
++    seen = set()
++    for (t, diag), boot in zip(samples, boots):
++        for outcome in diag["upstream"]:
++            key = (boot,) + outcome_key(outcome)
++            if key not in seen:
++                seen.add(key)
++                yield t, diag, outcome
++
++
++def request_totals(samples: List[Sample], boots: List[int]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
++    """Each request kind's distinct outcomes, counted as succeeded or
++    unsuccessful, and the prototype observations they hold."""
++    totals: Dict[str, Any] = {kind: {"succeeded": 0, "unsuccessful": 0} for kind in KINDS}
++    totals["distinct_outcomes"] = 0
++    hosts: Dict[str, Any] = {
++        "accounts": {"answered": 0, "statuses": {}},
++        "api": {"answered": 0, "statuses": {}},
++    }
++    player: Dict[str, Any] = {"ok_200": 0, "unsuccessful": {}}
++    for _, _, outcome in distinct_outcomes(samples, boots):
++        totals["distinct_outcomes"] += 1
++        kind = outcome_kind(outcome)
++        if kind is not None:
++            if succeeded(outcome):
++                totals[kind]["succeeded"] += 1
++            elif unsuccessful(outcome):
++                totals[kind]["unsuccessful"] += 1
++        status = outcome.get("status")
++        host = "accounts" if kind == "renewal" else "api" if outcome["path"].startswith("/v1/") else None
++        if host is not None and status is not None:
++            hosts[host]["answered"] += 1
++            count_into(hosts[host]["statuses"], str(status))
++        if kind == "playback":
++            if status == 200:
++                player["ok_200"] += 1
++            elif unsuccessful(outcome):
++                count_into(player["unsuccessful"], outcome.get("failure") or f"http_{status}")
++    return totals, {"accounts": hosts["accounts"], "api": hosts["api"], "player": player}
++
++
++def success_times(samples: List[Sample], boots: List[int]) -> Dict[str, List[float]]:
++    """Each request kind's distinct successful outcomes, on the run's clock:
++    the t of the first sample that holds one, less how long before that
++    sample's uptime it was recorded."""
++    times: Dict[str, List[float]] = {kind: [] for kind in KINDS}
++    for t, diag, outcome in distinct_outcomes(samples, boots):
++        kind = outcome_kind(outcome)
++        if kind is not None and succeeded(outcome):
++            times[kind].append(t - (diag["uptime_ms"] - outcome["at_ms"]) / 1000)
++    return times
++
++
++def command_cap_s(command_every_s: float) -> float:
++    return COMMAND_CAP_PERIODS * command_every_s if command_every_s > 0 else NO_COMMANDS_CAP_S
++
++
++def longest_stretch(times: List[float], length_s: float) -> Dict[str, float]:
++    """The longest stretch between consecutive points of the run's start,
++    `times` clamped to the run, and its end; an earlier one on a tie."""
++    end_s = max(length_s, 0.0)
++    points = [0.0] + sorted(min(max(time, 0.0), end_s) for time in times) + [end_s]
++    start, stop = max(zip(points, points[1:]), key=lambda pair: pair[1] - pair[0])
++    return {"stretch_s": round(stop - start, 3), "from_t": round(start, 3), "to_t": round(stop, 3)}
++
++
++def continuity(times: Dict[str, List[float]], length_s: float, command_every_s: float) -> Dict[str, Any]:
++    """Each request kind's longest stretch without a success, against its cap."""
++    result: Dict[str, Any] = {}
++    for kind in KINDS:
++        cap_s = command_cap_s(command_every_s) if kind == "command" else CAPS_S[kind]
++        stretch = longest_stretch(times[kind], length_s)
++        result[kind] = dict(stretch, cap_s=cap_s, over_cap=stretch["stretch_s"] > cap_s)
++    return result
++
++
++def spotify_statuses(samples: List[Sample]) -> Dict[str, int]:
++    """How many samples showed each `spotify` status, in the order they first
++    appeared."""
++    counts: Dict[str, int] = {}
++    for _, diag in samples:
++        status = diag.get("spotify")
++        count_into(counts, status if isinstance(status, str) else "(none)")
++    return counts
++
++
++def failed_reads_percent(reads_ok: Any, reads_failed: Any) -> Optional[float]:
++    """The share of failed state reads, or None when it is unknown."""
++    if not (is_int(reads_ok) and is_int(reads_failed)) or reads_ok + reads_failed <= 0:
++        return None
++    return round(100 * reads_failed / (reads_ok + reads_failed), 3)
++
++
++def longest_gap(sample_times: List[float], length_s: float) -> float:
++    """The longest time without a successful sample, from the run's start
++    to its end."""
++    points = [0.0] + sample_times + [max(length_s, sample_times[-1] if sample_times else 0.0)]
++    return max(later - earlier for earlier, later in zip(points, points[1:]))
++
++
++def own_commands(records: List[Record]) -> Dict[str, int]:
++    commands = {"sent": 0, "accepted": 0, "refused": 0, "unanswered": 0, "skipped": 0}
++    for record in records:
++        command = record.get("command")
++        if not isinstance(command, dict):
++            continue
++        if "skipped" in command:
++            commands["skipped"] += 1
++            continue
++        commands["sent"] += 1
++        status = command.get("status")
++        if status == 202:
++            commands["accepted"] += 1
++        elif status is None:
++            commands["unanswered"] += 1
++        else:
++            commands["refused"] += 1
++    return commands
++
++
++def analyze(records: List[Record]) -> Dict[str, Any]:
++    """The soak report for the records of one samples.jsonl."""
++    run = next((record["run"] for record in records if isinstance(record.get("run"), dict)), None)
++    if run is None:
++        raise ValueError("no run line")
++    end = next((record["end"] for record in reversed(records) if isinstance(record.get("end"), dict)), None)
++    samples: List[Sample] = []
++    diag_failed = 0
++    last_t = 0.0
++    for record in records:
++        t = record.get("t")
++        if not isinstance(t, (int, float)) or isinstance(t, bool):
++            continue
++        last_t = max(last_t, float(t))
++        if "diag" in record and diag_problem(record["diag"]) is None:
++            samples.append((float(t), record["diag"]))
++        elif "diag" in record or "diag_error" in record:
++            diag_failed += 1
++    hours = float(run.get("hours") or 0)
++    length_s = float(end["t"]) if end is not None and isinstance(end.get("t"), (int, float)) else last_t
++    # t is rounded to whole milliseconds, so a run within one of the hours
++    # requested ran to its end.
++    short = round(hours * 3_600_000) - round(length_s * 1000) > STOPPED_EARLY_SLACK_MS
++    stopped_early = end is None or bool(end.get("stopped_early")) or short
++    reads_ok = end.get("reads_ok") if end is not None else None
++    reads_failed = end.get("reads_failed") if end is not None else None
++    reads_failed_percent = failed_reads_percent(reads_ok, reads_failed)
++
++    failures: List[str] = []
++    shortfalls: List[str] = []
++
++    boots, reboots = find_reboots(samples)
++    for reboot in reboots:
++        failures.append(
++            f"it rebooted before t={reboot['t']:.1f} s: uptime {reboot['uptime_ms']} ms, "
++            f"reset_reason {reboot['reset_reason']}"
++        )
++
++    ram = peak_ram(samples)
++    if ram is not None and ram["peak_bytes"] > RAM_BUDGET_BYTES:
++        failures.append(
++            f"peak RAM {ram['peak_bytes']} bytes at t={ram['t']:.1f} s is over the 400 KiB budget "
++            f"of {RAM_BUDGET_BYTES} bytes"
++        )
++
++    growth = heap_growth(samples)
++    for shape in growth["shapes"]:
++        if shape["growth_bytes"] > GROWTH_TOLERANCE_BYTES:
++            failures.append(
++                f"the heap keeps growing: at {shape['inbound']} inbound and {shape['outbound']} outbound "
++                f"connections, the lowest heap in use rose {shape['growth_bytes']} bytes from the second "
++                f"quarter to the last, over the {GROWTH_TOLERANCE_BYTES}-byte tolerance"
++            )
++
++    overlaps: List[Dict[str, Any]] = []
++    seen_overlaps = set()
++    pace: List[Dict[str, Any]] = []
++    for (t, diag), boot in zip(samples, boots):
++        for overlap in window_overlaps(diag["upstream"]):
++            key = (boot, overlap["at_ms"], overlap["sent_ms"], overlap["previous_at_ms"])
++            if key not in seen_overlaps:
++                seen_overlaps.add(key)
++                overlaps.append(dict(overlap, t=t))
++        for violation in window_pace(diag["upstream"]):
++            pace.append(dict(violation, t=t))
++    if overlaps:
++        first = overlaps[0]
++        failures.append(
++            f"overlapping upstream requests: {len(overlaps)}, the first in the sample at "
++            f"t={first['t']:.1f} s, where {first['method']} {first['path']} was sent at "
++            f"{first['sent_ms']} ms, before {first['previous_method']} {first['previous_path']} "
++            f"ended at {first['previous_at_ms']} ms"
++        )
++    if pace:
++        first = pace[0]
++        failures.append(
++            f"polls faster than the schedule in {len({violation['t'] for violation in pace})} sample(s), "
++            f"the first at t={first['t']:.1f} s: "
++            f"{first['polls']} {first['kind']} polls in {first['span_ms']} ms, where at most "
++            f"{first['allowed']} fit, {first['allowance']} of them brought forward"
++        )
++    gaps = coverage_gaps(samples, boots)
++    totals, prototype = request_totals(samples, boots)
++    prototype["mdns"] = run.get("mdns")
++    stretches = continuity(success_times(samples, boots), length_s, float(run.get("command_every") or 0))
++
++    if stopped_early:
++        shortfalls.append(f"it stopped after {length_s / 3600:.2f} h of the {hours:g} h requested")
++    for kind in ("command", "playback", "devices"):
++        if totals[kind]["succeeded"] == 0:
++            shortfalls.append(f"no successful {KIND_LABELS[kind]}")
++    for kind in KINDS:
++        stretch = stretches[kind]
++        if stretch["over_cap"]:
++            shortfalls.append(
++                f"{stretch['stretch_s']:.1f} s without a successful {KIND_LABELS[kind]}, from "
++                f"t={stretch['from_t']:.1f} s to t={stretch['to_t']:.1f} s, over its cap of "
++                f"{stretch['cap_s']:g} s"
++            )
++    # Judged in whole reads; without an end line the share is unknown.
++    if reads_failed_percent is not None and reads_failed * 100 > MAX_FAILED_READS_PERCENT * (reads_ok + reads_failed):
++        shortfalls.append(
++            f"{reads_failed} of {reads_ok + reads_failed} state reads failed ({reads_failed_percent:g}%), "
++            f"over {MAX_FAILED_READS_PERCENT}%"
++        )
++    if not samples:
++        shortfalls.append("no successful diag sample")
++    gap_s = longest_gap([t for t, _ in samples], length_s)
++    if gap_s > MAX_DIAG_GAP_S:
++        shortfalls.append(f"{gap_s:.1f} s without a successful diag sample, over {MAX_DIAG_GAP_S:g} s")
++    if not growth["shapes"]:
++        shortfalls.append("no connection shape in both the second and the last quarter, so growth is unmeasured")
++
++    verdict = FAIL if failures else INCOMPLETE if shortfalls else PASS
++    first_sample = None
++    if samples:
++        first_sample = {
++            "t": samples[0][0],
++            "uptime_ms": samples[0][1]["uptime_ms"],
++            "reset_reason": samples[0][1]["reset_reason"],
++        }
++    return {
++        "verdict": verdict,
++        "failures": failures,
++        "shortfalls": shortfalls,
++        "run": {
++            "host": run.get("host"),
++            "start": run.get("start"),
++            "hours_requested": hours,
++            "length_s": round(length_s, 3),
++            "ended": end is not None,
++            "stopped_early": stopped_early,
++            "read_every_s": run.get("read_every"),
++            "diag_every_s": run.get("diag_every"),
++            "command_every_s": run.get("command_every"),
++        },
++        "samples": {
++            "diag_ok": len(samples),
++            "diag_failed": diag_failed,
++            "reads_ok": reads_ok,
++            "reads_failed": reads_failed,
++            "reads_failed_percent": reads_failed_percent,
++            "longest_gap_s": round(gap_s, 3),
++            "first": first_sample,
++        },
++        "spotify_statuses": spotify_statuses(samples),
++        "own_commands": own_commands(records),
++        "reboots": reboots,
++        "ram": {
++            "peak": ram,
++            "budget_bytes": RAM_BUDGET_BYTES,
++            "sram_bytes": SRAM_BYTES,
++        },
++        "growth": growth,
++        "requests": totals,
++        "continuity": stretches,
++        "overlaps": overlaps,
++        "pace_violations": pace,
++        "coverage_gaps": gaps,
++        "prototype": prototype,
++    }
++
++
++def bullet_list(items: List[str], limit: int = 20) -> List[str]:
++    if not items:
++        return ["None."]
++    lines = [f"- {item}" for item in items[:limit]]
++    if len(items) > limit:
++        lines.append(f"- … and {len(items) - limit} more, in report.json.")
++    return lines
++
++
++def render_markdown(report: Dict[str, Any]) -> str:
++    """report.md: what report.json holds, for reading."""
++    run, samples, ram, growth = report["run"], report["samples"], report["ram"], report["growth"]
++    out = ["# PicoLoco soak report", "", f"**Verdict: {report['verdict']}**", ""]
++    out += ["## Failures", ""] + bullet_list(report["failures"]) + [""]
++    out += ["## Shortfalls", ""] + bullet_list(report["shortfalls"]) + [""]
++
++    ending = "stopped early" if run["stopped_early"] else "ran to the end"
++    if not run["ended"]:
++        ending = "stopped early: samples.jsonl has no end line, so it ends at its last sample"
++    commands = "no volume commands" if not run["command_every_s"] else f"a volume command every {run['command_every_s']:g} s"
++    out += [
++        "## Run",
++        "",
++        f"- Host: `{run['host']}`",
++        f"- Started: {run['start']} (UTC)",
++        f"- Length: {run['length_s'] / 3600:.2f} h ({run['length_s']:.1f} s) of the "
++        f"{run['hours_requested']:g} h requested; it {ending}.",
++        f"- Settings: state every {run['read_every_s']:g} s, diagnostics every "
++        f"{run['diag_every_s']:g} s, {commands}.",
++        "",
++    ]
++
++    def known(value: Any) -> str:
++        return "unknown" if value is None else str(value)
++
++    own = report["own_commands"]
++    reads_share = samples["reads_failed_percent"]
++    reads_share_text = "unknown" if reads_share is None else f"{reads_share:g}%"
++    out += [
++        "## Samples",
++        "",
++        "| | Successful | Failed |",
++        "| --- | ---: | ---: |",
++        f"| Diagnostics samples (`GET /api/diag`) | {samples['diag_ok']} | {samples['diag_failed']} |",
++        f"| State reads (`GET /api/state`) | {known(samples['reads_ok'])} | {known(samples['reads_failed'])} |",
++        "",
++        f"Share of failed state reads: {reads_share_text} (at most {MAX_FAILED_READS_PERCENT}%).",
++        "",
++        f"Longest time without a successful diagnostics sample: {samples['longest_gap_s']:.1f} s "
++        f"(at most {MAX_DIAG_GAP_S:g} s).",
++        "",
++        f"The tool's volume commands: {own['sent']} sent, {own['accepted']} accepted with `202`, "
++        f"{own['refused']} refused, {own['unanswered']} unanswered, and {own['skipped']} skipped "
++        "with the volume unavailable.",
++        "",
++    ]
++    if samples["first"] is not None:
++        first = samples["first"]
++        out += [
++            f"The first sample, at t={first['t']:.1f} s, showed an uptime of {first['uptime_ms']} ms "
++            f"and `reset_reason` `{first['reset_reason']}`.",
++            "",
++        ]
++
++    out += ["## Spotify status", "", "How many diagnostics samples showed each `spotify` status:", ""]
++    if report["spotify_statuses"]:
++        out += ["| Status | Samples |", "| --- | ---: |"]
++        out += [f"| `{status}` | {count} |" for status, count in report["spotify_statuses"].items()]
++    else:
++        out += ["No sample."]
++    out += [""]
++
++    out += ["## Reboots", ""]
++    if report["reboots"]:
++        out += ["| t (s) | Uptime (ms) | reset_reason |", "| ---: | ---: | --- |"]
++        out += [
++            f"| {reboot['t']:.1f} | {reboot['uptime_ms']} | `{reboot['reset_reason']}` |"
++            for reboot in report["reboots"]
++        ]
++    else:
++        out += ["None."]
++    out += [""]
++
++    out += ["## RAM", ""]
++    peak = ram["peak"]
++    if peak is None:
++        out += ["No sample.", ""]
++    else:
++        out += [
++            "| Peak | Static | Stack high-water | Heap high-water | Budget | SRAM |",
++            "| ---: | ---: | ---: | ---: | ---: | ---: |",
++            f"| {peak['peak_bytes']} | {peak['static_bytes']} | {peak['stack_high_water_bytes']} | "
++            f"{peak['heap_high_water_bytes']} | {ram['budget_bytes']} | {ram['sram_bytes']} |",
++            "",
++            f"In bytes. The peak, at t={peak['t']:.1f} s, is "
++            f"{100 * peak['peak_bytes'] / ram['budget_bytes']:.1f}% of the 400 KiB budget and "
++            f"{100 * peak['peak_bytes'] / ram['sram_bytes']:.1f}% of the 520 KiB SRAM.",
++            "",
++        ]
++
++    out += [
++        "## Heap growth",
++        "",
++        f"The lowest heap in use at each connection shape, in the second and the last quarter "
++        f"(at most {growth['tolerance_bytes']} bytes of growth):",
++        "",
++    ]
++    if growth["shapes"]:
++        out += [
++            "| Inbound | Outbound | Second quarter | Last quarter | Growth |",
++            "| ---: | ---: | ---: | ---: | ---: |",
++        ]
++        out += [
++            f"| {shape['inbound']} | {shape['outbound']} | {shape['second_quarter_lowest_bytes']} | "
++            f"{shape['last_quarter_lowest_bytes']} | {shape['growth_bytes']} |"
++            for shape in growth["shapes"]
++        ]
++    else:
++        out += ["No shape in both quarters."]
++    out += [""]
++    if growth["mid_run"] is not None:
++        out += [
++            f"Heap high-water mark: {growth['mid_run']['heap_high_water_bytes']} bytes at mid-run "
++            f"(t={growth['mid_run']['t']:.1f} s), {growth['end']['heap_high_water_bytes']} bytes at "
++            f"the end (t={growth['end']['t']:.1f} s).",
++            "",
++        ]
++
++    requests, stretches = report["requests"], report["continuity"]
++    out += [
++        "## Upstream requests",
++        "",
++        f"Distinct outcomes seen: {requests['distinct_outcomes']}.",
++        "",
++        "| Kind | Succeeded | Unsuccessful | Longest without a success | Cap |",
++        "| --- | ---: | ---: | --- | ---: |",
++    ]
++    for kind in KINDS:
++        stretch = stretches[kind]
++        over = ", over the cap" if stretch["over_cap"] else ""
++        out.append(
++            f"| {KIND_LABELS[kind]} | {requests[kind]['succeeded']} | {requests[kind]['unsuccessful']} | "
++            f"{stretch['stretch_s']:.1f} s, from t={stretch['from_t']:.1f} s to t={stretch['to_t']:.1f} s"
++            f"{over} | {stretch['cap_s']:g} s |"
++        )
++    out += [
++        "",
++        "Each stretch runs between the run's start, the successes and the run's end; a success from "
++        "before the run counts at its start.",
++        "",
++    ]
++
++    out += ["## Polling discipline", "", "Overlapping upstream requests:", ""]
++    out += bullet_list(
++        [
++            f"t={overlap['t']:.1f} s: {overlap['method']} {overlap['path']} sent at {overlap['sent_ms']} ms, "
++            f"before {overlap['previous_method']} {overlap['previous_path']} ended at "
++            f"{overlap['previous_at_ms']} ms"
++            for overlap in report["overlaps"]
++        ]
++    )
++    out += ["", "Polls faster than the schedule:", ""]
++    out += bullet_list(
++        [
++            f"t={violation['t']:.1f} s: {violation['polls']} {violation['kind']} polls in "
++            f"{violation['span_ms']} ms, at most {violation['allowed']} "
++            f"({violation['allowance']} brought forward)"
++            for violation in report["pace_violations"]
++        ]
++    )
++    out += [
++        "",
++        "Coverage gaps (a window that shares none of the outcomes of the previous non-empty window of "
++        "the same boot: twenty or more requests between two samples, so some may have gone unseen):",
++        "",
++    ]
++    out += bullet_list(
++        [f"between t={gap['previous_t']:.1f} s and t={gap['t']:.1f} s" for gap in report["coverage_gaps"]]
++    )
++    out += [""]
++
++    prototype = report["prototype"]
++
++    def statuses(host: Dict[str, Any]) -> str:
++        return ", ".join(f"{status} ×{count}" for status, count in sorted(host["statuses"].items()))
++
++    out += ["## Prototype observations", ""]
++    for name, host, what in (
++        ("accounts.spotify.com", prototype["accounts"], "renewals"),
++        ("api.spotify.com", prototype["api"], "requests to /v1/…"),
++    ):
++        if host["answered"]:
++            out.append(
++                f"- `{name}` answered {host['answered']} {what} with an HTTP status ({statuses(host)}). "
++                "AES-128-GCM is the only cipher the firmware offers, so each is a completed "
++                "AES-128-GCM TLS exchange."
++            )
++        else:
++            out.append(f"- `{name}`: no answer with an HTTP status was seen.")
++    player = prototype["player"]
++    unsuccessful_text = ", ".join(f"{name} ×{count}" for name, count in sorted(player["unsuccessful"].items()))
++    out.append(
++        f"- `GET /v1/me/player`: {player['ok_200']} × `200`, each a whole reply within "
++        f"`MG_MAX_RECV_SIZE` (20480 bytes); unsuccessful: {unsuccessful_text or 'none'}."
++    )
++    mdns = prototype.get("mdns")
++    if isinstance(mdns, dict) and mdns.get("addresses"):
++        out.append(f"- mDNS: `{mdns.get('name')}` resolved to {', '.join(mdns['addresses'])}.")
++    elif isinstance(mdns, dict):
++        out.append(f"- mDNS: `{mdns.get('name')}` did not resolve: {mdns.get('error')}.")
++    else:
++        out.append("- mDNS: no lookup was recorded.")
++    out.append("")
++    return "\n".join(out)
++
++
++def rebooted(uptime_ms: Any, since_accepted_ms: float) -> bool:
++    """Before a reboot the uptime always exceeds the time since the 202;
++    after the watchdog reset it is below it."""
++    return is_int(uptime_ms) and uptime_ms < since_accepted_ms
++
++
++def settable_volume(state: Any) -> Optional[int]:
++    """The level the last state shows, when the Pico can set it."""
++    volume = state.get("volume") if isinstance(state, dict) else None
++    if not isinstance(volume, dict) or volume.get("supported") is not True:
++        return None
++    percent = volume.get("percent")
++    return percent if is_int(percent) and 0 <= percent <= 100 else None
++
++
++def next_due(due: float, period: float, now: float) -> float:
++    """The next slot after `due` that is still ahead of `now`; missed ones
++    are skipped, not caught up."""
++    missed = max(0, math.floor((now - due) / period))
++    return due + period * (missed + 1)
++
++
++def slot_state(record: bytes) -> Tuple[str, Optional[int]]:
++    """The state of one slot from its first 560 bytes, read as
++    core::ConfigRecord's layout, and its sequence when the record is valid.
++    The state never holds the token, its length or the generation."""
++    if record == b"\xff" * RECORD_SIZE:
++        return "erased", None
++    magic, layout_version, token_length, sequence = RECORD_HEAD.unpack_from(record)
++    (crc,) = struct.unpack_from("<I", record, RECORD_CRC_OFFSET)
++    for broken, check in (
++        (magic != RECORD_MAGIC, "magic"),
++        (layout_version != RECORD_LAYOUT_VERSION, "layout version"),
++        (token_length > TOKEN_CAPACITY, "token length"),
++        (crc != zlib.crc32(record[:RECORD_CRC_OFFSET]), "CRC"),
++    ):
++        if broken:
++            return f"invalid ({check})", None
++    return f"valid, sequence {sequence}", sequence
++
++
++def decode_slots(dump: bytes) -> List[str]:
++    """Each slot's state, then the newest valid record, as the firmware
++    picks it: the highest sequence, and slot A on a tie."""
++    lines = []
++    newest: Optional[Tuple[str, int]] = None
++    for index, name in enumerate(SLOT_NAMES):
++        start = index * SLOT_BYTES
++        state, sequence = slot_state(dump[start : start + RECORD_SIZE])
++        lines.append(f"slot {name}: {state}")
++        if sequence is not None and (newest is None or sequence > newest[1]):
++            newest = (name, sequence)
++    lines.append("no valid record" if newest is None else f"newest valid record: slot {newest[0]}, sequence {newest[1]}")
++    return lines
++
++
++# --- I/O -------------------------------------------------------------------------
++
++
++def describe(error: BaseException) -> str:
++    text = str(error)
++    return f"{type(error).__name__}: {text}" if text else type(error).__name__
++
++
++def http_request(host: str, method: str, path: str, timeout: float) -> Tuple[int, bytes]:
++    """The status and body of one request, on its own connection."""
++    connection = None
++    try:
++        connection = http.client.HTTPConnection(host, timeout=timeout)
++        connection.request(method, path, body=b"" if method == "POST" else None)
++        response = connection.getresponse()
++        return response.status, response.read()
++    except (OSError, http.client.HTTPException) as error:
++        raise RequestError(describe(error)) from error
++    finally:
++        if connection is not None:
++            connection.close()
++
++
++def get_json(host: str, path: str, timeout: float) -> Dict[str, Any]:
++    status, body = http_request(host, "GET", path, timeout)
++    if status != 200:
++        raise RequestError(f"HTTP {status}")
++    try:
++        value = json.loads(body)
++    except ValueError as error:
++        raise RequestError("the reply is not JSON") from error
++    if not isinstance(value, dict) or value.get("v") != 1:
++        raise RequestError("the reply is not a version 1 report")
++    return value
++
++
++def error_code(status: int, body: bytes) -> str:
++    try:
++        code = json.loads(body)["error"]["code"]
++    except (ValueError, KeyError, TypeError):
++        code = None
++    return code if isinstance(code, str) else f"HTTP {status}"
++
++
++def lookup_ipv4(name: str) -> Dict[str, Any]:
++    try:
++        found = socket.getaddrinfo(name, None, socket.AF_INET, socket.SOCK_STREAM)
++    except OSError as error:
++        return {"name": name, "error": describe(error)}
++    return {"name": name, "addresses": sorted({str(entry[4][0]) for entry in found})}
++
++
++def utc_now() -> datetime.datetime:
++    return datetime.datetime.now(datetime.timezone.utc)
++
++
++def output_dir(out: Optional[Path], kind: str, filename: str) -> Path:
++    directory = out
++    if directory is None:
++        stamp = utc_now().strftime("%Y%m%dT%H%M%SZ")
++        directory = REPO_ROOT / "build" / "verify_pico" / f"{kind}-{stamp}"
++    if (directory / filename).exists():
++        raise UsageError(f"{directory / filename} already exists; choose another --out")
++    directory.mkdir(parents=True, exist_ok=True)
++    return directory
++
++
++def load_records(path: Path) -> List[Record]:
++    records = []
++    for line in path.read_text(encoding="utf-8").splitlines():
++        try:
++            record = json.loads(line)
++        except ValueError:
++            continue  # A line cut short when the run was killed mid-write.
++        if isinstance(record, dict):
++            records.append(record)
++    return records
++
++
++def write_reports(directory: Path, records: List[Record]) -> int:
++    try:
++        report = analyze(records)
++    except ValueError as error:
++        raise UsageError(f"{directory / 'samples.jsonl'} is not a soak's samples: {error}") from error
++    (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
++    markdown = render_markdown(report)
++    (directory / "report.md").write_text(markdown, encoding="utf-8")
++    print(markdown, end="")
++    return 0 if report["verdict"] == PASS else 1
++
++
++def soak_loop(args: argparse.Namespace, clock: Callable[[], float], write: Callable[[Record], None]) -> Record:
++    duration_s = args.hours * 3600
++    periods = {"read": args.read_every, "diag": args.diag_every, "command": args.command_every}
++    due = {"read": 0.0, "diag": 0.0}
++    if args.command_every > 0:
++        due["command"] = args.command_every
++    order = {"read": 0, "diag": 1, "command": 2}
++    reads = {"ok": 0, "failed": 0}
++    state: Optional[Dict[str, Any]] = None
++    diag_ok = diag_failed = 0
++    peak = 0
++    next_progress = PROGRESS_EVERY_S
++    stopped_early = False
++    try:
++        while True:
++            now = clock()
++            if now >= duration_s:
++                break
++            task = min(due, key=lambda name: (due[name], order[name]))
++            if due[task] > now:
++                time.sleep(min(due[task], duration_s) - now)
++                continue
++            if task == "read":
++                try:
++                    state = get_json(args.host, "/api/state", REQUEST_TIMEOUT_S)
++                    reads["ok"] += 1
++                except RequestError:
++                    reads["failed"] += 1
++            elif task == "diag":
++                try:
++                    diag = get_json(args.host, "/api/diag", REQUEST_TIMEOUT_S)
++                    t = round(clock(), 3)
++                    problem = diag_problem(diag)
++                    if problem is not None:
++                        raise RequestError(problem)
++                    write({"t": t, "diag": diag})
++                    diag_ok += 1
++                    memory = diag["memory"]
++                    peak = max(
++                        peak,
++                        memory["static_bytes"] + memory["stack_high_water_bytes"] + memory["heap_high_water_bytes"],
++                    )
++                except RequestError as error:
++                    t = round(clock(), 3)
++                    write({"t": t, "diag_error": str(error)})
++                    diag_failed += 1
++                    print(f"soak: t={t:.1f} s: GET /api/diag failed: {error}")
++            else:
++                level = settable_volume(state)
++                if level is None:
++                    write({"t": round(clock(), 3), "command": {"skipped": "volume unavailable"}})
++                else:
++                    status: Optional[int] = None
++                    error_text: Optional[str] = None
++                    try:
++                        status, body = http_request(
++                            args.host, "POST", f"/api/volume?percent={level}", REQUEST_TIMEOUT_S
++                        )
++                        if status != 202:
++                            error_text = error_code(status, body)
++                    except RequestError as error:
++                        error_text = str(error)
++                    t = round(clock(), 3)
++                    write({"t": t, "command": {"percent": level, "status": status, "error": error_text}})
++                    answer = "no answer" if status is None else str(status)
++                    detail = f" ({error_text})" if error_text else ""
++                    print(f"soak: t={t:.1f} s: POST /api/volume?percent={level}: {answer}{detail}")
++            due[task] = next_due(due[task], periods[task], clock())
++            if clock() >= next_progress:
++                next_progress = next_due(next_progress, PROGRESS_EVERY_S, clock())
++                print(
++                    f"soak: t={clock():.0f} s: {diag_ok} diagnostics samples ({diag_failed} failed), "
++                    f"{reads['ok']} state reads ({reads['failed']} failed), peak RAM {peak} bytes"
++                )
++    except KeyboardInterrupt:
++        stopped_early = True
++    return {
++        "t": round(clock(), 3),
++        "reads_ok": reads["ok"],
++        "reads_failed": reads["failed"],
++        "stopped_early": stopped_early,
++    }
++
++
++def run_soak(args: argparse.Namespace) -> int:
++    directory = output_dir(args.out, "soak", "samples.jsonl")
++    path = directory / "samples.jsonl"
++    mdns = lookup_ipv4(MDNS_NAME)
++    started = utc_now()
++    wall_start = time.time()
++    run = {
++        "host": args.host,
++        "hours": args.hours,
++        "read_every": args.read_every,
++        "diag_every": args.diag_every,
++        "command_every": args.command_every,
++        "start": started.strftime("%Y-%m-%dT%H:%M:%SZ"),
++        "mdns": mdns,
++    }
++    print(f"soak: {args.host} for {args.hours:g} h, writing {path}; Ctrl-C ends it early")
++    with path.open("x", encoding="utf-8") as samples:
++
++        def write(record: Record) -> None:
++            samples.write(json.dumps(record, separators=(",", ":")) + "\n")
++            samples.flush()
++
++        write({"run": run})
++        end = soak_loop(args, lambda: time.time() - wall_start, write)
++        write({"end": end})
++    print(f"soak: {'stopped early' if end['stopped_early'] else 'done'} at t={end['t']:.1f} s")
++    return write_reports(directory, load_records(path))
++
++
++def observe_hang(host: str, timeout_s: float, result: Dict[str, Any]) -> Tuple[str, str]:
++    """Fills `result` in and returns the verdict and its reason."""
++    try:
++        before = get_json(host, "/api/diag", REQUEST_TIMEOUT_S)
++    except RequestError as error:
++        return FAIL, f"the first GET /api/diag got no report: {error}"
++    result["before"] = {"uptime_ms": before.get("uptime_ms"), "reset_reason": before.get("reset_reason")}
++    try:
++        status, _ = http_request(host, "POST", "/api/debug/hang", REQUEST_TIMEOUT_S)
++    except RequestError as error:
++        return FAIL, f"POST /api/debug/hang got no answer: {error}"
++    accepted = time.monotonic()
++    result["hang_status"] = status
++    if status == 404:
++        return FAIL, (
++            "POST /api/debug/hang got 404, so this is not a Debug build: flash the pico2_w_debug "
++            "build, build/pico2_w_debug/picoloco.uf2, and run hang again"
++        )
++    if status != 202:
++        return FAIL, f"POST /api/debug/hang got {status}, not 202"
++    answering = None
++    while True:
++        poll_s = time.monotonic() - accepted
++        if poll_s > timeout_s:
++            break
++        try:
++            diag = get_json(host, "/api/diag", REBOOT_POLL_TIMEOUT_S)
++        except RequestError:
++            answering = False
++            if result["stopped_answering_s"] is None:
++                result["stopped_answering_s"] = round(poll_s, 1)
++        else:
++            answering = True
++            since_ms = (time.monotonic() - accepted) * 1000
++            if rebooted(diag.get("uptime_ms"), since_ms):
++                result["answered_again_s"] = round(since_ms / 1000, 1)
++                result["after"] = {"uptime_ms": diag.get("uptime_ms"), "reset_reason": diag.get("reset_reason")}
++                if diag.get("reset_reason") == "watchdog":
++                    return PASS, (
++                        f"the Pico reset and answered again {result['answered_again_s']:g} s after the 202, "
++                        "with reset_reason watchdog"
++                    )
++                return FAIL, f"the Pico came back with reset_reason {diag.get('reset_reason')}, not watchdog"
++        time.sleep(max(0.0, poll_s + HANG_POLL_INTERVAL_S - (time.monotonic() - accepted)))
++    if answering:
++        return FAIL, f"the Pico kept answering without rebooting for {timeout_s:g} s after the 202"
++    return FAIL, f"no reply came before the timeout of {timeout_s:g} s after the 202"
++
++
++def run_hang(args: argparse.Namespace) -> int:
++    directory = output_dir(args.out, "hang", "hang.json")
++    result: Dict[str, Any] = {
++        "host": args.host,
++        "start": utc_now().strftime("%Y-%m-%dT%H:%M:%SZ"),
++        "timeout_s": args.timeout,
++        "before": None,
++        "hang_status": None,
++        "stopped_answering_s": None,
++        "answered_again_s": None,
++        "after": None,
++    }
++    verdict, reason = observe_hang(args.host, args.timeout, result)
++    result["verdict"] = verdict
++    result["reason"] = reason
++    (directory / "hang.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
++
++    def state(name: str) -> str:
++        value = result[name]
++        if value is None:
++            return "none"
++        return f"uptime {value['uptime_ms']} ms, reset_reason {value['reset_reason']}"
++
++    def seconds(name: str) -> str:
++        return "never" if result[name] is None else f"{result[name]:g} s after the 202"
++
++    print(f"hang: {verdict}: {reason}")
++    print(f"hang: before: {state('before')}")
++    print(f"hang: stopped answering: {seconds('stopped_answering_s')}")
++    print(f"hang: answered again: {seconds('answered_again_s')}")
++    print(f"hang: after: {state('after')}")
++    print(f"hang: wrote {directory / 'hang.json'}")
++    return 0 if verdict == PASS else 1
++
++
++def run_report(args: argparse.Namespace) -> int:
++    path = args.dir / "samples.jsonl"
++    if not path.is_file():
++        raise UsageError(f"{path} is missing")
++    return write_reports(args.dir, load_records(path))
++
++
++def run_slots(args: argparse.Namespace) -> int:
++    save = f"save both slots with: picotool save -r 0x103FD000 0x103FF000 {args.dump}"
++    try:
++        dump = args.dump.read_bytes()
++    except OSError as error:
++        raise UsageError(f"cannot read {args.dump}: {error.strerror or error}; {save}") from error
++    if len(dump) != SLOTS_DUMP_BYTES:
++        raise UsageError(f"{args.dump} is {len(dump)} bytes, not the {SLOTS_DUMP_BYTES} of both slots; {save}")
++    for line in decode_slots(dump):
++        print(line)
++    print(
++        f"reminder: {args.dump} holds the refresh token in plain text: keep it private, and delete it "
++        "once you are done"
++    )
++    return 0
++
++
++def positive(text: str) -> float:
++    value = float(text)
++    if not value > 0 or math.isinf(value):
++        raise argparse.ArgumentTypeError(f"{text} is not a positive number")
++    return value
++
++
++def not_negative(text: str) -> float:
++    value = float(text)
++    if not value >= 0 or math.isinf(value):
++        raise argparse.ArgumentTypeError(f"{text} is not 0 or a positive number")
++    return value
++
++
++def build_parser() -> argparse.ArgumentParser:
++    parser = argparse.ArgumentParser(
++        prog="verify_pico.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
++    )
++    commands = parser.add_subparsers(dest="command", metavar="{soak,hang,report,slots}")
++    commands.required = True
++
++    def add_target(command: argparse.ArgumentParser, kind: str) -> None:
++        command.add_argument(
++            "--host", default=DEFAULT_HOST, help="the Pico's host name or IP address (default: %(default)s)"
++        )
++        command.add_argument(
++            "--out",
++            type=Path,
++            metavar="DIR",
++            help=f"where to write the files (default: build/verify_pico/{kind}-<UTC YYYYmmddTHHMMSSZ>)",
++        )
++
++    soak = commands.add_parser(
++        "soak",
++        help="the endurance run, with its RAM, growth, polling and continuity verdict",
++        description=(
++            "The endurance run, on the Release firmware. It reads GET /api/state every --read-every "
++            "seconds, which keeps the Pico polling Spotify, samples GET /api/diag every --diag-every "
++            "seconds, and every --command-every seconds, when the last state has a volume the Pico can "
++            "set, posts POST /api/volume?percent=<that level>, which sounds the same. It appends to "
++            "DIR/samples.jsonl as it goes; Ctrl-C ends it early. Then it writes DIR/report.json and "
++            "DIR/report.md, prints report.md, and exits 0 only for PASS. FAIL: a reboot (any drop in "
++            "uptime, or uptime 30 s behind the wall clock), peak RAM over 400 KiB, heap growth, or "
++            "overlapping or too-fast polls. INCOMPLETE: it stopped early; no successful command, "
++            "playback poll or device poll; a request kind without a success for longer than its cap "
++            "(renewals 3900 s, playback and device polls 600 s, commands 3 x --command-every, or "
++            "1800 s with 0); over 1% of the state reads failed; or too few diagnostics samples. For a "
++            "valid run, start it right after flashing; keep the host awake (e.g. caffeinate -i on "
++            "macOS) and run it where closing a window won't stop it (tmux, screen or nohup); keep "
++            "music playing on repeat on one output whose volume Spotify can set; and don't press "
++            "↻ Sync in a console: a Sync's polls leave no trace the pace check could allow for."
++        ),
++    )
++    add_target(soak, "soak")
++    soak.add_argument("--hours", type=positive, default=48.0, help="how long to run (default: %(default)g)")
++    soak.add_argument(
++        "--read-every", type=positive, default=2.5, metavar="S", help="seconds between state reads (default: %(default)g)"
++    )
++    soak.add_argument(
++        "--diag-every",
++        type=positive,
++        default=15.0,
++        metavar="S",
++        help="seconds between diagnostics samples (default: %(default)g)",
++    )
++    soak.add_argument(
++        "--command-every",
++        type=not_negative,
++        default=600.0,
++        metavar="S",
++        help="seconds between volume commands, 0 for none (default: %(default)g)",
++    )
++    soak.set_defaults(run=run_soak)
++
++    hang = commands.add_parser(
++        "hang",
++        help="the watchdog check, on a Debug build",
++        description=(
++            "The watchdog check, on a Debug build (the pico2_w_debug preset). It reads GET /api/diag, "
++            "posts POST /api/debug/hang, then polls GET /api/diag every second, each with a 2 s "
++            "timeout, until a reply's uptime is below the time since the 202. PASS when the Pico "
++            "comes back with reset_reason watchdog; FAIL on a 404 (not a Debug build), another reset "
++            "reason, no reboot or no reply before --timeout, or no first report. It writes "
++            "DIR/hang.json, prints a summary, and exits 0 only for PASS."
++        ),
++    )
++    add_target(hang, "hang")
++    hang.add_argument(
++        "--timeout",
++        type=positive,
++        default=120.0,
++        metavar="S",
++        help="seconds after the 202 to wait for the reboot (default: %(default)g)",
++    )
++    hang.set_defaults(run=run_hang)
++
++    report = commands.add_parser(
++        "report",
++        help="rebuild a soak's reports from its samples",
++        description=(
++            "Rebuilds DIR/report.json and DIR/report.md from DIR/samples.jsonl, prints report.md, and "
++            "exits 0 only for PASS. A run with no end line stopped early, at its last sample."
++        ),
++    )
++    report.add_argument("dir", type=Path, metavar="DIR", help="a soak's output directory")
++    report.set_defaults(run=run_report)
++
++    slots = commands.add_parser(
++        "slots",
++        help="decode the two config sectors of a dump, for the power-cut check",
++        description=(
++            "Decodes the A/B config store (AD-8) in DUMP, the 8192 bytes that "
++            "picotool save -r 0x103FD000 0x103FF000 DUMP saves from a Pico in BOOTSEL mode: slot A "
++            "(flash 0x3FD000) first, slot B (0x3FE000) at offset 4096. It reads the first 560 bytes "
++            "of each slot as core::ConfigRecord's layout and prints the slot's state (erased; "
++            "invalid, with the first failing check of magic, layout version, token length and CRC; "
++            "or valid, with its sequence), then the newest valid record, the highest sequence, or "
++            "that there is none. It never prints the refresh token, its length or the generation, "
++            "and writes no file. DUMP holds the refresh token in plain text: keep it private, and "
++            "delete it after use. It exits 0 once it has decoded, and 2 when DUMP is missing, "
++            "unreadable or not 8192 bytes."
++        ),
++    )
++    slots.add_argument(
++        "dump",
++        type=Path,
++        metavar="DUMP",
++        help="the 8192-byte dump of both slots, from picotool save -r 0x103FD000 0x103FF000 DUMP",
++    )
++    slots.set_defaults(run=run_slots)
++    return parser
++
++
++def main(argv: Optional[List[str]] = None) -> int:
++    args = build_parser().parse_args(argv)
++    try:
++        return args.run(args)
++    except UsageError as error:
++        print(f"verify_pico: {error}", file=sys.stderr)
++        return 2
++
++
++if __name__ == "__main__":
++    sys.exit(main())

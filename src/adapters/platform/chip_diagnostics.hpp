@@ -16,8 +16,8 @@ namespace picoloco::adapters::platform {
 // The RAM in use and the high-water marks since start_memory_marks().
 core::MemoryMarks memory_marks();
 
-// Why the chip last reset: "watchdog" after a timeout of a watchdog that
-// watchdog_enable() armed, "reboot" after any other watchdog reset, then
+// Why the chip last reset: "watchdog" after a timeout of the watchdog that
+// main() arms, "reboot" after any other watchdog reset, then
 // "run_pin", "debugger", "glitch", "brown_out" or "power_on", else
 // "unknown". Read it once at boot, before anything could arm the watchdog.
 std::string_view read_reset_reason();

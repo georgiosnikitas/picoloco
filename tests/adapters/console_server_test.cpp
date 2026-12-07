@@ -1,9 +1,12 @@
 // The console server over loopback: the packed assets generated from web/,
 // the connection cap, the transport, device and volume command endpoints, the
-// Sync endpoint, the diagnostics report, and end-to-end state reads,
-// commands, Syncs and reports through a real Poller, model, command queue and
-// dispatcher with a fake upstream sender behind the recording sender. The log
-// echoes to stdout, as a Debug build's does.
+// Sync endpoint, the diagnostics report, the Debug hang route, and end-to-end
+// state reads, commands, Syncs and reports through a real Poller, model,
+// command queue and dispatcher with a fake upstream sender behind the
+// recording sender. The log echoes to stdout, as a Debug build's does. This
+// file is also built with PICOLOCO_DEBUG_BUILD, as a Debug firmware is, and
+// there only its DebugHang tests run: a Debug build answers POST
+// /api/debug/hang, and any other build has no such route.
 
 #include "adapters/http/console_server.hpp"
 
@@ -86,6 +89,12 @@ class RawClient {
   void send(std::string_view text) {
     ASSERT_NE(connection_, nullptr);
     mg_send(connection_, text.data(), text.size());
+  }
+
+  // Closes once what was sent has gone out.
+  void close() {
+    ASSERT_NE(connection_, nullptr);
+    connection_->is_draining = 1;
   }
 
   std::string received;
@@ -1129,6 +1138,127 @@ TEST_F(ConsoleServerTest, OnlyGetAsksForTheReport) {
   }
   EXPECT_EQ(poller_.next_due(0), core::Poller::Due::kNone) << "nothing is due";
 }
+
+// --- Debug hang ------------------------------------------------------------------
+
+constexpr std::string_view kHangRequest =
+    "POST /api/debug/hang HTTP/1.1\r\nHost: picoloco.local\r\nContent-Length: 0\r\n\r\n";
+
+#ifdef PICOLOCO_DEBUG_BUILD
+
+// AD-11's watchdog check, in a Debug build: the query and the body are
+// ignored, and nothing but the hang changes.
+TEST_F(ConsoleServerTest, DebugHangAnswers202AndChangesNothingElse) {
+  list_devices({"device-a"});
+  poll_with(speaker(true, false));
+  ASSERT_EQ(poller_.next_due(1000), core::Poller::Due::kNone);
+  const std::uint32_t seq = model_.seq();
+  clock_.set(1000);
+  Response response(post("/api/debug/hang?id=device-a", R"({"kind":"next"})"));
+  expect_api_reply(response, 202, R"({"v":1})");
+  EXPECT_EQ(commands_.revision(), 0U) << "a hang queues nothing";
+  EXPECT_EQ(poller_.next_due(1000), core::Poller::Due::kNone) << "a hang is not a read";
+  EXPECT_EQ(model_.seq(), seq);
+}
+
+// The hang is requested once the connection that asked has closed, after its
+// answer, and then for good; the server itself carries on until main() hangs.
+TEST_F(ConsoleServerTest, DebugHangIsRequestedOnceItsConnectionClosesAndForGood) {
+  EXPECT_FALSE(server_.hang_requested());
+  RawClient& client = connect();
+  client.send(kHangRequest);
+  ASSERT_TRUE(poll_until([&] { return client.closed; }));
+  Response response(client.received);
+  expect_api_reply(response, 202, R"({"v":1})");
+  EXPECT_TRUE(server_.hang_requested());
+  EXPECT_EQ(server_.open_connections(), 0U);
+
+  Response state(get("/api/state"));
+  EXPECT_EQ(state.status(), 200);
+  EXPECT_TRUE(server_.hang_requested());
+}
+
+// The request was whole, so a client that drops before reading the answer
+// still gets its hang.
+TEST_F(ConsoleServerTest, DebugHangIsRequestedWhenTheClientDropsEarly) {
+  RawClient& client = connect();
+  ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 1; }));
+  client.send(kHangRequest);
+  client.close();
+  ASSERT_TRUE(poll_until([&] { return client.closed && server_.open_connections() == 0; }));
+  EXPECT_TRUE(server_.hang_requested());
+}
+
+// Not while the connection that asked is still open: the latch is on close,
+// once its answer has gone out.
+TEST_F(ConsoleServerTest, DebugHangIsNotRequestedWhileItsConnectionIsOpen) {
+  RawClient& client = connect();
+  ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 1; }));
+  client.send(kHangRequest);
+  ASSERT_TRUE(poll_until([&] { return server_.hang_requested(); }));
+  EXPECT_EQ(server_.open_connections(), 0U);
+}
+
+// Neither a request cut short in its head nor one cut short in its body asks
+// for anything; Mongoose hands the second over only as its connection closes.
+TEST_F(ConsoleServerTest, DebugHangPartialRequestsLeaveItFalse) {
+  for (const std::string_view partial :
+       {std::string_view("POST /api/debug/hang HTTP/1.1\r\nHost: picoloco.local\r\n"),
+        std::string_view("POST /api/debug/hang HTTP/1.1\r\nHost: picoloco.local\r\n"
+                         "Content-Length: 10\r\n\r\n{}")}) {
+    RawClient& client = connect();
+    ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 1; }));
+    client.send(partial);
+    client.close();
+    ASSERT_TRUE(poll_until([&] { return client.closed && server_.open_connections() == 0; }))
+        << partial;
+    EXPECT_FALSE(server_.hang_requested()) << partial;
+  }
+}
+
+// Only POST on exactly that path asks for the hang; anything else gets its
+// usual answer, the packed files' 404 for the rest of the path.
+TEST_F(ConsoleServerTest, DebugHangOnlyPostOnItsPathAsksForIt) {
+  for (const std::string_view method : {"GET", "PUT", "DELETE"}) {
+    Response response(request(method, "/api/debug/hang", "Content-Length: 0\r\n"));
+    ASSERT_TRUE(response.parsed()) << response.text();
+    EXPECT_EQ(response.status(), 404) << method;
+    EXPECT_EQ(response.header("Cache-Control"), "no-cache") << method;
+  }
+  for (const std::string_view target :
+       {"/api/debug/hang/x", "/api/debug/hang/", "/api/debug/hangs", "/api/debug", "/api/hang"}) {
+    Response response(post(target));
+    EXPECT_EQ(response.status(), 404) << target;
+  }
+  Response state(get("/api/state"));
+  EXPECT_EQ(state.status(), 200);
+  Response sync(post("/api/sync"));
+  expect_api_reply(sync, 202, kSynced);
+  Response diag(get("/api/diag"));
+  EXPECT_EQ(diag.status(), 200);
+  EXPECT_FALSE(server_.hang_requested());
+}
+
+#else
+
+// Any other build compiles the route out: the packed files' 404, and no hang.
+TEST_F(ConsoleServerTest, DebugHangIsNotInThisBuild) {
+  RawClient& client = connect();
+  client.send(kHangRequest);
+  ASSERT_TRUE(poll_until([&] { return client.closed; }));
+  Response response(client.received);
+  ASSERT_TRUE(response.parsed()) << response.text();
+  EXPECT_EQ(response.status(), 404);
+  EXPECT_EQ(response.header("Cache-Control"), "no-cache");
+  EXPECT_EQ(server_.open_connections(), 0U);
+  EXPECT_FALSE(server_.hang_requested());
+
+  Response state(get("/api/state"));
+  EXPECT_EQ(state.status(), 200) << "the server carries on";
+  EXPECT_FALSE(server_.hang_requested());
+}
+
+#endif
 
 constexpr std::string_view kPlayerTarget = "/v1/me/player?market=from_token&additional_types=track";
 constexpr std::string_view kDevicesTarget = "/v1/me/player/devices";

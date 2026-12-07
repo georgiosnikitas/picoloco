@@ -26,6 +26,7 @@
 #include "core/token_manager.hpp"
 #include "core/upstream_outcomes.hpp"
 #include "core/upstream_scheduler.hpp"
+#include "hardware/watchdog.h"
 #include "mongoose.h"
 #include "pico/stdlib.h"
 
@@ -37,6 +38,10 @@ namespace {
 // USB serial; and nothing hands them to the PicoLoco log, so they never reach
 // its RAM log either.
 static_assert(MG_ENABLE_POSIX_FS == 0, "Mongoose must not print to USB serial");
+// AD-10's buffer limits. Host builds of Mongoose ignore mongoose_config.h, so
+// only the firmware can show that it sees them.
+static_assert(MG_IO_SIZE == 2048, "Mongoose must grow its buffers 2048 bytes at a time");
+static_assert(MG_MAX_RECV_SIZE == 20480, "Mongoose must receive at most 20480 bytes at once");
 
 // Only a Debug build prints the log on USB serial; every build keeps it in RAM
 // for GET /api/diag (AD-12).
@@ -49,6 +54,8 @@ constexpr bool kLogEcho = false;
 constexpr std::uint64_t kStatusReportPeriodMs = 5000;
 constexpr std::uint64_t kTimeSyncPollPeriodMs = 1000;
 constexpr int kPollTimeoutMs = 10;
+// A main-loop pass that takes this long has hung (AD-11).
+constexpr std::uint32_t kWatchdogTimeoutMs = 8000;
 constexpr const char* kConsoleUrl = "http://0.0.0.0:80";
 
 const adapters::store::CompiledConfigStore compiled_config;
@@ -98,6 +105,17 @@ void report_status(void*) {
 
 void poll_time_sync(void*) { sntp.poll(wifi.ready()); }
 
+#ifdef PICOLOCO_DEBUG_BUILD
+// The Debug hang (AD-11): nothing feeds the watchdog any more, so it resets
+// the Pico about 8 s later. The empty asm is a side effect, which keeps the
+// compiler from dropping the loop.
+[[noreturn]] void hang_until_watchdog_reset() {
+  for (;;) {
+    __asm volatile("");
+  }
+}
+#endif
+
 }  // namespace
 }  // namespace picoloco::app
 
@@ -145,9 +163,20 @@ int main() {
   }
   mg_timer_add(&mgr, kStatusReportPeriodMs, MG_TIMER_REPEAT, report_status, nullptr);
   mg_timer_add(&mgr, kTimeSyncPollPeriodMs, MG_TIMER_REPEAT, poll_time_sync, nullptr);
+  // Armed last (AD-11): everything that blocks, the config write, USB stdio
+  // and the Wi-Fi chip's start, is done, and the loop only polls. It pauses
+  // while a debugger halts the core.
+  watchdog_enable(kWatchdogTimeoutMs, true);
   for (;;) {
+    // The only place that feeds it.
+    watchdog_update();
     mg_mgr_poll(&mgr, kPollTimeoutMs);
     // Saves and sends from the loop, never from a Mongoose callback.
     dispatcher.poll(wifi.ready() && sntp.time_sync().trusted());
+#ifdef PICOLOCO_DEBUG_BUILD
+    if (console.hang_requested()) {
+      hang_until_watchdog_reset();
+    }
+#endif
   }
 }

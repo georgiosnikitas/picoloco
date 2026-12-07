@@ -159,6 +159,17 @@ void ConsoleServer::answer(mg_connection* c, mg_http_message& request) {
   } else if (mg_strcmp(request.uri, mg_str("/api/diag")) == 0 &&
              mg_strcmp(request.method, mg_str("GET")) == 0) {
     diagnose(c);
+#ifdef PICOLOCO_DEBUG_BUILD
+  } else if (mg_strcmp(request.uri, mg_str("/api/debug/hang")) == 0 &&
+             mg_strcmp(request.method, mg_str("POST")) == 0) {
+    // AD-11's watchdog check: closed() records the request once the answer
+    // is out, and main() then hangs. A request that only arrives as its
+    // connection closes can never be answered, so it asks for nothing.
+    if (Slot* slot = slot_of(c); slot != nullptr && !c->is_closing) {
+      slot->hang = true;
+    }
+    mg_http_reply(c, kAccepted, kJsonHeaders, "{\"v\":1}");
+#endif
   } else {
     mg_http_serve_opts opts{};
     opts.root_dir = kWebRoot;
@@ -275,6 +286,7 @@ void ConsoleServer::closed(mg_connection* c) {
   }
   Slot* slot = c->is_accepted ? slot_of(c) : nullptr;
   if (slot != nullptr) {
+    hang_requested_ = hang_requested_ || slot->hang;
     *slot = Slot{};
   }
 }
