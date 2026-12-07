@@ -8,7 +8,7 @@
 export const THEME_STORAGE_KEY = "picoloco_catppuccin_theme";
 export const DEFAULT_THEME = "macchiato";
 
-// Each theme's name, as the pill shows it, and its toast.
+// Each theme's name, for the pill's aria-label, and its toast.
 export const THEME_COPY = Object.freeze({
   macchiato: Object.freeze({ name: "Macchiato", toast: "Catppuccin Macchiato" }),
   latte: Object.freeze({ name: "Latte", toast: "Catppuccin Latte" }),

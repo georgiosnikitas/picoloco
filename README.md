@@ -595,9 +595,9 @@ of output that is still waiting never changes it.
 
 The theme button, or `T`, switches between two Catppuccin themes: Macchiato,
 which is dark and the default, and Latte, which is light. The button shows a
-moon and `Macchiato`, or a sun and `Latte`, and the message at the bottom of
-the page names the theme it switched to, `Catppuccin Macchiato` or
-`Catppuccin Latte`. The browser remembers Latte for the address the console
+moon in Macchiato or a sun in Latte, beside its `T` key, and the message at
+the bottom of the page names the theme it switched to, `Catppuccin Macchiato`
+or `Catppuccin Latte`. The browser remembers Latte for the address the console
 was opened at, so `http://picoloco.local/` and `http://<a.b.c.d>/` each keep
 their own choice, and a reload opens straight in it; a browser that blocks
 storage starts in Macchiato on every load. The theme is only in the browser,

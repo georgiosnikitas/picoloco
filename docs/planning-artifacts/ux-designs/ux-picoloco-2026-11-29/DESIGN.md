@@ -265,7 +265,7 @@ Dropped because the mockup never uses them: `surface0`, `overlay2`, `blue`.
 
 ## Typography
 
-System stacks only: a sans stack for everything and a mono stack for numbers, keycaps, the mDNS address and diagnostics. Mono numbers use tabular figures so time and volume don't jitter.
+System stacks only: a sans stack for everything and a mono stack for numbers, keycaps and diagnostics. Mono numbers use tabular figures so time and volume don't jitter.
 
 The track title is the only heading (`h1`): `track-title`, 20px (23px at ≥840px), weight 800, slightly tight tracking, single line with ellipsis. The artist sits below in `track-artist`. Labels are short, bold and small (`label`, 12px). Nothing is all-caps except keycap glyphs.
 
@@ -302,7 +302,7 @@ Rounded, never sharp, tightening as elements get smaller: chassis 22–24px → 
 
 ## Components
 
-- **Header** — brand mark (mauve ring, green dot), `PicoLoco` wordmark, theme pill (moon/sun icon, `Macchiato`/`Latte`, `T` keycap). No address badge: the browser already shows the address, and the Diagnostics drawer names it.
+- **Header** — brand mark (mauve ring, green dot), `PicoLoco` wordmark, theme pill (moon/sun icon, `T` keycap). The pill shows no theme name: the icon says which theme is on, and the toast names it on a switch. No address badge: the browser already shows the address, and the Diagnostics drawer names it.
 - **Status LED** — 8px dot before the Now Playing stage's status label. Green pulsing = playing/connected; peach steady = paused/pending; red steady = error, unreachable or authorization expired (persists while the condition lasts); off (`surface2`) = idle device.
 - **Now Playing stage** — status LED and status label (`Now Playing` green / `Paused` peach), active-output pill (teal, speaker icon, device name or `No Active Device`), sleeve with artwork, vinyl that slides out and spins while playing and tucks in when paused, a 5-bar visualizer, and title + artist.
 - **Fallback artwork** — generated SVG cover in the current theme's palette (four designs from the mockup: heptagram, tuning fork, peaks, oscilloscope), picked deterministically from the track so the same song always gets the same cover. Used when there is no artwork URL or the image fails; it also feeds the ambient backdrop.

@@ -5709,8 +5709,7 @@ test("the header comes first in main after the screws: the brand and the theme p
         '<circle [^>]*></circle>',
         '<path [^>]*></path>',
         "</svg>",
-        '<span class="theme-name theme-name-macchiato">Macchiato</span>',
-        '<span class="theme-name theme-name-latte">Latte</span>',
+        // No theme name between the icon and the keycap: the icon shows it.
         '<span class="keycap-hint">T</span>',
         "</button>",
       ].join("\\s*"),

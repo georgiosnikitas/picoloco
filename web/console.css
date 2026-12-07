@@ -454,8 +454,6 @@ body {
   padding: 6px 12px;
   min-height: 36px;
   font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 700;
   cursor: pointer;
   box-shadow: var(--control-shadow);
   transition: transform var(--motion-press) var(--ease-tactile), border-color var(--motion-hover) ease, background var(--motion-hover) ease;
@@ -483,17 +481,15 @@ body {
   flex-shrink: 0;
 }
 
-/* Both icons and both names are in the markup; each theme shows its own:
-   the moon and Macchiato, or the sun and Latte. */
+/* Both icons are in the markup; each theme shows its own: the moon in
+   Macchiato, the sun in Latte. The pill shows no theme name: its aria-label
+   gives it, and the toast says it on a switch. */
 .theme-icon-sun,
-.theme-name-latte,
-:root[data-theme="latte"] .theme-icon-moon,
-:root[data-theme="latte"] .theme-name-macchiato {
+:root[data-theme="latte"] .theme-icon-moon {
   display: none;
 }
 
-:root[data-theme="latte"] .theme-icon-sun,
-:root[data-theme="latte"] .theme-name-latte {
+:root[data-theme="latte"] .theme-icon-sun {
   display: inline;
 }
 
