@@ -2068,6 +2068,67 @@ test("a snapshot that shows the command failed reports its message", async () =>
   assert.deepEqual(toast(el), { text, led: "led led-red", visible: true });
 });
 
+const REJECTED = { code: "UPSTREAM_REJECTED", message: "Spotify didn't accept it." };
+
+test("a second Play/Pause press while its first is unconfirmed sends the opposite command", async () => {
+  // Spotify shows a pause seconds after it acts on it; another pause in that
+  // window would be refused, so each press undoes the pending one.
+  const { el, env } = await accepted("btnPlayPause", 1);
+  env.repliesTo("/api/play").push(accepts(2));
+  el.btnPlayPause.click();
+  await flush();
+  env.repliesTo("/api/pause").push(accepts(3));
+  el.btnPlayPause.click();
+  await flush();
+  assert.deepEqual(
+    commandRequests(env).map((request) => request.url),
+    ["/api/pause", "/api/play", "/api/pause"],
+  );
+  assert.equal(el.btnPlayPause.getAttribute("aria-label"), "Pause", "the face still follows the confirmed status");
+});
+
+test("a pause Spotify rejects is confirmed once the state shows paused, without a note", async () => {
+  const { el, env } = await accepted("btnPlayPause", 1);
+  // Refused, as a pause of a paused player is, while the snapshot still
+  // shows playing: it keeps waiting.
+  env.replies.push(answers(withCommand({}, 1, "pause", "failed", REJECTED)));
+  await fire(env, 0);
+  assert.deepEqual(busy(el), ["btnPlayPause"]);
+  assert.equal(note(el), null);
+  env.replies.push(answers(withCommand({ status: "paused" }, 1, "pause", "failed", REJECTED)));
+  await nextPoll(env);
+  assert.deepEqual(busy(el), []);
+  assert.deepEqual(toast(el), { text: "Paused", led: "led led-green", visible: true });
+  assert.equal(note(el), null);
+});
+
+test("a rejected play whose state never shows fails at the deadline with the refusal", async () => {
+  const { el, env } = await accepted("btnPlayPause", 1, snapshot({ status: "paused" }));
+  env.replies.push(answers(withCommand({ status: "paused" }, 1, "play", "failed", REJECTED)));
+  await fire(env, 0);
+  assert.deepEqual(busy(el), ["btnPlayPause"]);
+  await fire(env, UNCONFIRMED_MS);
+  const text = "Play didn't go through — Spotify didn't accept it.";
+  assert.deepEqual(busy(el), []);
+  assert.equal(note(el), text);
+  assert.deepEqual(toast(el), { text, led: "led led-red", visible: true });
+});
+
+test("other failures still fail at once: a rejected Next, or a pause on a restricted device", async () => {
+  const next = await accepted("btnNext", 4);
+  next.env.replies.push(answers(withCommand({}, 4, "next", "failed", REJECTED)));
+  await fire(next.env, 0);
+  assert.deepEqual(busy(next.el), []);
+  assert.equal(note(next.el), "Next didn't go through — Spotify didn't accept it.");
+
+  const pause = await accepted("btnPlayPause", 4);
+  const restricted = { code: "RESTRICTED_DEVICE", message: RESTRICTED };
+  pause.env.replies.push(answers(withCommand({}, 4, "pause", "failed", restricted)));
+  await fire(pause.env, 0);
+  assert.deepEqual(busy(pause.el), []);
+  assert.equal(note(pause.el), `Pause didn't go through — ${RESTRICTED}`);
+});
+
 test("a higher command ID supersedes the pending one with no toast and no note", async () => {
   const { el, env } = await accepted("btnNext", 4);
   env.replies.push(answers(withCommand({}, 5, "pause", "queued")));

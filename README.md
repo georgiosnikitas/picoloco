@@ -693,20 +693,24 @@ Spotify…` after 3 seconds; after 10 seconds it gives up and shows a failure
 note under the controls, such as `Next didn't go through — Spotify didn't
 confirm it.` A command the Pico refuses or Spotify rejects shows the note at
 once with the reason, for example `Previous didn't go through — Spotify won't
-let PicoLoco control this device.` The note stays after the message at the
+let PicoLoco control this device.` The exception is a play or pause that
+Spotify rejects: Spotify refuses to pause a paused player or resume a playing
+one, so the console keeps waiting for the state it asked for, confirms the
+press once a poll shows that state, and shows Spotify's refusal only if it
+never does, after 10 seconds. The note stays after the message at the
 bottom has gone, until this console's next confirmed command. A press while
 another is pending replaces it on that console, so the newest press wins, but
-a command the Pico has already sent to Spotify still finishes.
+a command the Pico has already sent to Spotify still finishes. Spotify shows
+a pause a few seconds after it acts on it, so Play/Pause pressed again while
+its play or pause is still pending sends the opposite command: the second
+press undoes the first rather than repeating it.
 
 The console judges a command by what later polls show, so it can be wrong.
 It never confirms Next or Previous on a podcast episode, which the state
 shows without a track, nor a Previous that restarts a track it was less than
 about 2 seconds into; both end in the failure note even when Spotify did as
 asked. A change made elsewhere at the same moment, such as a track ending
-just after Next, can confirm a command that changed nothing. And pressing
-Play/Pause again before the first press is confirmed sends the same command
-twice, which Spotify may refuse, so the note can say `Pause didn't go
-through` while the music is paused.
+just after Next, can confirm a command that changed nothing.
 
 Below the controls, the Volume card shows the active output's volume, such
 as `74%`, or `Muted` at 0, with a mute key and a fader. Drag the fader, or

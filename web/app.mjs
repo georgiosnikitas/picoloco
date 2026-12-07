@@ -637,6 +637,11 @@ export function createConsole(doc, env) {
       case "failed":
         fail(outcome.message);
         break;
+      case "rejected":
+        // Spotify refused a play or pause; the state it asked for may still
+        // show, so the deadline reports the refusal only if it never does.
+        pending.rejection = outcome.message;
+        break;
       case "superseded":
         clearPending();
         break;
@@ -652,7 +657,7 @@ export function createConsole(doc, env) {
     if (key.disabled) {
       return;
     }
-    const kind = name === "playPause" ? playPauseKind(snapshot) : name;
+    const kind = name === "playPause" ? playPauseKind(snapshot, pending?.kind ?? null) : name;
     const now = env.now();
     clearPending();
     presses += 1;
@@ -665,6 +670,7 @@ export function createConsole(doc, env) {
       token,
       pressedAt: now,
       baseline: baselineOf(snapshot, now - receivedAt),
+      rejection: null,
       timers: [],
     };
     key.setAttribute("aria-busy", "true");
@@ -677,7 +683,7 @@ export function createConsole(doc, env) {
       }, STILL_WAITING_MS),
       env.setTimeout(() => {
         if (isCurrent()) {
-          fail(TRANSPORT_COPY.unconfirmed);
+          fail(pending.rejection ?? TRANSPORT_COPY.unconfirmed);
         }
       }, UNCONFIRMED_MS),
     );

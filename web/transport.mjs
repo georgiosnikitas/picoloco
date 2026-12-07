@@ -63,8 +63,18 @@ export function eligibility(snapshot) {
   }
 }
 
-// What Play/Pause sends: pause while playing, else play.
-export function playPauseKind(snapshot) {
+// What Play/Pause sends: the opposite of a play or pause that is still
+// waiting to be confirmed, else pause while playing and play otherwise.
+// Spotify shows a pause seconds after it acts on it, so in that window a
+// second press must not send the same command again: Spotify refuses to
+// pause a paused player.
+export function playPauseKind(snapshot, pendingKind = null) {
+  if (pendingKind === "pause") {
+    return "play";
+  }
+  if (pendingKind === "play") {
+    return "pause";
+  }
   return snapshot?.status === "playing" ? "pause" : "play";
 }
 
@@ -112,10 +122,16 @@ function messageOf(error) {
   return typeof error?.message === "string" && error.message !== "" ? error.message : null;
 }
 
+// The kinds whose refusal can still leave the state they asked for: Spotify
+// refuses to pause a paused player and to resume a playing one.
+const SETTLED_BY_STATE = new Set(["play", "pause"]);
+
 // What `snapshot` means for `pending`, a command the Pico accepted with
 // `pending.id`, checked in this order: "confirmed" when it is done and the
-// change shows; "failed", with the command's message; "superseded" when a
-// newer command took its class; else "waiting".
+// change shows; for a play or pause that Spotify refused, "confirmed" when the
+// state it asked for shows anyway, else "rejected", with the command's message,
+// which waits for that state until the deadline; "failed", with the command's
+// message; "superseded" when a newer command took its class; else "waiting".
 export function outcomeOf(snapshot, pending) {
   const command = snapshot?.commands?.transport;
   if (pending.id === null || !Number.isInteger(command?.id)) {
@@ -125,7 +141,11 @@ export function outcomeOf(snapshot, pending) {
     return { kind: "confirmed" };
   }
   if (command.id === pending.id && command.state === "failed") {
-    return { kind: "failed", message: messageOf(command.error) ?? TRANSPORT_COPY.unconfirmed };
+    const message = messageOf(command.error) ?? TRANSPORT_COPY.unconfirmed;
+    if (SETTLED_BY_STATE.has(pending.kind) && command.error?.code === "UPSTREAM_REJECTED") {
+      return showsChange(snapshot, pending) ? { kind: "confirmed" } : { kind: "rejected", message };
+    }
+    return { kind: "failed", message };
   }
   if (command.id > pending.id) {
     return { kind: "superseded" };
