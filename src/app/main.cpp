@@ -155,11 +155,15 @@ int main() {
                                                          upstream_outcomes, diag_source);
 
   mg_mgr_init(&mgr);
-  if (!console.start(picoloco_web_files, kConsoleUrl)) {
-    usb_log.write(LogLevel::kError, "console listen failed");
-  }
+  // Wi-Fi first: its mg_tcpip_init() sets the per-connection state size of
+  // Mongoose's built-in TCP/IP stack, so a connection created before it, such
+  // as the console's listener, would lack that state, and mg_mgr_poll() would
+  // read the next heap block (the Wi-Fi transmit buffer) as it and crash.
   if (config_store.config().has_wifi_credentials()) {
     wifi.start(config_store.config());
+  }
+  if (!console.start(picoloco_web_files, kConsoleUrl)) {
+    usb_log.write(LogLevel::kError, "console listen failed");
   }
   mg_timer_add(&mgr, kStatusReportPeriodMs, MG_TIMER_REPEAT, report_status, nullptr);
   mg_timer_add(&mgr, kTimeSyncPollPeriodMs, MG_TIMER_REPEAT, poll_time_sync, nullptr);
