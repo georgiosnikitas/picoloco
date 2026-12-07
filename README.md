@@ -1116,6 +1116,97 @@ path.
 
 ## License
 
-The firmware links [Mongoose](third_party/mongoose/), which is licensed under
-GPLv2 (see `third_party/mongoose/LICENSE`), so firmware binaries are
-GPLv2-encumbered.
+PicoLoco's own code is licensed under the MIT License in [`LICENSE`](LICENSE).
+That license does not cover the files that come from other projects, which
+keep their own terms: Mongoose, in
+[`third_party/mongoose/`](third_party/mongoose/); `pico_sdk_import.cmake`, an
+unmodified copy of the Raspberry Pi Pico SDK's file, under the BSD-3-Clause
+notice it carries; and the CA root certificates in `certs/roots.pem`.
+
+The firmware is not MIT-only. It links Mongoose 7.24, by Sergey Lyubka and
+Cesanta Software Limited. Mongoose is dual-licensed under the GNU General
+Public License version 2 only or a commercial license from Cesanta, and
+PicoLoco uses it under GPLv2. Every firmware binary built from this
+repository is therefore **GPLv2-encumbered**. That covers Release and Debug
+builds, and a `.uf2`, `.elf`, `.bin` or `.hex` file as well as a Pico flashed
+with one. Such a binary may be distributed only under the terms of
+[GPLv2](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html), unless the
+distributor holds a commercial Mongoose license. GPLv2 asks a distributor to
+give recipients a copy of the GPLv2, to pass on the license notices and to
+make the complete corresponding source code available.
+
+Mongoose's copyright and license notice is
+[`third_party/mongoose/LICENSE`](third_party/mongoose/LICENSE), repeated at
+the top of `mongoose.c` and `mongoose.h`. That notice belongs to Mongoose's
+authors, not to PicoLoco, and the MIT License does not cover Mongoose. It
+stays unmodified, separate from PicoLoco's MIT statement, and the SHA-256
+table in [`third_party/mongoose/README.md`](third_party/mongoose/README.md)
+pins the three vendored files.
+
+A firmware binary also contains other parts, each under its own terms:
+
+- the code that Mongoose bundles for its TLS, from BearSSL by Thomas Pornin
+  and from P256-Cortex-M4 by Emil Lenngren and Shortcut Labs AB, both under
+  the MIT license, with their notices inside `mongoose.c`;
+- parts of the Raspberry Pi Pico SDK: the SDK's own code, under BSD-3-Clause
+  (`LICENSE.TXT` in the SDK); TinyUSB, under MIT (`lib/tinyusb/LICENSE`); the
+  CYW43 Wi-Fi driver, whose license (`lib/cyw43-driver/LICENSE.RP`) allows
+  its use and redistribution only with Raspberry Pi chips; and the Wi-Fi
+  chip's own firmware, which the SDK supplies only in binary form;
+- newlib's C library and libgcc, from the Arm GNU Toolchain: newlib under its
+  own licenses, and libgcc under the GPLv3 with the GCC Runtime Library
+  Exception;
+- the two CA root certificates in `certs/roots.pem`, as DigiCert and
+  Starfield publish them (each block's `# Source:` line says where).
+
+A distributor must meet all of these licenses together, and PicoLoco has not
+determined whether that is possible. A firmware built with `config.local`
+holds its credentials, and so does a Pico that has run one, until its flash
+is erased (see [Configuration](#configuration)), so neither may be shared.
+PicoLoco itself never publishes firmware binaries.
+
+### Before a release
+
+A release is not ready until all of these hold. Run the commands from the
+repository root, on a clean checkout of the commit you will tag:
+`git status --porcelain` prints nothing.
+
+1. [`LICENSE`](LICENSE) and this License section disclose the firmware's
+   GPLv2 encumbrance, and they present MIT only as the license of PicoLoco's
+   own code.
+2. Mongoose's notices are intact: this command prints the three values in
+   the SHA-256 table of
+   [`third_party/mongoose/README.md`](third_party/mongoose/README.md).
+
+   ```sh
+   shasum -a 256 third_party/mongoose/mongoose.c third_party/mongoose/mongoose.h third_party/mongoose/LICENSE
+   ```
+
+3. The release contains source only. Nothing is attached besides GitHub's own
+   source archives: no firmware binary, no `config.local`, nothing from
+   `build/`. GitHub makes those archives from the tagged commit, and the
+   public repository publishes every earlier commit too, so no commit may
+   hold a firmware binary, `config.local` or `picoloco_config.h`. These
+   commands print nothing: the first checks the commit you will tag, the
+   second every commit, and the third, once the release is drafted, its
+   attached files (replace `TAG` with the release's tag).
+
+   ```sh
+   git ls-files | grep -iE '\.(uf2|elf|bin|hex)$|(^|/)(config\.local|picoloco_config\.h)$'
+   git log --all --name-only --format= | grep -iE '\.(uf2|elf|bin|hex)$|(^|/)(config\.local|picoloco_config\.h)$'
+   gh release view TAG --json assets --jq '.assets[].name'
+   ```
+
+   A firmware built with `config.local` embeds the Wi-Fi password and the
+   Spotify client ID and refresh token (see [Configuration](#configuration)).
+   If one of these commands prints a file, remove it before you publish
+   anything. If it was already pushed or published, its credentials are
+   public, and deleting the file does not unpublish them: change the Wi-Fi
+   password, and remove the app's access in the Spotify account, which
+   invalidates its refresh tokens (see [Spotify access](#spotify-access)),
+   before running `tools/auth_helper.py` again.
+
+These conditions cover licensing and credentials. A release also needs every
+on-device check in
+[`docs/verification/pico-resource-budgets.md`](docs/verification/pico-resource-budgets.md)
+to have been performed on a Pico 2 W and to have passed.

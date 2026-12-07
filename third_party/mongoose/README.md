@@ -2,8 +2,11 @@
 
 Unmodified copy of [Mongoose](https://github.com/cesanta/mongoose) 7.24, the
 only network, TLS, HTTP and JSON stack in the firmware (AD-1). Mongoose is
-licensed under GPLv2; see `LICENSE`. Do not edit these files: all build
-options live in `src/adapters/mongoose_config.h`.
+dual-licensed under GPLv2 or a commercial license from Cesanta, and PicoLoco
+uses it under GPLv2. Its notice is `LICENSE` in this directory and the comment
+at the top of `mongoose.c` and `mongoose.h`. The MIT License in the
+repository's [`LICENSE`](../../LICENSE) does not cover these files. Do not
+edit these files: all build options live in `src/adapters/mongoose_config.h`.
 
 - Tag: `7.24`
 - Source: https://github.com/cesanta/mongoose/archive/refs/tags/7.24.tar.gz

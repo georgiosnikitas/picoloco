@@ -1,3 +1,34 @@
+PicoLoco licensing
+
+The MIT License below covers PicoLoco's own code. It does not cover files
+that come from other projects, which keep their own terms: Mongoose in
+third_party/mongoose/, pico_sdk_import.cmake (an unmodified copy of the
+Raspberry Pi Pico SDK's file, under the BSD-3-Clause notice it carries) and
+the CA root certificates in certs/roots.pem.
+
+The firmware is not MIT-only. It links Mongoose 7.24, by Sergey Lyubka and
+Cesanta Software Limited. Mongoose is dual-licensed under the GNU General
+Public License version 2 only or a commercial license from Cesanta, and
+PicoLoco uses it under GPLv2.
+
+Every firmware binary built from this repository is therefore
+GPLv2-encumbered. That covers Release and Debug builds, and a .uf2, .elf,
+.bin or .hex file as well as a Pico flashed with one. Such a binary may be
+distributed only under GPLv2's terms
+(https://www.gnu.org/licenses/old-licenses/gpl-2.0.html), unless the
+distributor holds a commercial Mongoose license.
+
+Mongoose's copyright and license notice is third_party/mongoose/LICENSE,
+repeated at the top of mongoose.c and mongoose.h. It is not part of
+PicoLoco's MIT notice, and the MIT License does not cover Mongoose.
+
+A firmware binary also contains other parts, each under its own terms: the
+MIT-licensed code that Mongoose bundles for its TLS, parts of the Raspberry
+Pi Pico SDK, the toolchain's runtime libraries and the CA root certificates.
+README.md's License section lists them.
+
+------------------------------------------------------------------------------
+
 MIT License
 
 Copyright (c) 2026 Georgios Nikitas

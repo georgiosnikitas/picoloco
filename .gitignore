@@ -75,5 +75,14 @@ _bmad/
 # Local provisioning credentials (AD-6)
 config.local
 
+# Firmware binaries and the generated config header: a provisioned build
+# embeds credentials in both, and neither is ever published (see the License
+# section of README.md)
+*.uf2
+*.elf
+*.bin
+*.hex
+picoloco_config.h
+
 # Python bytecode (tools/auth_helper.py imports tools/gen_config.py)
 __pycache__/
