@@ -386,8 +386,7 @@ body {
 .screw.br { bottom: 9px; right: 9px; }
 
 /* ==========================================================================
-   Header: the brand, the picoloco.local badge with the status LED, and the
-   theme pill
+   Header: the brand and the theme pill
    ========================================================================== */
 .hw-header {
   display: flex;
@@ -438,21 +437,6 @@ body {
 .brand-dot {
   fill: var(--green);
   stroke: none;
-}
-
-.mdns-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  background: var(--well-bg);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--radius-full);
-  padding: 4px 11px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--subtext1);
-  box-shadow: var(--well-shadow);
 }
 
 /* The theme pill: 36px tall to the eye, and 44px to a finger through the
@@ -582,8 +566,8 @@ body {
   color: var(--green-text);
 }
 
-/* The status label, and in Simulator a green tag beside it, kept on one line
-   while the output pill gives way. */
+/* The status LED and label, and in Simulator a green tag beside them, kept on
+   one line while the output pill gives way. */
 .bay-status {
   display: inline-flex;
   align-items: center;

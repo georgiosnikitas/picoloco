@@ -26,8 +26,8 @@ One surface, no navigation. Regions in reading order:
 
 | Region | Contains | Purpose |
 |---|---|---|
-| Header | Wordmark, `picoloco.local` badge with connection LED, theme toggle | Identity, connection health at a glance, theme |
-| Now Playing bay | Status label, active-output pill, artwork stage, title, artist | What's playing and where (FR-1) |
+| Header | Wordmark, theme toggle | Identity, theme |
+| Now Playing bay | Status LED and label, active-output pill, artwork stage, title, artist | Connection health at a glance; what's playing and where (FR-1) |
 | Controls bay → Progress | Read-only elapsed/total and rail | How far through the track (FR-1) |
 | Controls bay → Controls | Previous, Play/Pause, Next, failure note | Transport and its last failure (FR-2) |
 | Controls bay → Volume | Readout, Mute, fader | Volume and mute (FR-3, FR-4) |
@@ -76,7 +76,7 @@ Behavioral; the visual specs are in DESIGN.md › Components.
 
 "Controls disabled" always means transport, mute and fader. The theme toggle, Debug dock and Diagnostics drawer stay usable in every state; device cards stay usable unless restricted or the Pico is unreachable or unauthorized.
 
-Blocking conditions use the mockup's idle pattern: the title and artist lines carry the message, the vinyl tucks in, the visualizer freezes, and the header LED shows the condition's color. No new banner component. Persistent conditions stay visible on the main surface while they last; toasts only announce changes.
+Blocking conditions use the mockup's idle pattern: the title and artist lines carry the message, the vinyl tucks in, the visualizer freezes, and the status LED shows the condition's color. No new banner component. Persistent conditions stay visible on the main surface while they last; toasts only announce changes.
 
 | State | Trigger | Treatment |
 |---|---|---|

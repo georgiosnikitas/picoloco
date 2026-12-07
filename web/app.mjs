@@ -1,5 +1,5 @@
-// The PicoLoco console: reads GET /api/state, renders the header's LED, the
-// stage, the progress card, the transport keys, the Volume card and the
+// The PicoLoco console: reads GET /api/state, renders the stage with its
+// status LED, the progress card, the transport keys, the Volume card and the
 // Devices card, and advances progress locally every second. Reads never
 // overlap, and none starts while the tab is hidden. A press sends one command
 // and stays pending until a later snapshot confirms the change, reports a
@@ -146,7 +146,7 @@ export function createConsole(doc, env) {
   const byId = (id) => doc.getElementById(id);
   const el = {
     backdrop: byId("ambientBackdrop"),
-    headerLed: byId("headerStatusLed"),
+    statusLed: byId("statusLed"),
     btnTheme: byId("btnThemeToggle"),
     status: byId("playbackStatusLabel"),
     device: byId("activeDeviceLabel"),
@@ -462,7 +462,7 @@ export function createConsole(doc, env) {
 
   function render() {
     const view = viewOf(snapshot, readFailure !== null);
-    el.headerLed.className = `led led-${view.led}`;
+    el.statusLed.className = `led led-${view.led}`;
     el.status.textContent = view.label;
     el.status.classList.toggle("is-playing", view.playing);
     el.carriage.classList.toggle("is-playing", view.playing);

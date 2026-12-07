@@ -582,16 +582,16 @@ for the track, or the cover does not load, the console draws a generated
 cover in the theme's colors, always the same design for the same track. Use
 a current Safari, Chrome or Firefox.
 
-At the top of the console, the header shows the PicoLoco name, the
-`picoloco.local` badge with a status light, and the theme button. The light
-repeats what the lines under the cover say in words (see below): green and
-pulsing while a track plays; peach before the first state, while the Pico is
-`starting`, while playback is paused, and while Spotify asks the Pico to slow
-down; off with nothing playing or no active output; and red whenever those
-lines report a failure in red, as while the console can't reach the Pico,
-Spotify isn't responding, or the Pico's Spotify access has expired. It stays
-red while the failure lasts, and a command or a switch of output that is
-still waiting never changes it.
+At the top of the console, the header shows the PicoLoco name and the theme
+button. Above the cover, a status light sits before the `Now Playing` or
+`Paused` label and repeats what the lines under the cover say in words (see
+below): green and pulsing while a track plays; peach before the first state,
+while the Pico is `starting`, while playback is paused, and while Spotify
+asks the Pico to slow down; off with nothing playing or no active output;
+and red whenever those lines report a failure in red, as while the console
+can't reach the Pico, Spotify isn't responding, or the Pico's Spotify access
+has expired. It stays red while the failure lasts, and a command or a switch
+of output that is still waiting never changes it.
 
 The theme button, or `T`, switches between two Catppuccin themes: Macchiato,
 which is dark and the default, and Latte, which is light. The button shows a

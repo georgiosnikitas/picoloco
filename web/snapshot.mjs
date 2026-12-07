@@ -1,4 +1,4 @@
-// What the Now Playing stage and the header's LED show for a v1 /api/state
+// What the Now Playing stage and its status LED show for a v1 /api/state
 // snapshot (AD-5, EXPERIENCE.md state patterns), and what the toast
 // announces as the stage begins to show a failure. Pure, so the copy and
 // status rules can be tested without a browser.
@@ -22,17 +22,17 @@ export const COPY = Object.freeze({
 // The statuses whose artist line names a restricted active device.
 const NAMES_RESTRICTED = new Set(["idle", "playing", "paused", "rate_limited"]);
 
-// The statuses whose header LED is off.
+// The statuses whose status LED is off.
 const LED_OFF = new Set(["idle", "no_active_device"]);
 
 // `snapshot` is the last v1 snapshot, or null before the first response, and
 // `unreachable` is true while the last read gave none. Only `playing` puts
 // the vinyl out; every other status, and an unreachable Pico, shows as
 // paused. `error` is true when the artist line says something failed, which
-// shows it in red. `led` is the header LED's color, from the same lines, so
-// the stage's text always says what it shows: red with a failure, green
-// while playing, off while idle or with no active device, and peach for
-// everything else.
+// shows it in red. `led` is the color of the status LED before the stage's
+// label, from the same lines, so the stage's text always says what it shows:
+// red with a failure, green while playing, off while idle or with no active
+// device, and peach for everything else.
 export function viewOf(snapshot, unreachable = false) {
   const playing = !unreachable && snapshot?.status === "playing";
   const track = snapshot?.track ?? null;

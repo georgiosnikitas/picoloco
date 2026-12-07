@@ -102,7 +102,7 @@ const WEB_DIR = new URL("../../web/", import.meta.url);
 
 const ELEMENT_IDS = [
   "ambientBackdrop",
-  "headerStatusLed",
+  "statusLed",
   "btnThemeToggle",
   "playbackStatusLabel",
   "activeDeviceLabel",
@@ -304,8 +304,8 @@ function fakeDocument() {
   );
   // As in index.html before the console runs.
   elements.get("ambientBackdrop").setAttribute("aria-hidden", "true");
-  elements.get("headerStatusLed").className = "led led-peach";
-  elements.get("headerStatusLed").setAttribute("aria-hidden", "true");
+  elements.get("statusLed").className = "led led-peach";
+  elements.get("statusLed").setAttribute("aria-hidden", "true");
   const pill = elements.get("btnThemeToggle");
   for (const [name, value] of [
     ["aria-pressed", "false"],
@@ -1392,8 +1392,8 @@ test("the pill is never disabled: it works before a snapshot, while unreachable,
   assert.equal(simulator.env.requests.filter((request) => request.url !== STATE_URL).length, 0);
 });
 
-test("the header LED follows the stage: red with a failure, green playing, off idle, peach otherwise", async () => {
-  const led = (el) => el.headerStatusLed.className;
+test("the status LED follows the stage: red with a failure, green playing, off idle, peach otherwise", async () => {
+  const led = (el) => el.statusLed.className;
   assert.equal(led(startedWith(fakeStorage()).el), "led led-peach", "before the first snapshot");
   const expected = {
     playing: "led led-green",
@@ -5676,7 +5676,7 @@ test("the page loads theme-boot.js before the stylesheet, puts the backdrop firs
   assert.doesNotMatch(html, /\sstyle=/);
 });
 
-test("the header comes first in main after the screws: the brand, the badge with its LED, and the theme pill", () => {
+test("the header comes first in main after the screws: the brand and the theme pill", () => {
   const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
   const start = html.indexOf('<header class="hw-header">');
   const end = html.indexOf("</header>");
@@ -5685,7 +5685,8 @@ test("the header comes first in main after the screws: the brand, the badge with
   assert.match(html, /<\/header>\s*<div class="rack-main-grid">/);
   const header = html.slice(start, end);
   assert.match(header, /<span class="brand-mark" aria-hidden="true">\s*<svg [^>]*>\s*<circle [^>]*><\/circle>\s*<circle class="brand-dot" [^>]*><\/circle>\s*<\/svg>\s*<\/span>\s*<span>PicoLoco<\/span>/);
-  assert.match(header, /<span class="mdns-badge"[^>]*>\s*<span class="led led-peach" id="headerStatusLed" aria-hidden="true"><\/span>\s*<span>picoloco.local<\/span>\s*<\/span>/);
+  // The address the browser already shows, and the status LED, are not in it.
+  assert.doesNotMatch(header, /picoloco\.local|class="led /);
   const pill = header.match(/<button [^>]*id="btnThemeToggle"[^>]*>/)?.[0] ?? "";
   for (const attribute of [
     'type="button"',
@@ -5862,7 +5863,7 @@ test("every section is labelled, and the device grid and Last Payload are named 
   assert.match(html, /<span id="lastPayloadLabel">Last Payload<\/span>/);
 });
 
-test("the status label sits with the Simulator tag, which is hidden until Simulator", () => {
+test("the status LED and label sit with the Simulator tag, which is hidden until Simulator", () => {
   const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
   assert.match(
     html,
@@ -5870,6 +5871,7 @@ test("the status label sits with the Simulator tag, which is hidden until Simula
       [
         '<div class="bay-header">',
         '<span class="bay-status">',
+        '<span class="led led-peach" id="statusLed" aria-hidden="true"></span>',
         '<span class="playback-status" id="playbackStatusLabel">Paused</span>',
         '<span class="sim-tag" id="simulatorTag" hidden>Simulator</span>',
         "</span>",

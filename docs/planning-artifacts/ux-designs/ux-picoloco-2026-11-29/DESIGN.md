@@ -231,7 +231,7 @@ components:
 
 ## Brand & Style
 
-picoloco looks like a small piece of hi-fi gear: a frosted-glass chassis with corner screws, a header strip with an LED, and two "rack bays". A record sleeve and a half-drawn vinyl disc sit on the stage. The artwork bleeds into a blurred ambient backdrop, so each track tints the room. Controls feel physical: keycaps show shortcuts, keys press down 1–2px, and the fader has a gripped cap and tick marks.
+picoloco looks like a small piece of hi-fi gear: a frosted-glass chassis with corner screws, a header strip, and two "rack bays", with an LED beside the stage's status label. A record sleeve and a half-drawn vinyl disc sit on the stage. The artwork bleeds into a blurred ambient backdrop, so each track tints the room. Controls feel physical: keycaps show shortcuts, keys press down 1–2px, and the fader has a gripped cap and tick marks.
 
 It is a hobby console in a polished shell. The joke is the contrast: a hardware-store microcontroller wearing a boutique audio front panel. Everything visible is served from the Pico itself — system fonts, inline SVG icons, a generated fallback cover — so the look needs no internet access beyond Spotify.
 
@@ -298,13 +298,13 @@ Latte uses the same structure with lighter, cooler shadows and a weaker backdrop
 
 ## Shapes
 
-Rounded, never sharp, tightening as elements get smaller: chassis 22–24px → bays 16px → header 14px → cards 13px → keys and device cards 11px → wells and sleeve 10px → icon boxes 8px → fader cap 6px → keycaps 4px. Pills (`full`) are reserved for status: the mDNS badge, theme button, active-output pill, dock pills and progress rail. LEDs, the vinyl and screws are circles.
+Rounded, never sharp, tightening as elements get smaller: chassis 22–24px → bays 16px → header 14px → cards 13px → keys and device cards 11px → wells and sleeve 10px → icon boxes 8px → fader cap 6px → keycaps 4px. Pills (`full`) are reserved for status: the theme button, active-output pill, dock pills and progress rail. LEDs, the vinyl and screws are circles.
 
 ## Components
 
-- **Header** — brand mark (mauve ring, green dot), `PicoLoco` wordmark, mDNS badge with LED and `picoloco.local` in mono, theme pill (moon/sun icon, `Macchiato`/`Latte`, `T` keycap).
-- **Status LED** — 8px dot. Green pulsing = playing/connected; peach steady = paused/pending; red steady = error, unreachable or authorization expired (persists while the condition lasts); off (`surface2`) = idle device.
-- **Now Playing stage** — status label (`Now Playing` green / `Paused` peach), active-output pill (teal, speaker icon, device name or `No Active Device`), sleeve with artwork, vinyl that slides out and spins while playing and tucks in when paused, a 5-bar visualizer, and title + artist.
+- **Header** — brand mark (mauve ring, green dot), `PicoLoco` wordmark, theme pill (moon/sun icon, `Macchiato`/`Latte`, `T` keycap). No address badge: the browser already shows the address, and the Diagnostics drawer names it.
+- **Status LED** — 8px dot before the Now Playing stage's status label. Green pulsing = playing/connected; peach steady = paused/pending; red steady = error, unreachable or authorization expired (persists while the condition lasts); off (`surface2`) = idle device.
+- **Now Playing stage** — status LED and status label (`Now Playing` green / `Paused` peach), active-output pill (teal, speaker icon, device name or `No Active Device`), sleeve with artwork, vinyl that slides out and spins while playing and tucks in when paused, a 5-bar visualizer, and title + artist.
 - **Fallback artwork** — generated SVG cover in the current theme's palette (four designs from the mockup: heptagram, tuning fork, peaks, oscilloscope), picked deterministically from the track so the same song always gets the same cover. Used when there is no artwork URL or the image fails; it also feeds the ambient backdrop.
 - **Visualizer** — five 4×14px bars in a 26px pill, pink → mauve → teal gradient, bouncing out of phase while playing; frozen at 24% height in `surface2` when paused. Decorative; not driven by audio.
 - **Progress card** — 6px rail on crust; fill gradient mauve → pink → lavender with an ambient glow; mono `MM:SS` elapsed and total. Read-only: no thumb.
