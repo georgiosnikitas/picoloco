@@ -396,6 +396,10 @@ The triage log has every row with its evidence.
 ### Residual risks
 
 - **No GPLv2 text** is in the repository yet. This is the deferred item. Vendoring it before the first release closes the gap.
+  - **Resolved afterwards, at the maintainer's request:**
+    - `LICENSES/GPL-2.0-only.txt` now holds the verbatim text from <https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt>. Its SHA-256 is `edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6`.
+    - `LICENSE`, README's License section and the vendored README point to it.
+    - Item 2 of the release gate checks its hash.
 - **Combined licenses.** Nobody has determined whether GPLv2, the CYW43 driver's Raspberry-Pi-only terms and the binary-only Wi-Fi firmware can be met together in one distributed binary. The README says so. PicoLoco never publishes firmware, so this matters only to someone who distributes one, including as a flashed Pico.
 - **GitHub's license label** changes only after a push, and this run doesn't push.
 - **Manual gate.** The gate is a manual checklist, and no automated test covers the new ignore rules.

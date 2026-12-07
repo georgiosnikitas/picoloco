@@ -14,9 +14,9 @@ PicoLoco uses it under GPLv2.
 Every firmware binary built from this repository is therefore
 GPLv2-encumbered. That covers Release and Debug builds, and a .uf2, .elf,
 .bin or .hex file as well as a Pico flashed with one. Such a binary may be
-distributed only under GPLv2's terms
-(https://www.gnu.org/licenses/old-licenses/gpl-2.0.html), unless the
-distributor holds a commercial Mongoose license.
+distributed only under GPLv2's terms, unless the distributor holds a
+commercial Mongoose license. LICENSES/GPL-2.0-only.txt holds the GPLv2's
+full text.
 
 Mongoose's copyright and license notice is third_party/mongoose/LICENSE,
 repeated at the top of mongoose.c and mongoose.h. It is not part of

@@ -1129,11 +1129,12 @@ Public License version 2 only or a commercial license from Cesanta, and
 PicoLoco uses it under GPLv2. Every firmware binary built from this
 repository is therefore **GPLv2-encumbered**. That covers Release and Debug
 builds, and a `.uf2`, `.elf`, `.bin` or `.hex` file as well as a Pico flashed
-with one. Such a binary may be distributed only under the terms of
-[GPLv2](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html), unless the
+with one. Such a binary may be distributed only under the terms of the
+GPLv2, whose full text is in
+[`LICENSES/GPL-2.0-only.txt`](LICENSES/GPL-2.0-only.txt), unless the
 distributor holds a commercial Mongoose license. GPLv2 asks a distributor to
-give recipients a copy of the GPLv2, to pass on the license notices and to
-make the complete corresponding source code available.
+give recipients a copy of it, to pass on the license notices and to make the
+complete corresponding source code available.
 
 Mongoose's copyright and license notice is
 [`third_party/mongoose/LICENSE`](third_party/mongoose/LICENSE), repeated at
@@ -1141,7 +1142,9 @@ the top of `mongoose.c` and `mongoose.h`. That notice belongs to Mongoose's
 authors, not to PicoLoco, and the MIT License does not cover Mongoose. It
 stays unmodified, separate from PicoLoco's MIT statement, and the SHA-256
 table in [`third_party/mongoose/README.md`](third_party/mongoose/README.md)
-pins the three vendored files.
+pins the three vendored files. The notice only points to the GPLv2, but the
+GPLv2 asks for its full text to go with every copy of the source, so the
+repository carries it, unmodified, in `LICENSES/GPL-2.0-only.txt`.
 
 A firmware binary also contains other parts, each under its own terms:
 
@@ -1174,12 +1177,15 @@ repository root, on a clean checkout of the commit you will tag:
 1. [`LICENSE`](LICENSE) and this License section disclose the firmware's
    GPLv2 encumbrance, and they present MIT only as the license of PicoLoco's
    own code.
-2. Mongoose's notices are intact: this command prints the three values in
-   the SHA-256 table of
-   [`third_party/mongoose/README.md`](third_party/mongoose/README.md).
+2. Mongoose's notices are intact, and so is the GPLv2's full text. This
+   command prints the three values in the SHA-256 table of
+   [`third_party/mongoose/README.md`](third_party/mongoose/README.md), then
+   `edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6` for
+   `LICENSES/GPL-2.0-only.txt`, the text that gnu.org publishes at
+   <https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt>.
 
    ```sh
-   shasum -a 256 third_party/mongoose/mongoose.c third_party/mongoose/mongoose.h third_party/mongoose/LICENSE
+   shasum -a 256 third_party/mongoose/mongoose.c third_party/mongoose/mongoose.h third_party/mongoose/LICENSE LICENSES/GPL-2.0-only.txt
    ```
 
 3. The release contains source only. Nothing is attached besides GitHub's own
