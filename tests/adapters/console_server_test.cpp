@@ -124,16 +124,6 @@ class FakeDiagSource final : public DiagSource {
   PlatformFacts value{"power_on", "online", true, 1, core::MemoryMarks{41136, 2304, 98304, 61440}};
 };
 
-// A complete configuration whose secrets are marker values.
-core::ProvisionedConfig marker_config() {
-  core::ProvisionedConfig config;
-  EXPECT_TRUE(config.wifi_ssid.assign("ssid"));
-  EXPECT_TRUE(config.wifi_password.assign("password"));
-  EXPECT_TRUE(config.client_id.assign("client-id-marker-0"));
-  EXPECT_TRUE(config.refresh_token.assign("refresh-token-marker-0"));
-  return config;
-}
-
 // A complete response, as the client received it.
 class Response {
  public:
@@ -243,7 +233,7 @@ class ConsoleServerTest : public ::testing::Test {
 
   // Settles one poll whose reply shows a track playing on `device`, or on
   // no device at all, with the device's `volume_percent`.
-  void poll_with(std::optional<core::PlaybackModel::Device> device, std::uint64_t now_ms = 0,
+  void poll_with(const std::optional<core::PlaybackModel::Device>& device, std::uint64_t now_ms = 0,
                  std::optional<std::uint8_t> volume_percent = std::nullopt) {
     core::PlayerReply reply;
     reply.kind = core::PlayerReply::Kind::kPlayback;
@@ -314,7 +304,15 @@ class ConsoleServerTest : public ::testing::Test {
   tests::FakeClock clock_;
   core::PlaybackModel model_;
   core::Poller poller_;
-  const core::ProvisionedConfig config_ = marker_config();
+  // A complete configuration whose secrets are marker values.
+  const core::ProvisionedConfig config_ = [] {
+    core::ProvisionedConfig config;
+    EXPECT_TRUE(config.wifi_ssid.assign("ssid"));
+    EXPECT_TRUE(config.wifi_password.assign("password"));
+    EXPECT_TRUE(config.client_id.assign("client-id-marker-0"));
+    EXPECT_TRUE(config.refresh_token.assign("refresh-token-marker-0"));
+    return config;
+  }();
   core::TokenManager tokens_{config_};
   core::CommandQueue commands_;
   core::LogRing ring_;
@@ -906,9 +904,9 @@ struct DeviceStatusCase {
 
 void PrintTo(const DeviceStatusCase& c, std::ostream* out) { *out << core::to_string(c.status); }
 
-std::string status_case_name(const ::testing::TestParamInfo<DeviceStatusCase>& info) {
+constexpr auto status_case_name = [](const ::testing::TestParamInfo<DeviceStatusCase>& info) {
   return std::string(core::to_string(info.param.status));
-}
+};
 
 constexpr std::string_view kUnprovisioned =
     R"({"v":1,"error":{"code":"UNPROVISIONED","message":"PicoLoco isn't set up for Spotify yet."}})";

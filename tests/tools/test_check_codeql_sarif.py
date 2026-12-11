@@ -6,8 +6,9 @@ import json
 import os
 import sys
 import tempfile
-import unittest
 from pathlib import Path
+from unittest import TestCase, mock
+from unittest import main as run_tests
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORK_ROOT = Path(os.environ.get("PICOLOCO_TEST_WORK_DIR", REPO_ROOT / "build" / "codeql_sarif_test"))
@@ -16,7 +17,7 @@ sys.path.insert(0, str(REPO_ROOT / "tools"))
 import check_codeql_sarif  # noqa: E402
 
 
-class CodeQLSarifTest(unittest.TestCase):
+class CodeQLSarifTest(TestCase):
     def setUp(self) -> None:
         WORK_ROOT.mkdir(parents=True, exist_ok=True)
         self.root = Path(tempfile.mkdtemp(dir=WORK_ROOT))
@@ -69,10 +70,26 @@ class CodeQLSarifTest(unittest.TestCase):
         self.assertEqual(check_codeql_sarif.main([str(path), "--exclude", "third_party/"]), 0)
         self.assertEqual(check_codeql_sarif.main([str(path)]), 0)
 
+    def test_message_rules_drop_only_matching_results_of_that_rule(self) -> None:
+        path = self.root / "messages.sarif"
+        results = [
+            {"ruleId": "cpp/unused-static-function", "message": {"text": "Static function gtest_X_EvalGenerateName_ is unreachable"}},
+            {"ruleId": "cpp/unused-static-function", "message": {"text": "Static function helper is unreachable"}},
+            {"ruleId": "cpp/other", "message": {"text": "Static function gtest_Y is unreachable"}},
+        ]
+        path.write_text(json.dumps({"version": "2.1.0", "runs": [{"results": results}]}), encoding="utf-8")
+        rule = check_codeql_sarif.parse_message_rule("cpp/unused-static-function=^Static function gtest_")
+        self.assertEqual(check_codeql_sarif.finding_count(path, (), [rule]), 2)
+
+    def test_malformed_message_rules_are_rejected(self) -> None:
+        for value in ("no-separator", "=regex", "rule=", "rule=("):
+            with self.subTest(value=value), self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                check_codeql_sarif.main(["unused.sarif", "--exclude-message", value])
+
     def test_missing_sarif_fails_instead_of_skipping_analysis(self) -> None:
         with self.assertRaisesRegex(ValueError, "no SARIF files"):
             check_codeql_sarif.finding_count(self.root / "missing")
 
 
 if __name__ == "__main__":
-    unittest.main()
+    run_tests()

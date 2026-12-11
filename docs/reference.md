@@ -1258,6 +1258,13 @@ only when they all pass. It cannot check item 1 or the on-device checks below,
 so do those before you tag. Run it by hand from the Actions tab
 (`workflow_dispatch`) to get the checks without publishing anything.
 
+CodeQL traces the real host-test and unprovisioned firmware builds for C/C++
+and must report zero findings. Its gate ignores only code the project does not
+own: vendored `third_party/`, CMake-fetched or generated `build/` sources, and
+the static functions GoogleTest's macros generate. The repository's CodeQL
+*default setup* must stay disabled, because GitHub rejects this advanced
+workflow's results while it is enabled.
+
 CodeQL scans fork pull requests too, but GitHub's read-only fork token cannot
 upload SARIF; findings still fail the check. Secret scanning is a repository
 feature rather than a workflow job, so keep it enabled and confirm the default

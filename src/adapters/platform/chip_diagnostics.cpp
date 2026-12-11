@@ -12,7 +12,7 @@
 // Linker symbols: the end of .bss, where the heap starts; the top of the main
 // stack; and the bounds of the two scratch sections.
 extern "C" {
-extern char end;
+extern char __end__;
 extern char __StackTop;
 extern char __scratch_x_start__;
 extern char __scratch_x_end__;
@@ -77,7 +77,7 @@ volatile std::uint32_t& word_at(std::uintptr_t address) {
 core::MemoryMarks memory_marks() {
   core::MemoryMarks marks;
   marks.static_bytes = static_cast<std::uint32_t>(
-      (address_of(end) - SRAM_BASE) +
+      (address_of(__end__) - SRAM_BASE) +
       (address_of(__scratch_x_end__) - address_of(__scratch_x_start__)) +
       (address_of(__scratch_y_end__) - address_of(__scratch_y_start__)));
   // The lowest word, from the floor up, that no longer holds the paint.

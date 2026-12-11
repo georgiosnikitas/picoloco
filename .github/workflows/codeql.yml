@@ -73,8 +73,12 @@ jobs:
       - name: Fail when CodeQL finds any issues
         id: findings
         continue-on-error: true
-        # Vendored Mongoose and CMake-fetched or generated build/ sources are not ours to change.
-        run: python3 tools/check_codeql_sarif.py codeql-results --exclude third_party/ --exclude build/
+        # Vendored Mongoose, CMake-fetched or generated build/ sources, and the static
+        # functions GoogleTest macros generate are not ours to change.
+        run: >
+          python3 tools/check_codeql_sarif.py codeql-results
+          --exclude third_party/ --exclude build/
+          --exclude-message "cpp/unused-static-function=^Static function gtest_"
 
       # Fork PRs are scanned and fail on findings, but GitHub grants them read-only tokens.
       - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6

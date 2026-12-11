@@ -8,7 +8,7 @@
 #include "picoloco_config.h"
 
 namespace picoloco::adapters::store {
-namespace {
+namespace detail {
 
 template <std::size_t Capacity, std::size_t Size>
 void load(core::Secret<Capacity>& secret, const char (&value)[Size]) {
@@ -17,13 +17,13 @@ void load(core::Secret<Capacity>& secret, const char (&value)[Size]) {
   static_cast<void>(secret.assign(std::string_view(value, Size - 1)));
 }
 
-}  // namespace
+}  // namespace detail
 
 CompiledConfigStore::CompiledConfigStore() {
-  load(config_.wifi_ssid, generated::kWifiSsid);
-  load(config_.wifi_password, generated::kWifiPassword);
-  load(config_.client_id, generated::kSpotifyClientId);
-  load(config_.refresh_token, generated::kSpotifyRefreshToken);
+  detail::load(config_.wifi_ssid, generated::kWifiSsid);
+  detail::load(config_.wifi_password, generated::kWifiPassword);
+  detail::load(config_.client_id, generated::kSpotifyClientId);
+  detail::load(config_.refresh_token, generated::kSpotifyRefreshToken);
   static_assert(sizeof(generated::kConfigGeneration) == core::ProvisionedConfig::kGenerationSize,
                 "generated config_generation has the wrong size");
   for (std::size_t i = 0; i < config_.generation.size(); ++i) {

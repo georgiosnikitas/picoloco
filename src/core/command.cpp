@@ -4,7 +4,7 @@
 #include <span>
 
 namespace picoloco::core {
-namespace {
+namespace detail {
 
 // Every value below `count` has a distinct, non-empty name, and `count`
 // itself has none.
@@ -24,13 +24,17 @@ constexpr bool vocabulary_is_complete_and_unique(std::size_t count) {
   return to_string(static_cast<Enum>(count)).empty();
 }
 
-static_assert(vocabulary_is_complete_and_unique<CommandClass>(kCommandClassCount),
+}  // namespace detail
+
+namespace {
+
+static_assert(detail::vocabulary_is_complete_and_unique<CommandClass>(kCommandClassCount),
               "CommandClass and kCommandClassCount must cover every AD-4 class exactly once");
-static_assert(vocabulary_is_complete_and_unique<CommandKind>(kCommandKindCount),
+static_assert(detail::vocabulary_is_complete_and_unique<CommandKind>(kCommandKindCount),
               "CommandKind and kCommandKindCount must cover every AD-4 kind exactly once");
-static_assert(vocabulary_is_complete_and_unique<CommandState>(kCommandStateCount),
+static_assert(detail::vocabulary_is_complete_and_unique<CommandState>(kCommandStateCount),
               "CommandState and kCommandStateCount must cover every AD-4 state exactly once");
-static_assert(vocabulary_is_complete_and_unique<ApiError>(kApiErrorCount),
+static_assert(detail::vocabulary_is_complete_and_unique<ApiError>(kApiErrorCount),
               "ApiError and kApiErrorCount must cover every AD-5 code exactly once");
 
 // The statuses that refuse every command, whatever its target: the ones that

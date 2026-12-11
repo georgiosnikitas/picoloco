@@ -1514,9 +1514,9 @@ std::uint32_t seq_after(const CommandFailure& failure, std::uint32_t seq) {
   return failure.after == core::Status::kPlaying ? seq : seq + 1;
 }
 
-std::string failure_name(const ::testing::TestParamInfo<CommandFailure>& info) {
-  return info.param.label;
-}
+constexpr auto failure_name = [](const ::testing::TestParamInfo<CommandFailure>& info) {
+  return std::string(info.param.label);
+};
 
 class UpstreamDispatcherCommandFailureTest
     : public UpstreamDispatcherCommandTest,
