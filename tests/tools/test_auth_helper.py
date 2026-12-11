@@ -19,12 +19,12 @@ import stat
 import sys
 import tempfile
 import threading
-import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from unittest import mock
+from unittest import TestCase, mock
+from unittest import main as run_tests
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORK_ROOT = Path(os.environ.get("PICOLOCO_TEST_WORK_DIR", REPO_ROOT / "build" / "auth_helper_test"))
@@ -119,7 +119,7 @@ def callback(**params: str) -> tuple[str, str]:
     return ("/callback", urllib.parse.urlencode(params))
 
 
-class AuthHelperTest(unittest.TestCase):
+class AuthHelperTest(TestCase):
     def setUp(self) -> None:
         WORK_ROOT.mkdir(parents=True, exist_ok=True)
         self.work = Path(tempfile.mkdtemp(dir=WORK_ROOT))
@@ -366,4 +366,4 @@ class AuthHelperTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    run_tests()

@@ -12,9 +12,9 @@ import stat
 import subprocess
 import sys
 import tempfile
-import unittest
 from pathlib import Path
-from unittest import mock
+from unittest import TestCase, mock
+from unittest import main as run_tests
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GEN_CONFIG = REPO_ROOT / "tools" / "gen_config.py"
@@ -27,7 +27,7 @@ import gen_config  # noqa: E402
 CANARY = "sup3r-s3cret-v4lue"
 
 
-class GenConfigTest(unittest.TestCase):
+class GenConfigTest(TestCase):
     def setUp(self) -> None:
         WORK_ROOT.mkdir(parents=True, exist_ok=True)
         self.work = Path(tempfile.mkdtemp(dir=WORK_ROOT))
@@ -200,4 +200,4 @@ class GenConfigTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    run_tests()

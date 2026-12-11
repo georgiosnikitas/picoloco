@@ -46,6 +46,29 @@ class CodeQLSarifTest(unittest.TestCase):
     def test_any_result_is_a_failing_finding(self) -> None:
         self.assertEqual(check_codeql_sarif.finding_count(self.write_sarif(1)), 1)
 
+    def write_located_sarif(self, *paths: str) -> Path:
+        path = self.root / "located.sarif"
+        results = [
+            {"locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}]} for uri in paths
+        ]
+        path.write_text(json.dumps({"version": "2.1.0", "runs": [{"results": results}]}), encoding="utf-8")
+        return path
+
+    def test_excluded_prefixes_are_dropped_from_the_count_and_the_file(self) -> None:
+        path = self.write_located_sarif("third_party/mongoose/mongoose.c", "build/_deps/gtest.h", "src/main.cpp")
+        count = check_codeql_sarif.finding_count(path, ["third_party/", "build/"])
+        self.assertEqual(count, 1)
+        kept = json.loads(path.read_text(encoding="utf-8"))["runs"][0]["results"]
+        self.assertEqual([check_codeql_sarif.result_path(result) for result in kept], ["src/main.cpp"])
+
+    def test_results_without_a_location_are_never_excluded(self) -> None:
+        self.assertEqual(check_codeql_sarif.finding_count(self.write_sarif(2), ["third_party/"]), 2)
+
+    def test_cli_passes_when_only_excluded_findings_remain(self) -> None:
+        path = self.write_located_sarif("third_party/mongoose/mongoose.h")
+        self.assertEqual(check_codeql_sarif.main([str(path), "--exclude", "third_party/"]), 0)
+        self.assertEqual(check_codeql_sarif.main([str(path)]), 0)
+
     def test_missing_sarif_fails_instead_of_skipping_analysis(self) -> None:
         with self.assertRaisesRegex(ValueError, "no SARIF files"):
             check_codeql_sarif.finding_count(self.root / "missing")

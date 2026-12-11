@@ -16,19 +16,50 @@ jobs:
   analyze:
     name: Analyze ${{ matrix.language }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        language: [cpp, javascript-typescript, python]
+        include:
+          # C/C++ is traced through the real host-test and firmware builds so
+          # CodeQL resolves the include paths and GoogleTest exactly.
+          - language: cpp
+            build-mode: manual
+          - language: javascript-typescript
+            build-mode: none
+          - language: python
+            build-mode: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        if: matrix.build-mode == 'manual'
+        run: |
+          bash .github/scripts/install-pico-toolchain.sh
+          {
+            echo "CMAKE=${HOME}/.pico-sdk/cmake/v4.3.4/bin"
+            echo "PICO_SDK_PATH=${HOME}/.pico-sdk/sdk/2.3.1"
+            echo "PICO_TOOLCHAIN_PATH=${HOME}/.pico-sdk/toolchain/15_2_Rel1"
+          } >> "${GITHUB_ENV}"
 
       - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: ${{ matrix.language }}
-          build-mode: none
+          build-mode: ${{ matrix.build-mode }}
           queries: security-and-quality
+
+      - name: Build the host tests and the unprovisioned firmware
+        if: matrix.build-mode == 'manual'
+        run: |
+          test ! -e config.local
+          "${CMAKE}/cmake" --preset host
+          "${CMAKE}/cmake" --build --preset host
+          "${CMAKE}/cmake" --preset pico2_w \
+            -Dpicotool_DIR="${HOME}/.pico-sdk/picotool/2.3.1/picotool" \
+            -Dpioasm_DIR="${HOME}/.pico-sdk/tools/2.3.1/pioasm"
+          "${CMAKE}/cmake" --build --preset pico2_w
 
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         id: codeql
@@ -40,7 +71,8 @@ jobs:
       - name: Fail when CodeQL finds any issues
         id: findings
         continue-on-error: true
-        run: python3 tools/check_codeql_sarif.py codeql-results
+        # Vendored Mongoose and CMake-fetched or generated build/ sources are not ours to change.
+        run: python3 tools/check_codeql_sarif.py codeql-results --exclude third_party/ --exclude build/
 
       # Fork PRs are scanned and fail on findings, but GitHub grants them read-only tokens.
       - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6

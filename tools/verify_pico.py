@@ -843,7 +843,7 @@ def render_markdown(report: Dict[str, Any]) -> str:
     out += [
         "",
         "Each stretch runs between the run's start, the successes and the run's end; a success from "
-        "before the run counts at its start.",
+        + "before the run counts at its start.",
         "",
     ]
 
@@ -868,7 +868,7 @@ def render_markdown(report: Dict[str, Any]) -> str:
     out += [
         "",
         "Coverage gaps (a window that shares none of the outcomes of the previous non-empty window of "
-        "the same boot: twenty or more requests between two samples, so some may have gone unseen):",
+        + "the same boot: twenty or more requests between two samples, so some may have gone unseen):",
         "",
     ]
     out += bullet_list(
@@ -1073,8 +1073,6 @@ def soak_loop(args: argparse.Namespace, clock: Callable[[], float], write: Calla
         due["command"] = args.command_every
     order = {"read": 0, "diag": 1, "command": 2}
     reads = {"ok": 0, "failed": 0}
-    # The last state read, or None once a read has failed.
-    state: Optional[Dict[str, Any]] = None
     diag_ok = diag_failed = 0
     peak = 0
     next_progress = PROGRESS_EVERY_S
@@ -1099,7 +1097,7 @@ def soak_loop(args: argparse.Namespace, clock: Callable[[], float], write: Calla
                 time.sleep(min(due[task], duration_s) - now)
                 continue
             if task == "read":
-                state = read_state()
+                read_state()
             elif task == "diag":
                 try:
                     diag = get_json(args.host, "/api/diag", REQUEST_TIMEOUT_S)

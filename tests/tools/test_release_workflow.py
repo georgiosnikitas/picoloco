@@ -24,7 +24,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
         needs = re.search(r"(?m)^    needs:\s*\[([^\]]+)\]\s*$", release_job.group(1))
         self.assertIsNotNone(needs, "release job must declare its required jobs")
         dependencies = {item.strip() for item in needs.group(1).split(",")}
-        self.assertTrue({"verify", "codeql"} <= dependencies)
+        self.assertLessEqual({"verify", "codeql"}, dependencies)
 
 
 if __name__ == "__main__":

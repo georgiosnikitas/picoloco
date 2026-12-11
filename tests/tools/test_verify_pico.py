@@ -24,12 +24,12 @@ import tempfile
 import threading
 import time
 import types
-import unittest
 import urllib.parse
 import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from unittest import mock
+from unittest import TestCase, mock
+from unittest import main as run_tests
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORK_ROOT = Path(os.environ.get("PICOLOCO_TEST_WORK_DIR", REPO_ROOT / "build" / "verify_pico_test"))
@@ -182,7 +182,7 @@ def soak(samples: List[Dict[str, Any]], hours: float = 1 / 60, end_t: Optional[f
     return records
 
 
-class AnalysisTest(unittest.TestCase):
+class AnalysisTest(TestCase):
     def assert_only(self, report: Dict[str, Any], verdict: str, *parts: str) -> None:
         reasons = report["failures"] if verdict == FAIL else report["shortfalls"]
         self.assertEqual(report["verdict"], verdict, report["failures"] + report["shortfalls"])
@@ -692,7 +692,7 @@ class AnalysisTest(unittest.TestCase):
             self.assertIsNone(verify_pico.settable_volume(state), state)
 
 
-class SoakLoopTest(unittest.TestCase):
+class SoakLoopTest(TestCase):
     """soak's schedule over a scripted Pico, on a clock that moves only while
     the loop sleeps: state reads at 0, 10 and 20 s, a diagnostics sample at
     0 s, and a command at 25 s, in a run of 28 s."""
@@ -873,7 +873,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-class CommandTest(unittest.TestCase):
+class CommandTest(TestCase):
     def setUp(self) -> None:
         WORK_ROOT.mkdir(parents=True, exist_ok=True)
         self.work = Path(tempfile.mkdtemp(dir=WORK_ROOT))
@@ -1150,7 +1150,7 @@ def dump(slot_a: bytes = b"", slot_b: bytes = b"") -> bytes:
     return slot_a.ljust(4096, b"\xff") + slot_b.ljust(4096, b"\xff")
 
 
-class SlotsTest(unittest.TestCase):
+class SlotsTest(TestCase):
     def setUp(self) -> None:
         WORK_ROOT.mkdir(parents=True, exist_ok=True)
         self.work = Path(tempfile.mkdtemp(dir=WORK_ROOT))
@@ -1230,4 +1230,4 @@ class SlotsTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    run_tests()

@@ -6,9 +6,9 @@ import os
 import subprocess
 import sys
 import tempfile
-import unittest
 from pathlib import Path
-from unittest import mock
+from unittest import TestCase, mock
+from unittest import main as run_tests
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORK_ROOT = Path(os.environ.get("PICOLOCO_TEST_WORK_DIR", REPO_ROOT / "build" / "release_guard_test"))
@@ -17,7 +17,7 @@ sys.path.insert(0, str(REPO_ROOT / "tools"))
 import check_release  # noqa: E402
 
 
-class ReleaseGuardTest(unittest.TestCase):
+class ReleaseGuardTest(TestCase):
     def setUp(self) -> None:
         WORK_ROOT.mkdir(parents=True, exist_ok=True)
         self.root = Path(tempfile.mkdtemp(dir=WORK_ROOT))
@@ -103,4 +103,4 @@ class ReleaseGuardTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    run_tests()
