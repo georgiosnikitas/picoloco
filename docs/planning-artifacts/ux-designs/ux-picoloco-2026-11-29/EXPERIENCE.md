@@ -143,6 +143,8 @@ Behavioral; the visual contrast rules are in DESIGN.md › Colors (NFR-4).
 
 Browsers: current Safari (iOS/macOS), Chrome and Firefox. If `backdrop-filter` is missing, fall back to a solid chassis background. Plain HTTP on the LAN — no service worker or offline cache; a stale tab recovers through the unreachable → recovered states.
 
+Home-screen Lite: iOS Safari users can choose Share → Add to Home Screen and relaunch the console in standalone mode. On other browsers, use the shortcut option if available; it may open a tab. The same console opens at the saved LAN address and the Pico must be reachable.
+
 ## Key Flows
 
 The protagonists are illustrative.

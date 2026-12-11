@@ -224,6 +224,7 @@ void ConsoleServer::answer(mg_connection* c, mg_http_message& request) {
     opts.root_dir = kWebRoot;
     opts.fs = &mg_fs_packed;
     opts.extra_headers = kAssetHeaders;
+    opts.mime_types = "webmanifest=application/manifest+json";
     mg_http_serve_dir(c, &request, &opts);
   }
   if (slot != nullptr) {

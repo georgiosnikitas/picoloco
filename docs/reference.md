@@ -605,6 +605,18 @@ for the track, or the cover does not load, the console draws a generated
 cover in the theme's colors, always the same design for the same track. Use
 a current Safari, Chrome or Firefox.
 
+For Home-screen Lite, open the console in iOS Safari, choose **Share → Add to
+Home Screen**, and enable **Open as Web App** if offered. Launch PicoLoco from
+the resulting icon. On Android or desktop, use the browser's shortcut option
+if available; it may open a tab. The LAN HTTP console does not work offline.
+
+To verify on a Pico after flashing, add the shortcut and relaunch it on iOS
+and on any other browser that offers one. Clear the cache in two browsers,
+reload both consoles at the same time, and check that both render and poll.
+Check the network log for failed console requests: the page and its three
+core subresources must succeed, and a browser may request up to two more
+resources for the shortcut (manifest and icon).
+
 Every mutating console API `POST` must include
 `X-PicoLoco-Request: 1`; the console adds it automatically. A cross-origin
 browser can send a simple `POST` without the marker, but PicoLoco rejects it

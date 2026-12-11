@@ -62,6 +62,10 @@ and 4 MB of flash: no extra computer, no cloud relay, and no false success
 3. **Open the console** at `http://picoloco.local/` (or the Pico's IP
    address) from any browser on the same network.
 
+   On iPhone or iPad, use Safari's **Share → Add to Home Screen** for an
+   app-like shortcut. Other browsers may offer a shortcut that opens a tab.
+   The shortcut still needs the Pico to be reachable on the LAN.
+
 Without `config.local` the firmware still builds and boots, and reports
 `unprovisioned`. See the [technical reference](docs/reference.md) for
 [provisioning](docs/reference.md#provisioning-spotify),

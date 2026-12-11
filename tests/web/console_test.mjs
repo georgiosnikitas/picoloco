@@ -5729,7 +5729,9 @@ test("the console loads nothing from outside the Pico", () => {
     "devices.mjs",
     "diagnostics.mjs",
     "index.html",
+    "manifest.webmanifest",
     "modes.mjs",
+    "picoloco-icon.png",
     "progress.mjs",
     "recovery.mjs",
     "simulator.mjs",
@@ -5740,6 +5742,7 @@ test("the console loads nothing from outside the Pico", () => {
     "volume.mjs",
   ]);
   for (const name of files) {
+    if (name === "picoloco-icon.png") continue;
     const text = readFileSync(new URL(name, WEB_DIR), "utf8");
     assert.doesNotMatch(text, external, name);
     assert.doesNotMatch(text, /serviceWorker|prefers-color-scheme/, name);
@@ -5750,13 +5753,32 @@ test("the page loads theme-boot.js before the stylesheet, asks for no favicon, p
   const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
   assert.match(
     html,
-    /<title>PicoLoco<\/title>\s*<link rel="icon" href="data:,">\s*<script src="theme-boot.js"><\/script>\s*<link rel="stylesheet" href="console.css">\s*<script type="module" src="app.mjs"><\/script>\s*<\/head>/,
+    /<script src="theme-boot.js"><\/script>\s*<link rel="stylesheet" href="console.css">\s*<script type="module" src="app.mjs"><\/script>\s*<\/head>/,
   );
+  assert.match(html, /<link rel="icon" href="data:,">/);
   assert.match(html, /<body>\s*<div class="ambient-backdrop" id="ambientBackdrop" aria-hidden="true"><\/div>\s*<main /);
   for (const script of html.match(/<script\b[^>]*>/gi)) {
     assert.match(script, /\ssrc="[\w-]+\.m?js"/, script);
   }
   assert.doesNotMatch(html, /\sstyle=/);
+});
+
+test("the home-screen shortcut uses the console root and shares one local icon with iOS", () => {
+  const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
+  const manifestPath = html.match(/<link rel="manifest" href="(\/[^"]+)">/)?.[1];
+  assert.ok(manifestPath);
+  const manifest = JSON.parse(readFileSync(new URL(`.${manifestPath}`, WEB_DIR), "utf8"));
+  assert.equal(manifest.start_url, "/");
+  assert.equal(manifest.scope, "/");
+  assert.equal(manifest.display, "standalone");
+  assert.match(html, /<meta name="apple-mobile-web-app-capable" content="yes">/);
+  const touchIcon = html.match(/<link rel="apple-touch-icon" href="(\/[^"]+)">/)?.[1];
+  assert.ok(touchIcon);
+  assert.deepEqual(manifest.icons, [{ src: touchIcon, sizes: "180x180", type: "image/png" }]);
+  const icon = readFileSync(new URL(`.${touchIcon}`, WEB_DIR));
+  assert.equal(icon.toString("ascii", 12, 16), "IHDR");
+  assert.equal(icon.readUInt32BE(16), 180);
+  assert.equal(icon.readUInt32BE(20), 180);
 });
 
 test("the header comes first in main after the screws: the brand and the theme pill", () => {

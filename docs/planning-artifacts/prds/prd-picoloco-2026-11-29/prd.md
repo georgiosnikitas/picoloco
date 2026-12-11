@@ -54,7 +54,7 @@ George, household members, and LAN guests share one provisioned Spotify account 
 
 - **FR-14 — One-command deploy:** George builds the firmware and flashes it onto a USB-connected Pico 2 W with one command, without the VS Code extension's UI and without holding BOOTSEL when the Pico already runs PicoLoco. A failed build never flashes, and a missing Pico or `picotool` is reported with a reason.
 - **FR-15 — Release on tag:** Pushing a release tag runs an automated gate on GitHub: the host tests, an unprovisioned Release and Debug firmware build with every budget check, and the licensing and credential checks of the release checklist. Only a passing gate publishes the GitHub release, and that release stays source-only: no firmware binary is attached while the licensing questions stay open.
-- **FR-16 — Home-screen installability (deferred):** People may be able to add the console to a phone or desktop home screen and relaunch it from there. Installability metadata and a standalone launch do not require or imply offline support; a service worker and offline behavior are optional additions, and a full PWA needs a secure context (HTTPS), which a plain-HTTP LAN device cannot offer without a certificate every browser trusts. Manifest and icon requests also compete with the Pico's six inbound connections. Deferred until George chooses an option (see Story 2.5). After a decision, validate the chosen path in target browsers: for an installable option, perform a real install/add-to-home-screen and relaunch; for bookmarks-only, verify the bookmark route. In either case verify the connection cap; offline checks apply only if offline behavior is separately chosen.
+- **FR-16 — Home-screen Lite:** Add and relaunch the console from the iOS Safari home screen in standalone mode. Other browsers may offer a shortcut that opens a tab. Serve a local manifest and one icon over the same LAN HTTP origin; no full PWA, service worker or offline support. Verify shortcut creation and relaunch on target devices and that concurrent console reloads work within the existing six-connection cap (Story 2.5).
 
 ## Cross-cutting requirements
 
@@ -68,7 +68,7 @@ George, household members, and LAN guests share one provisioned Spotify account 
 
 ## Scope and success
 
-**In:** FR-1–FR-15, local hosting, deployment through George's VS Code Pico extension or the one-command deploy script, and tag-triggered source-only releases.
+**In:** FR-1–FR-16, local hosting, deployment through George's VS Code Pico extension or the one-command deploy script, and tag-triggered source-only releases.
 
 **Out:** search, queue, playlists/library browsing, seeking, shuffle/repeat, multiple accounts, outside-LAN access, physical controls/display, and on-device setup/reauthorization. The one-command script is the supported local deploy route; OTA is neither promised nor assumed.
 

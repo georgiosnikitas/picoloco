@@ -351,6 +351,10 @@ TEST_F(ConsoleServerTest, ServesEveryPackedFileWithItsMimeType) {
       type = "text/css; charset=utf-8";
     } else if (target.ends_with(".mjs") || target.ends_with(".js")) {
       type = "text/javascript; charset=utf-8";
+    } else if (target.ends_with(".webmanifest")) {
+      type = "application/manifest+json";
+    } else if (target.ends_with(".png")) {
+      type = "image/png";
     }
     SCOPED_TRACE(target);
     Response response(get(target));
@@ -359,6 +363,8 @@ TEST_F(ConsoleServerTest, ServesEveryPackedFileWithItsMimeType) {
   EXPECT_FALSE(packed("/web/console.css.gz").empty());
   EXPECT_FALSE(packed("/web/app.mjs.gz").empty());
   EXPECT_FALSE(packed("/web/theme-boot.js.gz").empty());
+  EXPECT_FALSE(packed("/web/manifest.webmanifest.gz").empty());
+  EXPECT_FALSE(packed("/web/picoloco-icon.png.gz").empty());
 }
 
 TEST_F(ConsoleServerTest, MatchingEtagGetsANotModified) {
@@ -557,17 +563,10 @@ TEST_F(ConsoleServerTest, AnAnswerNotAllSentWithin10sOfItsRequestIsClosed) {
 }
 
 // A reload as a browser makes it while another console polls: two page
-// loads and a state read at once, then each page's every other packed file
-// at once once its index.html arrived. Every one is answered in full.
+// loads and a state read at once, then both pages' render-critical files.
+// Shortcut metadata requests are browser-dependent, so verify those separately.
 TEST_F(ConsoleServerTest, TwoReloadsAndAStateReadAreAllServed) {
-  std::vector<std::string> subresources;
-  for (const mg_mem_file* file = picoloco_web_files; file->path != nullptr; ++file) {
-    const std::string_view path = file->path;
-    if (path != "/web/index.html.gz") {
-      subresources.emplace_back(path.substr(4, path.size() - 4 - 3));
-    }
-  }
-  ASSERT_EQ(subresources.size(), 3U) << "a page load needs index.html and 3 more files";
+  const std::array<std::string, 3> subresources{"/theme-boot.js", "/console.css", "/app.mjs"};
 
   const auto send_get = [&](std::string_view target) -> RawClient& {
     RawClient& client = connect();

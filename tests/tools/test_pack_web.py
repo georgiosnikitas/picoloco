@@ -179,14 +179,21 @@ class PackWebTest(unittest.TestCase):
                 self.assertFalse(self.output.exists(), "no output may be written on error")
                 (self.web / name).unlink()
 
-    def test_packs_the_console_as_four_files(self) -> None:
+    def test_packs_only_console_and_shortcut_assets(self) -> None:
         result = self.run_pack(web=REPO_ROOT / "web")
         self.assertEqual(result.returncode, 0, result.stderr)
         entries = parse(self.output.read_text(encoding="ascii"))
         paths = [path for path, _, _ in entries]
         self.assertEqual(
             paths,
-            ["/web/app.mjs.gz", "/web/console.css.gz", "/web/index.html.gz", "/web/theme-boot.js.gz"],
+            [
+                "/web/app.mjs.gz",
+                "/web/console.css.gz",
+                "/web/index.html.gz",
+                "/web/manifest.webmanifest.gz",
+                "/web/picoloco-icon.png.gz",
+                "/web/theme-boot.js.gz",
+            ],
         )
         app = gzip.decompress(dict((path, data) for path, data, _ in entries)["/web/app.mjs.gz"])
         for path in (REPO_ROOT / "web").glob("*.mjs"):

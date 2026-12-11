@@ -34,7 +34,7 @@ FR12: Token renewal — Access tokens are renewed automatically while authorizat
 FR13: Failures — Unavailable Wi-Fi/Spotify, no playback, no active device, restricted devices, unsupported volume and rate limits are handled without false success. Spotify's Retry-After is honored; if absent, bounded backoff is used. The system reconnects and resynchronizes after transient failures without a new deployment.
 FR14: One-command deploy — One command builds the firmware and flashes it onto a USB-connected Pico 2 W, rebooting a Pico that runs PicoLoco into BOOTSEL itself. A failed build never flashes; a missing Pico or `picotool` is reported with a reason.
 FR15: Release on tag — Pushing a release tag runs a GitHub Actions gate (host tests, unprovisioned Release and Debug firmware builds with every budget check, licensing and credential checks) and only a passing gate publishes a source-only GitHub release with no firmware binary attached.
-FR16: Installable console (deferred) — The console can be added to a phone or desktop home screen and opened like an app. Blocked on a decision: a true PWA needs HTTPS on the Pico, and manifest/icon requests compete with the six-connection cap (UX-DR29, AD-10).
+FR16: Home-screen Lite — The console provides a home-screen shortcut on browsers that support one, with standalone launch on iOS Safari. It stays on LAN HTTP and does not offer offline use or promise full PWA installation (UX-DR29, AD-10).
 
 ### NonFunctional Requirements
 
@@ -119,7 +119,7 @@ UX-DR25: Theme toggle behavior — Button or `T` flips Macchiato ↔ Latte, pers
 UX-DR26: Accessibility floor — Keyboard reading order header → transport → mute → fader → device cards → dock; `:focus-visible` ring on every control; `lang="en"`, `main`, labelled sections, single `h1`; announce blocking-state changes (unreachable, auth expired, recovered) once and track changes made elsewhere (`Now playing <title> by <artist>`); touch targets ≥ 44px (theme pill and fader extended with invisible padding; only drawer mode/Sync buttons exempt at 30–32px).
 UX-DR27: Reduced motion — Under `prefers-reduced-motion`, remove vinyl spin/slide, visualizer bounce, LED pulse, toast slide, drawer/chevron animation and color fades; state changes appear instantly.
 UX-DR28: Voice, tone & microcopy — Plain, friendly copy with no HTTP codes or technical terms on the main surface (detail only in the drawer); keep mockup microcopy verbatim (`Now Playing`, `Paused`, `No Active Device`, `N available`, `Active`, `Muted`, `Volume N%`, `Next: <title>`, `Previous: <title>`, `Switching to <name>…`, `Playing on <name>`, empty-devices copy); single `…` character everywhere; status colors always paired with a word.
-UX-DR29: Browser/platform support — Current Safari (iOS/macOS), Chrome and Firefox; plain HTTP on the LAN; no service worker or offline cache; stale tabs recover via unreachable → recovered states.
+UX-DR29: Browser/platform support — Current Safari (iOS/macOS), Chrome and Firefox; plain HTTP on the LAN; Home-screen Lite on iOS Safari and browser shortcuts where supported; no service worker or offline cache; stale tabs recover via unreachable → recovered states.
 
 ### FR Coverage Map
 
@@ -873,7 +873,7 @@ So that I can start in minutes and follow links for depth.
 **When** they move out of the README  
 **Then** they live in `docs/reference.md` with working links, and nothing is lost.
 
-### Story 2.5: Decide how the console can be installed on devices (deferred)
+### Story 2.5: Add a Home-screen Lite shortcut
 
 As a household member,
 I want to add PicoLoco to my phone or desktop home screen,
@@ -881,10 +881,6 @@ So that it opens like an app.
 
 **Requirements:** FR16; UX-DR29; AD-9, AD-10.
 
-**Decision needed (George), options:**
+**Decision:** Home-screen Lite. Use one local manifest and one shared icon, keep the built-in favicon suppressed, and retain plain LAN HTTP. Chrome shortcuts may open a tab rather than a standalone window. Full PWA and offline support are out of scope.
 
-1. **Home-screen lite** — a small web app manifest, one icon and Apple touch meta. iOS Safari's Add to Home Screen opens it standalone; Android and desktop Chrome create a shortcut that opens in a tab. Costs one or two extra requests per page load against the six-connection cap; revisits AI-4's "no favicon request" and UX-DR29.
-2. **Full PWA** — HTTPS on the Pico with a certificate every household browser trusts (private CA installed on each device). A service worker and offline cache are only needed if offline behavior is separately chosen. Large: TLS server memory, certificate provisioning, and a reversal of UX-DR29.
-3. **Stay as is** — bookmarks only.
-
-**Acceptance Criteria (once an option is chosen):** the chosen option is recorded in UX-DR29 and EXPERIENCE.md; for an installable option, the selected browsers actually install or add the console to the home screen and relaunch it successfully, or for bookmarks-only, the bookmark route is verified; the page-load request count is re-verified against the connection cap with a two-browser reload test; and the console tests are updated to match. Installability and relaunch do not imply offline behavior: service-worker caching and offline acceptance are required only if that separate option is selected.
+**Acceptance Criteria:** Add the console to the iOS home screen and relaunch it in standalone mode. On Android/desktop, verify the browser shortcut when offered. Reload concurrently in two browsers against a Pico and confirm the required console assets load with the six-connection cap unchanged. Verify the separately requested shortcut assets with host tests.

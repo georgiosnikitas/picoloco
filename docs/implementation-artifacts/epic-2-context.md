@@ -4,7 +4,7 @@
 
 ## Goal
 
-Make PicoLoco straightforward to build, flash, release and understand: provide a reliable one-command USB deployment path, gate and publish source-only releases automatically, keep code and secret scanning clear, and make the README a concise entry point. The console installation request remains deferred until George chooses an approach.
+Make PicoLoco straightforward to build, flash, release and understand: provide a reliable one-command USB deployment path, gate and publish source-only releases automatically, keep code and secret scanning clear, make the README a concise entry point, and offer a lightweight console shortcut.
 
 ## Stories
 
@@ -12,7 +12,7 @@ Make PicoLoco straightforward to build, flash, release and understand: provide a
 - Story 2.2: Gate and publish releases from tags
 - Story 2.3: Keep code scanning at zero findings
 - Story 2.4: Make the README a short front door
-- Story 2.5: Decide how the console can be installed on devices (deferred)
+- Story 2.5: Add a Home-screen Lite shortcut
 
 ## Requirements & Constraints
 
@@ -32,9 +32,9 @@ Make PicoLoco straightforward to build, flash, release and understand: provide a
 ## UX & Interaction Patterns
 
 - Deployment should replace extension-UI steps and manual BOOTSEL entry when PicoLoco is already running. README quick-start instructions should lead newcomers through provisioning, building, flashing, testing and release guidance, with links for detail.
-- Story 2.5 is a decision, not an implementation commitment. Options are home-screen-lite, a full PWA, or bookmarks only. Plain-HTTP LAN hosting does not provide the trusted HTTPS context required for installation; service-worker/offline behavior is a separate choice. Extra manifest/icon requests also consume the Pico's six-connection capacity. Once George chooses, record the decision in UX-DR29 and EXPERIENCE.md, recheck page-load requests against the connection cap with a two-browser reload test, and align console tests.
+- Story 2.5 uses Home-screen Lite: a manifest and one shared icon, with standalone launch on iOS Safari and browser shortcuts elsewhere when supported. Plain HTTP remains; full PWA installation and offline behavior are out of scope. Manifest and icon requests share the existing six-connection capacity.
 
 ## Cross-Story Dependencies
 
 - Story 2.2 relies on Story 1.16's release/credential protections and existing build gates.
-- Story 2.5 is blocked pending George's option choice; afterward its UX records, request-cap verification and console tests must agree.
+- Story 2.5 requires on-device shortcut creation and relaunch plus a paired reload on the Pico; host tests cover the packed assets and paired core reload.
