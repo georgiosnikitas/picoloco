@@ -21,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -191,6 +192,24 @@ class ConsoleServerTest : public ::testing::Test {
   }
 
   RawClient& connect() { return clients_.emplace_back(mgr_, server_.port()); }
+
+  // Polls Mongoose for about `ms` milliseconds of real time.
+  void poll_for(std::uint64_t ms) {
+    const std::uint64_t limit_ms = mg_millis() + ms;
+    while (mg_millis() < limit_ms) {
+      mg_mgr_poll(&mgr_, 5);
+    }
+  }
+
+  // The server's end of the one inbound connection open, or null.
+  mg_connection* accepted() {
+    for (mg_connection* c = mgr_.conns; c != nullptr; c = c->next) {
+      if (c->is_accepted) {
+        return c;
+      }
+    }
+    return nullptr;
+  }
 
   // Sends one request on a new connection and waits for the server to answer
   // and close it.
@@ -385,29 +404,168 @@ TEST_F(ConsoleServerTest, OnlyGetReadsTheState) {
   EXPECT_FALSE(poller_.poll_due(0));
 }
 
-TEST_F(ConsoleServerTest, ASeventhConnectionIsClosedOnAcceptAndTheOthersCarryOn) {
+constexpr std::string_view kStateRequest = "GET /api/state HTTP/1.1\r\nHost: picoloco.local\r\n\r\n";
+
+TEST_F(ConsoleServerTest, ConnectionsBeyondTheSixGetAnEmpty503AndTheSixCarryOn) {
   std::array<RawClient*, ConsoleServer::kMaxConnections> six{};
   for (RawClient*& client : six) {
     client = &connect();
   }
   ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 6; }));
-  RawClient& seventh = connect();
-  ASSERT_TRUE(poll_until([&] { return seventh.closed; }));
-  EXPECT_TRUE(seventh.received.empty());
-  EXPECT_EQ(server_.open_connections(), 6U);
+  std::array<RawClient*, ConsoleServer::kMaxRefusals> refused{};
+  for (RawClient*& client : refused) {
+    client = &connect();
+  }
+  ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 12; }));
+  for (RawClient* client : refused) {
+    EXPECT_FALSE(client->closed) << "a refused connection waits for its request";
+    client->send(kStateRequest);
+  }
+  for (RawClient* client : refused) {
+    ASSERT_TRUE(poll_until([&] { return client->closed; }));
+    Response response(client->received);
+    ASSERT_TRUE(response.parsed()) << response.text();
+    EXPECT_EQ(response.status(), 503);
+    EXPECT_EQ(response.header("Retry-After"), "1");
+    EXPECT_EQ(response.header("Cache-Control"), "no-store");
+    EXPECT_EQ(response.header("Connection"), "close");
+    EXPECT_EQ(response.header("Content-Length"), "0");
+    EXPECT_TRUE(response.body().empty());
+  }
+  EXPECT_FALSE(poller_.poll_due(0)) << "a refused state request is not a read";
+  ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 6; }));
   for (const RawClient* client : six) {
     EXPECT_FALSE(client->closed);
   }
 
   // One of the six is still served, and its slot frees once it closes.
-  six[0]->send("GET /api/state HTTP/1.1\r\nHost: picoloco.local\r\n\r\n");
+  six[0]->send(kStateRequest);
   ASSERT_TRUE(poll_until([&] { return six[0]->closed; }));
   Response response(six[0]->received);
   EXPECT_EQ(response.status(), 200);
   ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 5; }));
   RawClient& replacement = connect();
   ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 6; }));
-  EXPECT_FALSE(replacement.closed);
+  replacement.send(kStateRequest);
+  ASSERT_TRUE(poll_until([&] { return replacement.closed; }));
+  EXPECT_EQ(Response(replacement.received).status(), 200) << "a freed slot serves again";
+}
+
+TEST_F(ConsoleServerTest, AThirteenthConnectionIsClosedOnAccept) {
+  for (std::size_t i = 0; i < ConsoleServer::kMaxConnections + ConsoleServer::kMaxRefusals; ++i) {
+    connect();
+  }
+  ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 12; }));
+  RawClient& thirteenth = connect();
+  ASSERT_TRUE(poll_until([&] { return thirteenth.closed; }));
+  EXPECT_TRUE(thirteenth.received.empty());
+  EXPECT_EQ(server_.open_connections(), 12U);
+}
+
+TEST_F(ConsoleServerTest, AConnectionWithoutAWholeRequestWithin3sIsClosed) {
+  clock_.set(1000);
+  RawClient& silent = connect();
+  RawClient& partial = connect();
+  ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 2; }));
+  partial.send("GET /api/state HTTP/1.1\r\nHost: picoloco.local\r\n");
+  clock_.set(1000 + ConsoleServer::kRequestDeadlineMs - 1);
+  poll_for(50);
+  EXPECT_FALSE(silent.closed);
+  EXPECT_FALSE(partial.closed);
+  clock_.set(1000 + ConsoleServer::kRequestDeadlineMs);
+  ASSERT_TRUE(poll_until([&] { return silent.closed && partial.closed; }));
+  EXPECT_TRUE(silent.received.empty());
+  EXPECT_TRUE(partial.received.empty());
+  EXPECT_EQ(server_.open_connections(), 0U);
+  EXPECT_FALSE(poller_.poll_due(0));
+}
+
+TEST_F(ConsoleServerTest, ASilentRefusedConnectionIsClosedAfter3sToo) {
+  for (std::size_t i = 0; i < ConsoleServer::kMaxConnections + 1; ++i) {
+    connect();
+  }
+  ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 7; }));
+  clock_.set(ConsoleServer::kRequestDeadlineMs);
+  ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 0; }));
+  for (const RawClient& client : clients_) {
+    EXPECT_TRUE(client.received.empty());
+  }
+}
+
+TEST_F(ConsoleServerTest, AnAnswerNotAllSentWithin10sOfItsRequestIsClosed) {
+  // The bundled app.mjs goes out MG_IO_SIZE at a time, a chunk or two per
+  // poll, so one poll at a time catches it on its way whatever the sockets
+  // buffer.
+  RawClient& client = connect();
+  ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 1; }));
+  clock_.set(2000);
+  client.send(std::string("GET /app.mjs HTTP/1.1\r\nHost: picoloco.local\r\n") + std::string(kGzip) +
+              "\r\n");
+  mg_connection* server_end = nullptr;
+  for (int i = 0; i < 1000 && (server_end == nullptr || server_end->pfn_data == nullptr); ++i) {
+    mg_mgr_poll(&mgr_, 1);
+    server_end = accepted();
+  }
+  ASSERT_NE(server_end, nullptr);
+  ASSERT_NE(server_end->pfn_data, nullptr) << "the answer must be on its way";
+  clock_.set(2000 + ConsoleServer::kAnswerDeadlineMs - 1);
+  mg_mgr_poll(&mgr_, 0);
+  ASSERT_EQ(accepted(), server_end);
+  ASSERT_NE(server_end->pfn_data, nullptr) << "the answer must still be on its way";
+  EXPECT_FALSE(server_end->is_closing);
+  clock_.set(2000 + ConsoleServer::kAnswerDeadlineMs);
+  mg_mgr_poll(&mgr_, 0);
+  ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 0 && client.closed; }));
+  Response response(client.received);
+  ASSERT_TRUE(response.parsed());
+  EXPECT_LT(response.body().size(), std::stoul(response.header("Content-Length"))) << "the answer was cut off";
+}
+
+// A reload as a browser makes it while another console polls: two page
+// loads and a state read at once, then each page's every other packed file
+// at once once its index.html arrived. Every one is answered in full.
+TEST_F(ConsoleServerTest, TwoReloadsAndAStateReadAreAllServed) {
+  std::vector<std::string> subresources;
+  for (const mg_mem_file* file = picoloco_web_files; file->path != nullptr; ++file) {
+    const std::string_view path = file->path;
+    if (path != "/web/index.html.gz") {
+      subresources.emplace_back(path.substr(4, path.size() - 4 - 3));
+    }
+  }
+  ASSERT_EQ(subresources.size(), 3U) << "a page load needs index.html and 3 more files";
+
+  const auto send_get = [&](std::string_view target) -> RawClient& {
+    RawClient& client = connect();
+    client.send("GET " + std::string(target) + " HTTP/1.1\r\nHost: picoloco.local\r\n" +
+                std::string(kGzip) + "\r\n");
+    return client;
+  };
+  RawClient& first_index = send_get("/");
+  RawClient& second_index = send_get("/");
+  RawClient& state = send_get("/api/state");
+  ASSERT_TRUE(poll_until([&] { return first_index.closed && second_index.closed && state.closed; }));
+  for (RawClient* client : {&first_index, &second_index}) {
+    Response response(client->received);
+    expect_asset(response, "/web/index.html.gz", "text/html; charset=utf-8");
+  }
+  EXPECT_EQ(Response(state.received).status(), 200);
+
+  std::vector<std::pair<RawClient*, std::string>> loads;
+  for (int page = 0; page < 2; ++page) {
+    for (const std::string& target : subresources) {
+      loads.emplace_back(&send_get(target), target);
+    }
+  }
+  ASSERT_TRUE(poll_until([&] {
+    return std::all_of(loads.begin(), loads.end(), [](const auto& load) { return load.first->closed; });
+  }));
+  for (const auto& [client, target] : loads) {
+    SCOPED_TRACE(target);
+    Response response(client->received);
+    ASSERT_TRUE(response.parsed()) << response.text();
+    EXPECT_EQ(response.status(), 200);
+    EXPECT_TRUE(response.body() == packed("/web" + target + ".gz"));
+  }
 }
 
 // --- Transport commands ------------------------------------------------------

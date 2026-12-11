@@ -22,3 +22,9 @@
     - The last sector (`0x3FF000`) was unchanged too.
     - The dumps held the refresh token and were deleted once compared.
     See the 2026-12-07 entries under Results in `docs/verification/pico-resource-budgets.md`.
+- source_spec: `docs/implementation-artifacts/spec-epic-1-ai-4-console-reload-reliability.md`
+  summary: The console's silent first-read retry goes at 0 ms and ignores the cap 503's `Retry-After: 1`, so it may hit a still-full cap and show unreachable (medium, unverified).
+  evidence: Settle with a Pico trace during the AI-1 reload stress re-run: count how often a refused `/api/state` read is followed by a refused retry.
+- source_spec: `docs/implementation-artifacts/spec-epic-1-ai-4-console-reload-reliability.md`
+  summary: Up to 12 inbound connections (6 serving, 6 refusing) may raise heap high-water above what the 400 KiB RAM budget was last measured with (medium, unverified).
+  evidence: Settle with `verify_pico.py soak` heap high-water while reloads saturate the cap on hardware.

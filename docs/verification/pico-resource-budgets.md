@@ -14,7 +14,7 @@ From the architecture (AD-7, AD-10, AD-11) and the PRD (NFR-1, NFR-2):
 | Flash: the image, packed console included | at most 2 MiB (2,097,152 bytes) of the 4 MB flash | the build, `tools/check_firmware.py` |
 | Config sectors | the image stays clear of `0x3FD000`–`0x3FFFFF` | the build, `tools/check_flash_reserve.cmake` |
 | RAM: peak static + stack high-water + heap high-water | at most 400 KiB (409,600 bytes) of the 520 KiB (532,480 bytes) SRAM | static part: the build; the peak: `verify_pico.py soak` |
-| Inbound HTTP connections | 6; a 7th is closed on accept | host tests |
+| Inbound HTTP connections | 6 served; the 7th–12th get an empty `503` with `Retry-After: 1`; a 13th is closed on accept; each closes 3 s after accept without a full request, or 10 s after its request without its answer sent | host tests |
 | Outbound Spotify connections | 2, one per host | host tests |
 | `MG_IO_SIZE` | 2048 | `static_assert` in `src/app/main.cpp` |
 | `MG_MAX_RECV_SIZE` | 20480 | `static_assert` in `src/app/main.cpp` |
@@ -77,11 +77,22 @@ go unchecked`.
 ## Host evidence
 
 From the `host` preset (`ctest --preset host`, 584 of 584 passed on
-2026-12-07):
+2026-12-07; 589 of 589 after the AI-4 reload fix below):
 
-- **Inbound cap.** `ConsoleServerTest.ASeventhConnectionIsClosedOnAcceptAndTheOthersCarryOn`
-  (`tests/adapters/console_server_test.cpp`): a 7th connection is closed on
-  accept, and the other 6 are still served.
+- **Inbound cap.** In `tests/adapters/console_server_test.cpp`:
+  `ConsoleServerTest.ConnectionsBeyondTheSixGetAnEmpty503AndTheSixCarryOn`
+  (the 7th to 12th connections get an empty `503` with `Retry-After: 1`,
+  and the 6 are still served) and
+  `ConsoleServerTest.AThirteenthConnectionIsClosedOnAccept`.
+- **Connection deadlines.** `ConsoleServerTest.AConnectionWithoutAWholeRequestWithin3sIsClosed`,
+  `ConsoleServerTest.ASilentRefusedConnectionIsClosedAfter3sToo` and
+  `ConsoleServerTest.AnAnswerNotAllSentWithin10sOfItsRequestIsClosed`.
+- **Reload.** `ConsoleServerTest.TwoReloadsAndAStateReadAreAllServed`: two
+  page loads and a state read at once, then both pages' 3 other files at
+  once, all served whole. `pack_web` bundles `app.mjs` and its imports, so
+  the packed console is 4 files (`index.html`, `theme-boot.js`,
+  `console.css`, `app.mjs`) and a load is 4 requests instead of 16
+  (`tests/tools/test_pack_web.py`; `web_console` imports the real bundle).
 - **One connection per host.** `UpstreamChannelTest.AllowsOneOutstandingRequest`
   and `UpstreamChannelTest.SequentialRequestsReuseOneConnection`
   (`tests/core/upstream_channel_test.cpp`), the rule the upstream transport
@@ -313,6 +324,7 @@ The stories' manual checks, run against live Spotify.
 - **Reload stress:** `FAIL`.
   - A scripted browser fetched the 16 console files over 6 connections, with no retries.
   - 5 of 10 single loads and 9 of 12 paired loads lost at least one file, to resets and 8 s timeouts.
+  - Fixed on the host by AI-4 (a bundled 4-file console, refusal `503`s and connection deadlines; see Host evidence). Re-run on the Pico pending.
 - **Device restrictions:** none of the listed outputs, a computer and a TV, was restricted.
 - **Unexplained:** one `pause` failed with HTTP 403. Its log was lost at the next reboot.
 - **USB:** the Release firmware printed 0 bytes on USB serial in 12 s.

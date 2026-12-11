@@ -103,8 +103,9 @@ add_custom_command(
 )
 add_custom_target(picoloco_roots ALL DEPENDS ${PICOLOCO_ROOTS_HEADER})
 
-# Build-dir-only packed console (AD-9): every file in web/, gzipped into one
-# Mongoose packed-FS C file, regenerated when web/ or its generator changes.
+# Build-dir-only packed console (AD-9): every file in web/, with app.mjs a
+# bundle of itself and the modules it imports (not packed on their own),
+# gzipped into one Mongoose packed-FS C file, regenerated when web/ or its generator changes.
 set(PICOLOCO_WEB_DIR ${CMAKE_BINARY_DIR}/generated_web)
 set(PICOLOCO_WEB_FS ${PICOLOCO_WEB_DIR}/picoloco_web_fs.c)
 file(GLOB_RECURSE PICOLOCO_WEB_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/web/*)

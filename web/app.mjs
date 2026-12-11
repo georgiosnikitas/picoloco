@@ -7,7 +7,9 @@
 // pending until a later snapshot shows that device active, reports a failure,
 // or 10 s pass. The fader and the mute key show a new level at once, send it,
 // and keep it pending until a later snapshot confirms it, reports a failure,
-// or 10 s pass. A read that gives no snapshot makes the Pico unreachable
+// or 10 s pass. A read that gives no snapshot is retried at once, changing
+// nothing on show, since one lost to the Pico's connection cap says little;
+// a second in a row makes the Pico unreachable
 // until one does: the stage says so in red, every control is disabled,
 // progress freezes, and the reads back off from 2.5 s to 30 s; the first
 // snapshot after it, or after an error status, says Back online, and one
@@ -206,10 +208,12 @@ export function createConsole(doc, env) {
   let payload = null;
   let readFailure = null;
   let lastError = null;
-  // Whether this mode has had a snapshot yet, and how many reads in a row
-  // have failed since its last one.
+  // Whether this mode has had a snapshot yet, how many reads in a row have
+  // failed since its last one, not counting the first, and whether that
+  // first one has failed, silently.
   let connected = false;
   let readFailures = 0;
+  let retried = false;
   // The last snapshot that arrived, and when; until then, null. While the
   // last read failed, it is that snapshot as unreachableSnapshot() keeps it,
   // with its own time.
@@ -1038,7 +1042,9 @@ export function createConsole(doc, env) {
   }
 
   // One read in this mode, which first posts /api/sync when a Sync still has
-  // to; a refused or unanswered Sync reads nothing. A failed read makes the
+  // to; a refused or unanswered Sync reads nothing. The first failed read
+  // after a snapshot, or of this mode, only retries at once: nothing shows,
+  // and a waiting Sync waits for the retry. Any other failed read makes the
   // Pico unreachable, with the last snapshot kept as unreachableSnapshot()
   // freezes it, and is the read failure until a read succeeds; the first of
   // a run is also the last error, as is a snapshot that turns to an error
@@ -1087,6 +1093,7 @@ export function createConsole(doc, env) {
     if (next !== null) {
       recovery = recoveryToast(readFailure !== null, snapshot, next);
       readFailures = 0;
+      retried = false;
       readFailure = null;
       if (ERROR_STATUSES.includes(next.status) && snapshot?.status !== next.status) {
         lastError = `The Pico reported ${next.status}.`;
@@ -1110,6 +1117,13 @@ export function createConsole(doc, env) {
       } else if (first) {
         showToast(MODE_COPY[mode].started.text, MODE_COPY[mode].started.tone);
       }
+    } else if (refusal === null && !retried) {
+      retried = true;
+      if (!doc.hidden) {
+        readTimer = env.setTimeout(poll, 0);
+      }
+      readSoon = false;
+      return;
     } else if (refusal === null) {
       // The read failed; a refused Sync read nothing. The first failure of a
       // run freezes the snapshot as it showed.
@@ -1201,6 +1215,7 @@ export function createConsole(doc, env) {
     modeEnv = envFor(next);
     connected = false;
     readFailures = 0;
+    retried = false;
     reading?.abort();
     reading = null;
     env.clearTimeout(readTimer);

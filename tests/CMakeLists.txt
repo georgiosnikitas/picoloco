@@ -324,6 +324,10 @@ if(PICOLOCO_NODE)
     add_test(NAME web_console
         COMMAND ${PICOLOCO_NODE} --test ${CMAKE_CURRENT_SOURCE_DIR}/web/console_test.mjs
     )
+    # The suite builds the served app.mjs bundle with pack_web into a work dir.
+    set_tests_properties(web_console PROPERTIES ENVIRONMENT
+        "PICOLOCO_PYTHON=${Python3_EXECUTABLE};PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/web_console_work"
+    )
 else()
     message(STATUS "Node.js not found: the web_console test is skipped")
 endif()

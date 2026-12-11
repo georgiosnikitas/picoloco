@@ -21,6 +21,9 @@ constexpr unsigned kMaxPercent = 100;
 // and its ETag changes with its content (AD-9).
 constexpr const char* kAssetHeaders = "Cache-Control: no-cache\r\nConnection: close\r\n";
 constexpr const char* kWebRoot = "/web";
+constexpr int kServiceUnavailable = 503;
+constexpr const char* kRefusalHeaders =
+    "Retry-After: 1\r\nCache-Control: no-store\r\nConnection: close\r\n";
 
 struct TransportRoute {
   const char* uri;
@@ -113,6 +116,9 @@ void ConsoleServer::on_event(mg_connection* c, int ev, void* ev_data) {
       self.close_when_sent(c);
       break;
     case MG_EV_POLL:
+      self.close_when_sent(c);
+      self.enforce_deadline(c);
+      break;
     case MG_EV_WRITE:
       self.close_when_sent(c);
       break;
@@ -125,16 +131,27 @@ void ConsoleServer::on_event(mg_connection* c, int ev, void* ev_data) {
 }
 
 void ConsoleServer::accept(mg_connection* c) {
+  // slot_of(nullptr) finds the first free slot, a serving one before any
+  // refusal slot.
   Slot* slot = slot_of(nullptr);
   if (slot == nullptr) {
-    c->is_closing = 1;  // All slots are taken.
+    c->is_closing = 1;  // Every serving and refusal slot is taken.
     return;
   }
+  *slot = Slot{};
   slot->connection = c;
-  slot->answered = false;
+  slot->refused = slot >= &slots_[kMaxConnections];
+  slot->since_ms = clock_.now_ms();
 }
 
 void ConsoleServer::answer(mg_connection* c, mg_http_message& request) {
+  Slot* const slot = slot_of(c);
+  if (slot != nullptr && slot->refused) {
+    mg_http_reply(c, kServiceUnavailable, kRefusalHeaders, "");
+    slot->answered = true;
+    slot->since_ms = clock_.now_ms();
+    return;
+  }
   // A rate-limit wait may have ended since the last main-loop pass; every
   // answer reads the status as it stands now.
   poller_.tick(clock_.now_ms());
@@ -165,7 +182,7 @@ void ConsoleServer::answer(mg_connection* c, mg_http_message& request) {
     // AD-11's watchdog check: closed() records the request once the answer
     // is out, and main() then hangs. A request that only arrives as its
     // connection closes can never be answered, so it asks for nothing.
-    if (Slot* slot = slot_of(c); slot != nullptr && !c->is_closing) {
+    if (slot != nullptr && !c->is_closing) {
       slot->hang = true;
     }
     mg_http_reply(c, kAccepted, kJsonHeaders, "{\"v\":1}");
@@ -177,8 +194,9 @@ void ConsoleServer::answer(mg_connection* c, mg_http_message& request) {
     opts.extra_headers = kAssetHeaders;
     mg_http_serve_dir(c, &request, &opts);
   }
-  if (Slot* slot = slot_of(c); slot != nullptr) {
+  if (slot != nullptr) {
     slot->answered = true;
+    slot->since_ms = clock_.now_ms();
   }
 }
 
@@ -274,6 +292,21 @@ void ConsoleServer::close_when_sent(mg_connection* c) {
   const Slot* slot = slot_of(c);
   if (slot != nullptr && slot->answered && c->pfn_data == nullptr) {
     c->is_draining = 1;  // Sends what is queued, then closes.
+  }
+}
+
+// A connection still without a whole request 3 s after its accept, or still
+// sending its answer 10 s after its request, closes at once and frees its
+// slot.
+void ConsoleServer::enforce_deadline(mg_connection* c) {
+  const Slot* slot = slot_of(c);
+  if (slot == nullptr || c->is_closing) {
+    return;
+  }
+  const std::uint64_t deadline_ms = slot->answered ? kAnswerDeadlineMs : kRequestDeadlineMs;
+  const std::uint64_t now = clock_.now_ms();
+  if (now >= slot->since_ms && now - slot->since_ms >= deadline_ms) {
+    c->is_closing = 1;
   }
 }
 

@@ -45,12 +45,23 @@ namespace picoloco::adapters::http {
 // other request is served from the packed console files. Every response
 // says "Connection: close" and the connection closes once it is sent, so
 // idle keep-alive sockets cannot hold the at most 6 inbound connections
-// (AD-10); a 7th is closed as soon as it is accepted. Mongoose holds a
-// pointer to it for every connection, so it must outlive the manager's
-// connections.
+// (AD-10). Nor can a silent one: a connection whose request is not whole 3 s
+// after it was accepted is closed, and so is one whose answer is not all
+// sent 10 s after its request, which frees its slot. While all 6 are taken,
+// up to 6 more connections are held in refusal slots, under the same
+// deadlines; each answers its request with an empty 503, "Retry-After: 1",
+// "Cache-Control: no-store" and "Connection: close", then closes, so a
+// browser sees a clean refusal rather than a reset. Any connection beyond
+// those 12 is closed as soon as it is accepted. Mongoose holds a pointer to
+// it for every connection, so it must outlive the manager's connections.
 class ConsoleServer {
  public:
   static constexpr std::size_t kMaxConnections = 6;
+  static constexpr std::size_t kMaxRefusals = 6;
+  // How long after its accept a connection may take to send a whole request.
+  static constexpr std::uint64_t kRequestDeadlineMs = 3000;
+  // How long after its request a connection may take to send all its answer.
+  static constexpr std::uint64_t kAnswerDeadlineMs = 10000;
 
   ConsoleServer(mg_mgr& mgr, const core::PlaybackModel& model, core::Poller& poller,
                 const core::TokenManager& tokens, core::CommandQueue& commands,
@@ -63,7 +74,7 @@ class ConsoleServer {
   // listens on `url`, e.g. "http://0.0.0.0:80". False when it cannot listen.
   [[nodiscard]] bool start(const mg_mem_file* files, const char* url);
 
-  // Inbound connections open now.
+  // Inbound connections open now, the refused ones among them.
   std::size_t open_connections() const;
 
   // The port it listens on, or 0 before a successful start().
@@ -77,7 +88,9 @@ class ConsoleServer {
   struct Slot {
     mg_connection* connection = nullptr;
     bool answered = false;
-    bool hang = false;  // It asked for the Debug hang.
+    bool hang = false;     // It asked for the Debug hang.
+    bool refused = false;  // A refusal slot: its request gets the 503.
+    std::uint64_t since_ms = 0;  // When it was accepted, then when it was answered.
   };
 
   static void on_event(mg_connection* c, int ev, void* ev_data);
@@ -89,6 +102,7 @@ class ConsoleServer {
   void sync(mg_connection* c);
   void diagnose(mg_connection* c);
   void close_when_sent(mg_connection* c);
+  void enforce_deadline(mg_connection* c);
   void closed(mg_connection* c);
   Slot* slot_of(const mg_connection* c);
 
@@ -102,7 +116,8 @@ class ConsoleServer {
   const core::UpstreamOutcomes& outcomes_;
   const DiagSource& diag_;
   mg_connection* listener_ = nullptr;
-  std::array<Slot, kMaxConnections> slots_{};
+  // The first kMaxConnections serve; the rest refuse.
+  std::array<Slot, kMaxConnections + kMaxRefusals> slots_{};
   bool hang_requested_ = false;
 };
 

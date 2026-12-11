@@ -3,7 +3,10 @@
 // DOM, fake timers and a fake fetch, so no browser is needed.
 
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import vm from "node:vm";
 
@@ -543,6 +546,12 @@ async function nextRead(env) {
   return reads[0].ms;
 }
 
+// Fires the read that the first failed read of a run scheduled at once, and
+// waits for it to settle.
+async function retry(env) {
+  assert.equal(await nextRead(env), 0, "the first failed read of a run is retried at once");
+}
+
 // A started console whose first read answers with `first`, and whose
 // storage is `storage`. The toast that first snapshot brings is dismissed, so
 // a test sees only the ones after it.
@@ -788,11 +797,12 @@ const UNREACHABLE_STAGE = Object.freeze({
   device: "Placeholder Speaker",
 });
 
-test("any read that gives no snapshot makes the Pico unreachable, and the next read still comes 2.5 s later", async () => {
+test("any read that gives no snapshot, twice in a row, makes the Pico unreachable, and the next read still comes 2.5 s later", async () => {
   for (const reply of [rejects(), failsWith(503), failsWith(404), notJson(), answers({ v: 2, status: "idle" }), answers(null)]) {
     const { el, env } = await started();
-    env.replies.push(reply);
+    env.replies.push(reply, reply);
     assert.equal(await nextRead(env), POLL_DELAY_MS);
+    await retry(env);
     assert.deepEqual(shows(el), UNREACHABLE_STAGE);
     assert.ok(el.trackArtist.classes.has("is-error"), "the artist line is red");
     assert.equal(pendingPolls(env).length, 1, "the first failure waits 2.5 s");
@@ -803,20 +813,58 @@ test("any read that gives no snapshot makes the Pico unreachable, and the next r
   }
 });
 
-test("a read with no answer within 5 s is abandoned, and the Pico is unreachable", async () => {
+test("a read with no answer within 5 s is abandoned, and a second makes the Pico unreachable", async () => {
   const { el, env } = await started();
-  env.replies.push(hangs());
-  const [poll] = pendingPolls(env);
-  poll.cleared = true;
-  const settled = poll.callback();
-  const timeout = env.timeouts.find((timer) => timer.ms === FETCH_TIMEOUT_MS && !timer.cleared);
-  assert.ok(timeout, "the read has a 5 s timeout");
-  assert.equal(pendingReads(env).length, 0, "no read while one is in flight");
-  timeout.callback();
-  await settled;
-  assert.ok(env.requests.at(-1).options.signal.aborted);
+  for (let n = 0; n < 2; n += 1) {
+    env.replies.push(hangs());
+    const [read] = pendingReads(env);
+    read.cleared = true;
+    const settled = read.callback();
+    const timeout = env.timeouts.find((timer) => timer.ms === FETCH_TIMEOUT_MS && !timer.cleared);
+    assert.ok(timeout, "the read has a 5 s timeout");
+    assert.equal(pendingReads(env).length, 0, "no read while one is in flight");
+    timeout.callback();
+    await settled;
+    assert.ok(env.requests.at(-1).options.signal.aborted);
+  }
   assert.deepEqual(shows(el), UNREACHABLE_STAGE);
   assert.equal(pendingPolls(env).length, 1);
+});
+
+test("one failed read changes nothing on show and is retried at once; a second in a row shows the Pico unreachable", async () => {
+  for (const reply of [rejects(), failsWith(503), hangs()]) {
+    const { el, env } = await started();
+    const before = shows(el);
+    const toasts = toastsShown(el);
+    const banner = { text: el.bannerText.textContent, lastError: el.bannerLastError.hidden };
+    env.replies.push(reply);
+    const [read] = pendingReads(env);
+    read.cleared = true;
+    const settled = read.callback();
+    env.timeouts.find((timer) => timer.ms === FETCH_TIMEOUT_MS && !timer.cleared).callback();
+    await settled;
+    assert.deepEqual(shows(el), before, "the stage is unchanged");
+    assert.equal(el.btnPlayPause.disabled, false, "the controls stay enabled");
+    assert.deepEqual(toasts, [], "no toast");
+    assert.deepEqual({ text: el.bannerText.textContent, lastError: el.bannerLastError.hidden }, banner, "no banner change");
+    assert.equal(pendingReads(env)[0]?.ms, 0, "the retry goes at once");
+
+    // The retry succeeds: still nothing to see, and reads go every 2.5 s.
+    env.replies.push(answers(snapshot()));
+    await retry(env);
+    assert.deepEqual(shows(el), before);
+    assert.deepEqual(toasts, []);
+    assert.equal(el.bannerLastError.hidden, true);
+    assert.equal(pendingPolls(env).length, 1);
+
+    // A later run gets its own silent retry; its second failure shows.
+    env.replies.push(rejects(), rejects());
+    await nextPoll(env);
+    assert.deepEqual(shows(el), before);
+    await retry(env);
+    assert.deepEqual(shows(el), UNREACHABLE_STAGE);
+    assert.deepEqual(toasts, [UNREACHABLE_TOAST.text]);
+  }
 });
 
 test("fetchSnapshot accepts only a 200 with a v1 JSON object", async () => {
@@ -1383,8 +1431,9 @@ test("the pill is never disabled: it works before a snapshot, while unreachable,
     toggles(doc, el);
   }
   const { doc, el, env } = await started();
-  env.replies.push(rejects());
+  env.replies.push(rejects(), rejects());
   await nextRead(env);
+  await retry(env);
   assert.equal(el.trackTitle.textContent, "Can't reach picoloco");
   toggles(doc, el);
   const simulator = await inSimulator();
@@ -1414,8 +1463,9 @@ test("the status LED follows the stage: red with a failure, green playing, off i
 
   // Red while unreachable, then the state's color with the next snapshot.
   const { el, env } = await started();
-  env.replies.push(rejects());
+  env.replies.push(rejects(), rejects());
   await nextRead(env);
+  await retry(env);
   assert.equal(led(el), "led led-red");
   env.replies.push(rejects());
   await nextRead(env);
@@ -3919,13 +3969,17 @@ test("a Sync while a read is in flight waits for it and posts nothing, and anoth
   assert.deepEqual(toast(el), SYNCED);
   assert.equal(pendingPolls(env).length, 1);
 
-  // A Sync that waits for a read that fails says so.
+  // A Sync that waits for a read that fails waits for its retry too, and
+  // says so when that fails as well.
   const failing = gated(rejects());
-  env.replies.push(failing.reply);
+  env.replies.push(failing.reply, rejects());
   const failed = startNextPoll(env);
   el.btnSyncState.click();
   failing.open();
+  const shown = toastsShown(el);
   await failed;
+  assert.deepEqual(shown, [], "the first failure shows nothing");
+  await retry(env);
   assert.deepEqual(toast(el), syncFailed(NO_ANSWER));
   assert.equal(env.requests.filter((request) => request.url === SYNC_URL).length, 0);
 });
@@ -4037,13 +4091,16 @@ test("every load starts in Live and says Connected to Live Pico API once, after 
   assert.equal(el.btnSyncState.disabled, false);
 });
 
-test("a failed first read announces the Pico unreachable and shows the first load unreachable, and the snapshot after it says Back online instead of Connected", async () => {
+test("failed first reads announce the Pico unreachable and show the first load unreachable, and the snapshot after them says Back online instead of Connected", async () => {
   const doc = fakeDocument();
   const env = fakeEnv();
   const shown = toastsShown(doc.el);
-  env.replies.push(rejects());
+  env.replies.push(rejects(), rejects());
   await createConsole(doc, env).start();
   const { el } = doc;
+  assert.deepEqual(shown, [], "the first failure shows nothing");
+  assert.equal(el.trackTitle.textContent, "Connecting…");
+  await retry(env);
   assert.deepEqual(toast(el), UNREACHABLE_TOAST);
   assert.equal(el.bannerLastError.textContent, "Last error: GET /api/state failed: no answer.", "not the announcement");
   assert.deepEqual(shows(el), {
@@ -4706,8 +4763,9 @@ test("a failed read turns the pill and banner red; once a read succeeds the bann
   for (const [reply, detail, pill, pillTone, read] of cases) {
     const { el, env } = await started();
     const before = drawer(el);
-    env.replies.push(after(env, 40, reply));
+    env.replies.push(after(env, 40, reply), after(env, 40, reply));
     await nextPoll(env);
+    await retry(env);
     const shown = drawer(el);
     assert.deepEqual([shown.pill, shown.pillTone], [pill, pillTone], detail);
     assert.deepEqual([shown.banner, shown.bannerTone], [`GET /api/state failed: ${detail}. ${READ_FAILED_TAIL}`, "err"], detail);
@@ -4725,8 +4783,9 @@ test("a failed read turns the pill and banner red; once a read succeeds the bann
 
 test("only the first failed read of a run is the last error, while the banner follows the latest", async () => {
   const { el, env } = await started();
-  env.replies.push(rejects());
+  env.replies.push(rejects(), rejects());
   await nextRead(env);
+  await retry(env);
   env.replies.push(failsWith(503));
   await nextRead(env);
   assert.equal(drawer(el).banner, `GET /api/state failed: HTTP 503. ${READ_FAILED_TAIL}`);
@@ -4735,8 +4794,9 @@ test("only the first failed read of a run is the last error, while the banner fo
   // After a success, the next failure is the first of a new run.
   env.replies.push(answers(snapshot()));
   await nextRead(env);
-  env.replies.push(notJson());
+  env.replies.push(notJson(), notJson());
   await nextRead(env);
+  await retry(env);
   assert.equal(drawer(el).lastError, "Last error: GET /api/state failed: not a v1 snapshot.");
 });
 
@@ -4749,8 +4809,9 @@ test("a refused Sync reads nothing, so it changes no read failure, and its red t
   assert.deepEqual([drawer(el).pill, drawer(el).pillTone], ["503 Service Unavailable (0ms)", "err"]);
   assert.equal(drawer(el).lastError, "Last error: Sync didn't go through — Spotify needs re-authorizing.");
 
-  env.replies.push(failsWith(503));
+  env.replies.push(failsWith(503), failsWith(503));
   await nextPoll(env);
+  await retry(env);
   env.repliesTo(SYNC_URL).push(rejects());
   el.btnSyncState.click(1);
   await fire(env, 0);
@@ -4817,8 +4878,9 @@ test("rate limited is peach in the pill and banner, and counts down each tick, n
 
 test("a switch shows the drawer's first-load state, the new mode's first exchange and payload, and a late reply from before it changes nothing", async () => {
   const { el, env } = await started();
-  env.replies.push(rejects());
+  env.replies.push(rejects(), rejects());
   await nextPoll(env);
+  await retry(env);
   assert.equal(drawer(el).lastError, "Last error: GET /api/state failed: no answer.");
   const late = gated(after(env, 25, answers(snapshot({ status: "auth_expired" }))));
   env.replies.push(late.reply);
@@ -5011,8 +5073,9 @@ test("a read that fails while playing makes the Pico unreachable: red lines, eve
   tick();
   assert.equal(el.timeElapsed.textContent, "01:00");
   const cover = el.albumCoverImage.src;
-  env.replies.push(rejects());
+  env.replies.push(rejects(), rejects());
   assert.equal(await nextRead(env), POLL_DELAY_MS);
+  await retry(env);
 
   assert.deepEqual(shows(el), UNREACHABLE_STAGE);
   assert.ok(el.trackArtist.classes.has("is-error"));
@@ -5044,6 +5107,9 @@ test("a read that fails while playing makes the Pico unreachable: red lines, eve
 
 test("failed reads back off from 2.5 s to 30 s, a Sync or showing the tab reads at once, and a snapshot brings 2.5 s back", async () => {
   const { doc, el, env } = await started();
+  env.replies.push(rejects());
+  await nextRead(env);
+  assert.deepEqual(readDelays(env), [0], "the first failure retries at once");
   const waits = [];
   for (let i = 0; i < 6; i += 1) {
     env.replies.push(rejects());
@@ -5051,7 +5117,7 @@ test("failed reads back off from 2.5 s to 30 s, a Sync or showing the tab reads 
     waits.push(...readDelays(env));
   }
   assert.deepEqual(waits, [2500, 5000, 10000, 20000, 30000, 30000]);
-  assert.deepEqual(urlsSince(env, 0).filter((url) => url === STATE_URL).length, 7);
+  assert.deepEqual(urlsSince(env, 0).filter((url) => url === STATE_URL).length, 8);
 
   // A Sync goes at once, and its failed read keeps the longest wait.
   env.repliesTo(SYNC_URL).push(syncs());
@@ -5072,8 +5138,9 @@ test("failed reads back off from 2.5 s to 30 s, a Sync or showing the tab reads 
 
 test("the first snapshot after failed reads says Back online, keeps the last error, and reads go every 2.5 s again", async () => {
   const { el, env } = await started();
-  env.replies.push(rejects());
+  env.replies.push(rejects(), rejects());
   await nextRead(env);
+  await retry(env);
   env.replies.push(failsWith(503));
   await nextRead(env);
   dismissToast(el);
@@ -5103,8 +5170,9 @@ test("the first snapshot after failed reads says Back online, keeps the last err
 
 test("Back online comes after the settle toasts of its snapshot", async () => {
   const { el, env } = await accepted("btnNext", 1);
-  env.replies.push(rejects());
+  env.replies.push(rejects(), rejects());
   await nextRead(env);
+  await retry(env);
   assert.deepEqual(busy(el), ["btnNext"], "still pending");
   env.replies.push(answers(withCommand({ track: OTHER_TRACK, progress_ms: 0 }, 1, "next", "done")));
   await nextRead(env);
@@ -5266,8 +5334,9 @@ test("while unreachable the Devices card keeps its line and badge as last shown"
   ];
   for (const [first, text, badge] of cases) {
     const { el, env } = await started(first);
-    env.replies.push(rejects());
+    env.replies.push(rejects(), rejects());
     await nextRead(env);
+    await retry(env);
     assert.equal(el.trackTitle.textContent, "Can't reach picoloco", first.status);
     assert.deepEqual(
       [el.deviceState.textContent, el.deviceState.hidden, el.deviceCountBadge.textContent, cards(el).length],
@@ -5279,8 +5348,9 @@ test("while unreachable the Devices card keeps its line and badge as last shown"
 
 test("a Sync's own toast gives way to Back online and to the slow-down toast on the same read", async () => {
   const { el, env } = await started();
-  env.replies.push(rejects());
+  env.replies.push(rejects(), rejects());
   await nextRead(env);
+  await retry(env);
   env.repliesTo(SYNC_URL).push(syncs());
   env.replies.push(answers(snapshot()));
   el.btnSyncState.click(1);
@@ -5302,7 +5372,7 @@ test("a Sync's own toast gives way to Back online and to the slow-down toast on 
 
 test("a switch from an unreachable Live shows the first-load state, then Simulator mode active, with the failed reads forgotten", async () => {
   const { el, env } = await started();
-  for (let i = 0; i < 3; i += 1) {
+  for (let i = 0; i < 4; i += 1) {
     env.replies.push(rejects());
     await nextRead(env);
   }
@@ -5324,10 +5394,12 @@ test("a switch from an unreachable Live shows the first-load state, then Simulat
   assert.deepEqual(toast(el), SIMULATOR_ACTIVE);
   assert.deepEqual(readDelays(env), [POLL_DELAY_MS], "the count was reset");
 
-  // Back in Live, a first failure waits 2.5 s again.
+  // Back in Live, a first failure retries at once again, and the next
+  // waits 2.5 s.
   el.btnLiveMode.click(1);
-  env.replies.push(rejects());
+  env.replies.push(rejects(), rejects());
   await fire(env, 0);
+  await retry(env);
   assert.equal(el.trackTitle.textContent, "Can't reach picoloco");
   assert.deepEqual(readDelays(env), [POLL_DELAY_MS]);
 });
@@ -5389,12 +5461,13 @@ const NOW_PLAYING_OTHER = Object.freeze({ text: "Now playing Another Track by An
 test("a Pico that drops is announced once, in red, and the last error stays the failed read", async () => {
   const { el, env } = await started();
   const shown = toastsShown(el);
-  env.replies.push(rejects());
+  env.replies.push(rejects(), rejects());
   await nextRead(env);
+  await retry(env);
   assert.deepEqual(toast(el), UNREACHABLE_TOAST);
   env.replies.push(rejects());
   await nextRead(env);
-  assert.deepEqual(shown, [UNREACHABLE_TOAST.text], "the second read shows no toast");
+  assert.deepEqual(shown, [UNREACHABLE_TOAST.text], "the next read shows no toast");
   assert.equal(drawer(el).lastError, "Last error: GET /api/state failed: no answer.");
 });
 
@@ -5427,8 +5500,9 @@ test("a failure that turns into another is announced again", async () => {
 
   // Unreachable, then Spotify isn't responding: no Back online in between.
   const { el, env } = await started();
-  env.replies.push(rejects());
+  env.replies.push(rejects(), rejects());
   await nextRead(env);
+  await retry(env);
   const after = toastsShown(el);
   env.replies.push(answers(snapshot({ status: "spotify_unavailable" })));
   await nextRead(env);
@@ -5437,8 +5511,9 @@ test("a failure that turns into another is announced again", async () => {
   // And the other way round.
   const offline = await started(snapshot({ status: "offline" }));
   const dropped = toastsShown(offline.el);
-  offline.env.replies.push(rejects());
+  offline.env.replies.push(rejects(), rejects());
   await nextRead(offline.env);
+  await retry(offline.env);
   assert.deepEqual(dropped, [UNREACHABLE_TOAST.text]);
 });
 
@@ -5465,9 +5540,10 @@ test("a Sync whose read begins a failure announces it instead of Synced, and a f
   const failing = await started();
   const order = toastsShown(failing.el);
   failing.env.repliesTo(SYNC_URL).push(syncs());
-  failing.env.replies.push(rejects());
+  failing.env.replies.push(rejects(), rejects());
   failing.el.btnSyncState.click(1);
   await fire(failing.env, 0);
+  await retry(failing.env);
   assert.deepEqual(order, [UNREACHABLE_TOAST.text, "Sync didn't go through — PicoLoco didn't answer."]);
   assert.equal(drawer(failing.el).lastError, "Last error: Sync didn't go through — PicoLoco didn't answer.");
 });
@@ -5506,8 +5582,9 @@ test("a track started elsewhere after none is announced", async () => {
 
 test("a recovery onto a new track says Back online only", async () => {
   const { el, env } = await started();
-  env.replies.push(rejects());
+  env.replies.push(rejects(), rejects());
   await nextRead(env);
+  await retry(env);
   const shown = toastsShown(el);
   env.replies.push(answers(snapshot({ track: OTHER_TRACK })));
   await nextRead(env);
@@ -5663,11 +5740,11 @@ test("the console loads nothing from outside the Pico", () => {
   }
 });
 
-test("the page loads theme-boot.js before the stylesheet, puts the backdrop first in body, and has no inline script or style", () => {
+test("the page loads theme-boot.js before the stylesheet, asks for no favicon, puts the backdrop first in body, and has no inline script or style", () => {
   const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
   assert.match(
     html,
-    /<title>PicoLoco<\/title>\s*<script src="theme-boot.js"><\/script>\s*<link rel="stylesheet" href="console.css">\s*<script type="module" src="app.mjs"><\/script>\s*<\/head>/,
+    /<title>PicoLoco<\/title>\s*<link rel="icon" href="data:,">\s*<script src="theme-boot.js"><\/script>\s*<link rel="stylesheet" href="console.css">\s*<script type="module" src="app.mjs"><\/script>\s*<\/head>/,
   );
   assert.match(html, /<body>\s*<div class="ambient-backdrop" id="ambientBackdrop" aria-hidden="true"><\/div>\s*<main /);
   for (const script of html.match(/<script\b[^>]*>/g)) {
@@ -5968,4 +6045,38 @@ test("the page's policy keeps it local and sends no referrer", () => {
   assert.match(policy[1], /(^|;\s*)default-src 'self'(;|$)/);
   assert.doesNotMatch(policy[1], /unsafe-inline|unsafe-eval/);
   assert.match(html, /<meta name="referrer" content="no-referrer">/);
+});
+
+// --- The packed bundle --------------------------------------------------------
+
+// The Pico serves app.mjs as one bundle of it and its imports (pack_web
+// --bundle). This builds that bundle into a work dir and checks that it is
+// the same console.
+const REPO = fileURLToPath(new URL("../..", import.meta.url));
+
+test("the bundle pack_web serves exports what web/app.mjs does, and a console created from it renders a snapshot", async () => {
+  const workDir = process.env.PICOLOCO_TEST_WORK_DIR ?? path.join(REPO, "build", "web_console_work");
+  rmSync(workDir, { recursive: true, force: true });
+  mkdirSync(workDir, { recursive: true });
+  const bundlePath = path.join(workDir, "app.mjs");
+  const run = spawnSync(
+    process.env.PICOLOCO_PYTHON ?? "python3",
+    ["-B", path.join(REPO, "tools", "pack_web.py"), "--web", path.join(REPO, "web"), "--bundle", bundlePath],
+    { encoding: "utf8" },
+  );
+  assert.equal(run.status, 0, run.stderr);
+
+  const source = await import("../../web/app.mjs");
+  const bundled = await import(pathToFileURL(bundlePath).href);
+  assert.deepEqual(Object.keys(bundled).sort(), Object.keys(source).sort());
+  assert.ok(readdirSync(workDir).every((name) => name === "app.mjs"), "only the bundle is written");
+
+  const doc = fakeDocument();
+  const env = fakeEnv();
+  env.replies.push(answers(snapshot()));
+  await bundled.createConsole(doc, env).start();
+  assert.equal(doc.el.trackTitle.textContent, "Placeholder Track");
+  assert.equal(doc.el.trackArtist.textContent, "Placeholder Artist One, Placeholder Artist Two");
+  assert.deepEqual(toast(doc.el), CONNECTED);
+  rmSync(workDir, { recursive: true, force: true });
 });
