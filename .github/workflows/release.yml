@@ -1,0 +1,132 @@
+# Gate every release tag and publish a source-only GitHub release (FR-15,
+# Story 2.2). Run it by hand (workflow_dispatch) for the checks alone.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Build, test and check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      verified_sha: ${{ steps.verified.outputs.sha }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Confirm the pushed tag is the commit under test
+        id: verified
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          actual="$(git rev-parse --verify "${GITHUB_REF}^{commit}")"
+          if [[ "${actual}" != "${GITHUB_SHA}" ]]; then
+            echo "::error::Tag ${TAG} points to ${actual}, not the workflow commit ${GITHUB_SHA}"
+            exit 1
+          fi
+          echo "sha=${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
+
+      - name: Refuse a release that exists before the gate
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: python3 tools/check_release.py new-release --tag "${TAG}"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+
+      - name: Install the pinned toolchain
+        run: |
+          bash .github/scripts/install-pico-toolchain.sh
+          {
+            echo "CMAKE=${HOME}/.pico-sdk/cmake/v4.3.4/bin"
+            echo "PICO_SDK_PATH=${HOME}/.pico-sdk/sdk/2.3.1"
+            echo "PICO_TOOLCHAIN_PATH=${HOME}/.pico-sdk/toolchain/15_2_Rel1"
+          } >> "${GITHUB_ENV}"
+
+      - name: Host tests
+        run: |
+          "${CMAKE}/cmake" --preset host -DPICOLOCO_REQUIRE_WEB_CONSOLE_TEST=ON
+          "${CMAKE}/ctest" --test-dir build/host --show-only=json-v1 |
+            python3 tools/check_web_console_registration.py
+          "${CMAKE}/cmake" --build --preset host
+          "${CMAKE}/ctest" --preset host
+
+      - name: Firmware, Release and Debug, unprovisioned, with every budget check
+        run: |
+          test ! -e config.local
+          for preset in pico2_w pico2_w_debug; do
+            "${CMAKE}/cmake" --preset "${preset}" \
+              -Dpicotool_DIR="${HOME}/.pico-sdk/picotool/2.3.1/picotool" \
+              -Dpioasm_DIR="${HOME}/.pico-sdk/tools/2.3.1/pioasm"
+            "${CMAKE}/cmake" --build --preset "${preset}"
+            test -s "build/${preset}/picoloco.uf2"
+          done
+
+      - name: Licensing notices are intact
+        run: |
+          sha256sum --check --strict <<'EOF'
+          e9da98e6b76b15b8955802ee6b8aa7c8be00f691d52f6212ff9299b244ca2018  third_party/mongoose/mongoose.c
+          d12bfdd9dcc88df21825bd6e93577177714b0d42f601af94e56c6f4512a97d3c  third_party/mongoose/mongoose.h
+          f0d9cfd6f7d92f6ec061a5fb2882f67d2521a151bf09a637c33ca6181834b048  third_party/mongoose/LICENSE
+          edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6  LICENSES/GPL-2.0-only.txt
+          308028e93fcf84972523cdf6e616f73168546b4953895f516d01287f16fe7bee  LICENSES/Feather-MIT.txt
+          b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57  LICENSES/Lucide-ISC.txt
+          EOF
+
+      - name: No commit holds a firmware binary or credentials
+        run: python3 tools/check_release.py history
+
+  release:
+    name: Publish the source-only release
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      VERIFIED_SHA: ${{ needs.verify.outputs.verified_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the tag still identifies the tested commit
+        run: python3 tools/check_release.py tag --tag "${TAG}" --expected-commit "${VERIFIED_SHA}"
+
+      - name: Create the release only after the gate
+        run: |
+          python3 tools/check_release.py new-release --tag "${TAG}"
+          flags=()
+          if [[ "${TAG}" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "${TAG}" --verify-tag --generate-notes --title "PicoLoco ${TAG}" "${flags[@]}"
+
+      - name: The release carries no attached files
+        run: |
+          assets="$(gh release view "${TAG}" --json assets --jq '.assets[].name')"
+          if [[ -n "${assets}" ]]; then
+            echo "::error::Release ${TAG} has attached files, but releases are source-only:"
+            echo "${assets}"
+            exit 1
+          fi

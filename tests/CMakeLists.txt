@@ -317,8 +317,35 @@ add_test(NAME pack_web
 set_tests_properties(pack_web PROPERTIES
     ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/pack_web_work"
 )
+add_test(NAME flash
+    COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_flash
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools
+)
+set_tests_properties(flash PROPERTIES
+    ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/flash_work"
+)
+add_test(NAME check_release_guards
+    COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_check_release
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools
+)
+set_tests_properties(check_release_guards PROPERTIES
+    ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/release_guard_work"
+)
+add_test(NAME check_codeql_sarif
+    COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_check_codeql_sarif
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools
+)
+set_tests_properties(check_codeql_sarif PROPERTIES
+    ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/codeql_sarif_work"
+)
+add_test(NAME check_web_console_registration
+    COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_check_web_console_registration
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools
+)
 
 # The browser console's logic, with Node.js 18 or later when it is installed.
+option(PICOLOCO_REQUIRE_WEB_CONSOLE_TEST
+    "Fail configuration unless the browser-console test can be registered" OFF)
 find_program(PICOLOCO_NODE node)
 if(PICOLOCO_NODE)
     add_test(NAME web_console
@@ -328,6 +355,8 @@ if(PICOLOCO_NODE)
     set_tests_properties(web_console PROPERTIES ENVIRONMENT
         "PICOLOCO_PYTHON=${Python3_EXECUTABLE};PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/web_console_work"
     )
+elseif(PICOLOCO_REQUIRE_WEB_CONSOLE_TEST)
+    message(FATAL_ERROR "Node.js is required to register the web_console release test")
 else()
     message(STATUS "Node.js not found: the web_console test is skipped")
 endif()

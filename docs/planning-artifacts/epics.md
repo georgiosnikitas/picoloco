@@ -32,6 +32,9 @@ FR10: Diagnostics — An initially collapsed drawer shows mode, connection/error
 FR11: Provisioning — One Spotify Premium account with playback permissions is used. Wi-Fi credentials, Spotify client ID and refresh token come from a private config file produced with a PC authorization helper. No setup or Spotify login screen exists on the Pico.
 FR12: Token renewal — Access tokens are renewed automatically while authorization is valid. Returned replacement refresh tokens persist across restart; the existing token is retained if none is returned. Expired/revoked authorization stops affected commands and reports an error. After George reauthorizes on the PC and redeploys, the newly supplied token supersedes saved credentials.
 FR13: Failures — Unavailable Wi-Fi/Spotify, no playback, no active device, restricted devices, unsupported volume and rate limits are handled without false success. Spotify's Retry-After is honored; if absent, bounded backoff is used. The system reconnects and resynchronizes after transient failures without a new deployment.
+FR14: One-command deploy — One command builds the firmware and flashes it onto a USB-connected Pico 2 W, rebooting a Pico that runs PicoLoco into BOOTSEL itself. A failed build never flashes; a missing Pico or `picotool` is reported with a reason.
+FR15: Release on tag — Pushing a release tag runs a GitHub Actions gate (host tests, unprovisioned Release and Debug firmware builds with every budget check, licensing and credential checks) and only a passing gate publishes a source-only GitHub release with no firmware binary attached.
+FR16: Installable console (deferred) — The console can be added to a phone or desktop home screen and opened like an app. Blocked on a decision: a true PWA needs HTTPS on the Pico, and manifest/icon requests compete with the six-connection cap (UX-DR29, AD-10).
 
 ### NonFunctional Requirements
 
@@ -40,6 +43,8 @@ NFR2: Reliability — 48 hours of normal connected operation with periodic comma
 NFR3: Performance — Several seconds of latency is acceptable; reliable commands matter more than subsecond response. Requests are bounded and pending/failure status is exposed. The mockup's illustrative timeout is not a required target.
 NFR4: Accessibility — Buttons and fader support keyboard operation, visible focus and accessible labels/state. Status changes are announced to assistive technology. Global shortcuts do not intercept form input or modified shortcuts. Reduced-motion behavior is preserved; no horizontal overflow on mobile or desktop.
 NFR5: Assets and trust — Essential HTML, styles, scripts and fallback artwork are served locally with no CDN dependencies. Optional Spotify artwork downloads are never required for operation. Credentials are never served to browsers or committed to version control. The LAN is the access boundary; guests intentionally share account control.
+NFR6: Code health — GitHub code scanning (CodeQL, including code-quality queries) and secret scanning report zero open findings on the default branch; findings are fixed in code, and dismissed only as proven false positives with the reason recorded.
+NFR7: Documentation — `README.md` stays short (what PicoLoco is, build, flash, test, release, where to find more) and links to the planning artifacts and `docs/` rather than repeating them.
 
 Success metrics to verify through stories:
 - SM1: Playback/device tests on eligible devices reach the intended confirmed state; injected faults produce visible failure, not success (validates FR2–FR6, FR13).
@@ -131,6 +136,9 @@ FR10: Epic 1 - Provide diagnostics, action feedback and redacted browser-visible
 FR11: Epic 1 - Provision one Spotify account through private config and a PC authorization helper.
 FR12: Epic 1 - Renew access tokens, persist replacement refresh tokens and recover from reauthorization.
 FR13: Epic 1 - Handle service/device/rate-limit failures visibly and recover from transient faults.
+FR14: Epic 2 - Build and flash the Pico with one command.
+FR15: Epic 2 - Gate every release tag in GitHub Actions and publish source-only releases.
+FR16: Epic 2 - Installable console, deferred pending a decision (Story 2.5).
 
 ## User-Value Breakdown
 
@@ -761,3 +769,120 @@ So that PicoLoco is not released with a misleading MIT-only license statement.
 **When** project documentation is reviewed for this gate  
 **Then** no release is marked ready until the GPLv2 disclosure and notices are present  
 **And** firmware binaries containing private credentials are not published.
+
+### Epic 2: Build, release and maintain PicoLoco
+
+George can flash a Pico with one command, every release tag is gated and published automatically as a source-only release, the repository stays free of code-scanning findings, and a newcomer understands the project from a short README. The installable-console request is captured with its constraints and waits for a decision.
+
+**FRs covered:** FR14, FR15, FR16 (deferred). **NFRs:** NFR6, NFR7.
+
+**Delivery guardrails:** No firmware binary, `config.local` or generated config header is ever published or committed (AD-6, Story 1.16). CI builds are unprovisioned. Existing build gates (budgets, layering, no lwIP/mbedTLS) run unchanged in CI. Requirements and decisions stay in the planning artifacts, not the README.
+
+### Story 2.1: Build and flash the Pico with one command
+
+As George,
+I want one command that builds the firmware and flashes it onto my Pico,
+So that I can deploy a change without clicking through the VS Code extension or holding BOOTSEL.
+
+**Requirements:** FR14; AD-13.
+
+**Acceptance Criteria:**
+
+**Given** the toolchain is installed under `~/.pico-sdk` and a Pico 2 W is connected over USB  
+**When** I run `python3 tools/flash.py`  
+**Then** it configures and builds the `pico2_w` preset and loads `build/pico2_w/picoloco.uf2` with `picotool load -x`, rebooting a running PicoLoco into BOOTSEL itself (`-f`)  
+**And** `--debug` uses the `pico2_w_debug` preset and `--no-build` flashes the last build.
+
+**Given** the build fails, the UF2 is missing, or `picotool` cannot be found  
+**When** the script runs  
+**Then** it exits non-zero with a reason and never flashes.
+
+**Given** the script is documented  
+**When** a newcomer reads `README.md`  
+**Then** it names `tools/flash.py` as the way to build and deploy.
+
+### Story 2.2: Gate and publish releases from tags
+
+As the repository maintainer,
+I want every release tag to run the full build and release checks on GitHub,
+So that no release is published unless it builds, passes its tests and meets the licensing and credential rules.
+
+**Requirements:** FR15; Story 1.16; AD-6, AD-10.
+
+**Acceptance Criteria:**
+
+**Given** a tag `v*` is pushed  
+**When** the release workflow runs  
+**Then** it installs the pinned toolchain (checksums verified), runs `ctest --preset host`, and builds the `pico2_w` and `pico2_w_debug` presets without `config.local`, with every post-build budget check  
+**And** it verifies the notice checksums and that no commit holds a firmware binary, `config.local` or `picoloco_config.h`.
+
+**Given** every check passed  
+**When** the workflow publishes  
+**Then** it creates (or keeps) the GitHub release for the tag with generated notes and no attached files, and fails if the release has any attached file.
+
+**Given** the workflow is started by hand (`workflow_dispatch`)  
+**When** it runs  
+**Then** it performs the checks without publishing anything.
+
+**Given** the workflow's own security  
+**When** it is reviewed  
+**Then** jobs have least-privilege `permissions`, third-party actions are pinned to commit SHAs, and no firmware is uploaded as an artifact.
+
+### Story 2.3: Keep code scanning at zero findings
+
+As the repository maintainer,
+I want code scanning and secret scanning to report no open findings,
+So that real problems stand out the moment they appear.
+
+**Requirements:** NFR6.
+
+**Acceptance Criteria:**
+
+**Given** the open CodeQL alerts on `main` (2026-12-11: `js/bad-tag-filter` in `tests/web/console_test.mjs`, two `py/clear-text-storage-sensitive-data` in `tests/tools/test_gen_config.py`)  
+**When** the fixes are pushed and CodeQL re-runs  
+**Then** each alert closes as fixed, and the tests keep checking the same behavior.
+
+**Given** new code from Epic 2 (workflow, scripts)  
+**When** it is scanned  
+**Then** it adds no finding.
+
+**Given** CodeQL analyzes a pull request, the default branch, or a release tag
+
+**When** the `security-and-quality` suite completes for C/C++, JavaScript/TypeScript and Python
+
+**Then** any SARIF finding fails the check, and the SARIF is uploaded for GitHub alert tracking.
+
+### Story 2.4: Make the README a short front door
+
+As a newcomer to the repository,
+I want a README that says what PicoLoco is and how to build, flash, test and release it,
+So that I can start in minutes and follow links for depth.
+
+**Requirements:** NFR7.
+
+**Acceptance Criteria:**
+
+**Given** the README  
+**When** it is read  
+**Then** it has an introduction, hardware and features, quick start (provision, build, flash), tests, releases, project documentation links and a license summary  
+**And** it does not repeat requirements, architecture or design that live in `docs/planning-artifacts/`.
+
+**Given** detailed operating notes (build gates, verification, Wi-Fi, log, TLS bundle, configuration, Spotify access, console API, release checklist)  
+**When** they move out of the README  
+**Then** they live in `docs/reference.md` with working links, and nothing is lost.
+
+### Story 2.5: Decide how the console can be installed on devices (deferred)
+
+As a household member,
+I want to add PicoLoco to my phone or desktop home screen,
+So that it opens like an app.
+
+**Requirements:** FR16; UX-DR29; AD-9, AD-10.
+
+**Decision needed (George), options:**
+
+1. **Home-screen lite** — a small web app manifest, one icon and Apple touch meta. iOS Safari's Add to Home Screen opens it standalone; Android and desktop Chrome create a shortcut that opens in a tab. Costs one or two extra requests per page load against the six-connection cap; revisits AI-4's "no favicon request" and UX-DR29.
+2. **Full PWA** — HTTPS on the Pico with a certificate every household browser trusts (private CA installed on each device), plus a service worker. Large: TLS server memory, certificate provisioning, and a reversal of UX-DR29.
+3. **Stay as is** — bookmarks only.
+
+**Acceptance Criteria (once an option is chosen):** the chosen option is recorded in UX-DR29 and EXPERIENCE.md; for an installable option, the selected browsers actually install or add the console to the home screen and relaunch it successfully, or for bookmarks-only, the bookmark route is verified; the page-load request count is re-verified against the connection cap with a two-browser reload test; and the console tests are updated to match. Installability and relaunch do not imply offline behavior: service-worker caching and offline acceptance are required only if that separate option is selected.

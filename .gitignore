@@ -77,7 +77,7 @@ config.local
 
 # Firmware binaries and the generated config header: a provisioned build
 # embeds credentials in both, and neither is ever published (see the License
-# section of README.md)
+# section of docs/reference.md)
 *.uf2
 *.elf
 *.bin

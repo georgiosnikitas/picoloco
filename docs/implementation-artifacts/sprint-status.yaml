@@ -30,7 +30,7 @@
 # - Retrospective appends its action items to action_items; the status view surfaces open ones
 
 generated: 11-29-2026 22:25
-last_updated: 12-11-2026 21:18
+last_updated: 12-11-2026 21:58
 project: picoloco
 project_key: NOKEY
 tracking_system: file-system
@@ -55,6 +55,13 @@ development_status:
   1-15-verify-pico-resource-budgets-and-reliability: done
   1-16-resolve-firmware-licensing-before-release: done
   epic-1-retrospective: done
+  epic-2: in-progress
+  2-1-build-and-flash-the-pico-with-one-command: review
+  2-2-gate-and-publish-releases-from-tags: review
+  2-3-keep-code-scanning-at-zero-findings: in-progress
+  2-4-make-the-readme-a-short-front-door: review
+  2-5-decide-how-the-console-can-be-installed-on-devices: backlog
+  epic-2-retrospective: optional
 action_items:
   - id: "epic-1-retro-item-1-run-hardware-checks"
     epic: 1

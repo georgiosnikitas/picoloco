@@ -23,7 +23,8 @@ WORK_ROOT = Path(os.environ.get("PICOLOCO_TEST_WORK_DIR", REPO_ROOT / "build" / 
 sys.path.insert(0, str(GEN_CONFIG.parent))
 import gen_config  # noqa: E402
 
-SECRET = "sup3r-s3cret-v4lue"
+# A recognizable placeholder that the generator must never echo or leak.
+CANARY = "sup3r-s3cret-v4lue"
 
 
 class GenConfigTest(unittest.TestCase):
@@ -49,8 +50,8 @@ class GenConfigTest(unittest.TestCase):
         self.assertFalse(self.output.exists(), "no header may be written on error")
         for fragment in fragments:
             self.assertIn(fragment, result.stderr)
-        self.assertNotIn(SECRET, result.stderr)
-        self.assertNotIn(SECRET, result.stdout)
+        self.assertNotIn(CANARY, result.stderr)
+        self.assertNotIn(CANARY, result.stdout)
 
     def test_missing_config_writes_empty_values(self) -> None:
         result = self.run_gen(None)
@@ -65,11 +66,11 @@ class GenConfigTest(unittest.TestCase):
         self.assertIn('kWifiSsid[] =\n    "\\110\\157\\155\\145";', self.output.read_text())
 
     def test_unknown_key_is_named_without_value(self) -> None:
-        result = self.run_gen(f"WIFI_SSID=ok\nFOO={SECRET}\n".encode())
+        result = self.run_gen(f"WIFI_SSID=ok\nFOO={CANARY}\n".encode())
         self.assert_rejected(result, "unknown key FOO", "line 2")
 
     def test_over_capacity_names_key_and_limit(self) -> None:
-        result = self.run_gen(f"WIFI_SSID={SECRET * 2}\n".encode())
+        result = self.run_gen(f"WIFI_SSID={CANARY * 2}\n".encode())
         self.assert_rejected(result, "WIFI_SSID", "32")
 
     def test_value_at_capacity_is_accepted(self) -> None:
@@ -81,23 +82,23 @@ class GenConfigTest(unittest.TestCase):
         self.assert_rejected(result, "WIFI_SSID", "32")
 
     def test_malformed_line_reports_line_number_only(self) -> None:
-        result = self.run_gen(f"# comment\n\n{SECRET}\n".encode())
+        result = self.run_gen(f"# comment\n\n{CANARY}\n".encode())
         self.assert_rejected(result, "line 3")
 
     def test_duplicate_key_is_rejected(self) -> None:
-        result = self.run_gen(f"WIFI_SSID=a\nWIFI_SSID={SECRET}\n".encode())
+        result = self.run_gen(f"WIFI_SSID=a\nWIFI_SSID={CANARY}\n".encode())
         self.assert_rejected(result, "duplicate key WIFI_SSID", "line 2")
 
     def test_error_does_not_replace_existing_header(self) -> None:
         self.assertEqual(self.run_gen(b"WIFI_SSID=ok\n").returncode, 0)
         before = self.output.read_bytes()
-        result = self.run_gen(f"FOO={SECRET}\n".encode())
+        result = self.run_gen(f"FOO={CANARY}\n".encode())
         self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn(SECRET, result.stderr)
+        self.assertNotIn(CANARY, result.stderr)
         self.assertEqual(self.output.read_bytes(), before)
 
     def test_unchanged_output_is_left_untouched(self) -> None:
-        config = f"WIFI_SSID=ssid\nSPOTIFY_REFRESH_TOKEN={SECRET}\n".encode()
+        config = f"WIFI_SSID=ssid\nSPOTIFY_REFRESH_TOKEN={CANARY}\n".encode()
         self.assertEqual(self.run_gen(config).returncode, 0)
         past = 1_000_000_000
         os.utime(self.output, (past, past))
@@ -115,8 +116,8 @@ class GenConfigTest(unittest.TestCase):
         self.assertNotEqual(self.output.read_bytes(), before)
 
     def test_non_key_text_before_equals_is_not_echoed(self) -> None:
-        fragment = SECRET[:6]
-        result = self.run_gen(f"WIFI_SSID=ok\n{fragment}={SECRET}\n".encode())
+        fragment = CANARY[:6]
+        result = self.run_gen(f"WIFI_SSID=ok\n{fragment}={CANARY}\n".encode())
         self.assert_rejected(result, "line 2", "invalid key")
         self.assertNotIn(fragment, result.stderr)
         self.assertNotIn(fragment, result.stdout)
@@ -180,20 +181,20 @@ class GenConfigTest(unittest.TestCase):
         self.assertNotEqual(gen_config.config_generation(first), gen_config.config_generation(second))
 
     def test_header_is_owner_only(self) -> None:
-        self.assertEqual(self.run_gen(f"SPOTIFY_REFRESH_TOKEN={SECRET}\n".encode()).returncode, 0)
+        self.assertEqual(self.run_gen(f"SPOTIFY_REFRESH_TOKEN={CANARY}\n".encode()).returncode, 0)
         self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)
 
     def test_write_failure_is_reported_and_keeps_header(self) -> None:
         self.assertEqual(self.run_gen(b"WIFI_SSID=ok\n").returncode, 0)
         before = self.output.read_bytes()
-        self.config.write_bytes(f"WIFI_SSID={SECRET}\n".encode())
+        self.config.write_bytes(f"WIFI_SSID={CANARY}\n".encode())
         stderr = io.StringIO()
         with mock.patch.object(gen_config.os, "replace", side_effect=PermissionError(13, "Permission denied")), \
                 contextlib.redirect_stderr(stderr):
             code = gen_config.main(["--config", str(self.config), "--output", str(self.output)])
         self.assertEqual(code, 1)
         self.assertIn("cannot write", stderr.getvalue())
-        self.assertNotIn(SECRET, stderr.getvalue())
+        self.assertNotIn(CANARY, stderr.getvalue())
         self.assertEqual(self.output.read_bytes(), before)
         self.assertEqual(sorted(p.name for p in self.output.parent.iterdir()), ["picoloco_config.h"])
 

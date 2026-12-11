@@ -2,7 +2,7 @@
 title: "PRD: picoloco"
 status: final
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-12-11
 ---
 
 # PRD: picoloco
@@ -50,6 +50,12 @@ George, household members, and LAN guests share one provisioned Spotify account 
 - **FR-12 — Token renewal:** Renew access tokens automatically while authorization is valid. Persist returned replacement refresh tokens across restart; retain the existing token if omitted. Expired/revoked authorization stops affected commands and reports an error. George reauthorizes on the PC and redeploys; the newly supplied token supersedes saved credentials.
 - **FR-13 — Failures:** Handle unavailable Wi-Fi/Spotify, no playback, no active device, restricted devices, unsupported volume, and rate limits without false success. Honor Spotify's `Retry-After`; if absent, use bounded backoff. Reconnect and resynchronize after transient failures without requiring a new deployment.
 
+### Delivery and maintenance (added 2026-12-11)
+
+- **FR-14 — One-command deploy:** George builds the firmware and flashes it onto a USB-connected Pico 2 W with one command, without the VS Code extension's UI and without holding BOOTSEL when the Pico already runs PicoLoco. A failed build never flashes, and a missing Pico or `picotool` is reported with a reason.
+- **FR-15 — Release on tag:** Pushing a release tag runs an automated gate on GitHub: the host tests, an unprovisioned Release and Debug firmware build with every budget check, and the licensing and credential checks of the release checklist. Only a passing gate publishes the GitHub release, and that release stays source-only: no firmware binary is attached while the licensing questions stay open.
+- **FR-16 — Home-screen installability (deferred):** People may be able to add the console to a phone or desktop home screen and relaunch it from there. Installability metadata and a standalone launch do not require or imply offline support; a service worker and offline behavior are optional additions, and a full PWA needs a secure context (HTTPS), which a plain-HTTP LAN device cannot offer without a certificate every browser trusts. Manifest and icon requests also compete with the Pico's six inbound connections. Deferred until George chooses an option (see Story 2.5). After a decision, validate the chosen path in target browsers: for an installable option, perform a real install/add-to-home-screen and relaunch; for bookmarks-only, verify the bookmark route. In either case verify the connection cap; offline checks apply only if offline behavior is separately chosen.
+
 ## Cross-cutting requirements
 
 - **NFR-1 — Hardware:** Firmware, console assets, and persistent data fit within 4 MB flash; total peak static, stack, and heap usage fits within 520 KB SRAM. No extra computer or relay is required during normal operation.
@@ -57,10 +63,12 @@ George, household members, and LAN guests share one provisioned Spotify account 
 - **NFR-3 — Performance:** Several seconds are acceptable; reliable commands matter more than subsecond response. Bound requests and expose pending/failure status; the mockup's illustrative timeout is not a required performance target.
 - **NFR-4 — Accessibility:** Buttons/fader support keyboard operation, visible focus, and accessible labels/state. Announce status changes to assistive technology. Global shortcuts do not intercept form input or modified shortcuts. Preserve reduced-motion behavior and avoid mobile/desktop horizontal overflow.
 - **NFR-5 — Assets and trust:** Serve essential HTML, styles, scripts, and fallback artwork locally, without CDN dependencies. Optional Spotify artwork downloads cannot be required for console operation. Never serve credentials to browsers or commit them to version control. The LAN is the access boundary; guests intentionally share account control.
+- **NFR-6 — Code health:** GitHub CodeQL runs the supported `security-and-quality` suite for C/C++, JavaScript/TypeScript and Python on pull requests, the default branch and release tags. Any generated SARIF result fails the check and is uploaded for GitHub alert tracking. Secret scanning reports zero open findings on the default branch. A finding is fixed in code; it is dismissed only when it is a proven false positive, with the reason recorded on the alert.
+- **NFR-7 — Documentation:** `README.md` stays short: what PicoLoco is, how to build, flash, test and release it, and where to find more. Requirements, design and decisions live in the planning artifacts and detailed operating notes in `docs/`; the README links to them rather than repeating them.
 
 ## Scope and success
 
-**In:** FR-1–FR-13, local hosting, and deployment through George's VS Code Pico extension.
+**In:** FR-1–FR-15, local hosting, deployment through George's VS Code Pico extension or the one-command deploy script, and tag-triggered source-only releases.
 
 **Out:** search, queue, playlists/library browsing, seeking, shuffle/repeat, multiple accounts, outside-LAN access, physical controls/display, and on-device setup/reauthorization. Deployment follows the extension; OTA is neither promised nor assumed.
 

@@ -29,8 +29,8 @@ PicoLoco's MIT notice, and the MIT License does not cover Mongoose.
 A firmware binary also contains other parts, each under its own terms: the
 MIT-licensed code that Mongoose bundles for its TLS, the console's Feather
 and Lucide icons, parts of the Raspberry Pi Pico SDK, the toolchain's runtime
-libraries and the CA root certificates. README.md's License section lists
-them.
+libraries and the CA root certificates. The License section of
+docs/reference.md lists them.
 
 ------------------------------------------------------------------------------
 

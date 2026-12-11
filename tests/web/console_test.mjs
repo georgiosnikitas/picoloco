@@ -5753,7 +5753,7 @@ test("the page loads theme-boot.js before the stylesheet, asks for no favicon, p
     /<title>PicoLoco<\/title>\s*<link rel="icon" href="data:,">\s*<script src="theme-boot.js"><\/script>\s*<link rel="stylesheet" href="console.css">\s*<script type="module" src="app.mjs"><\/script>\s*<\/head>/,
   );
   assert.match(html, /<body>\s*<div class="ambient-backdrop" id="ambientBackdrop" aria-hidden="true"><\/div>\s*<main /);
-  for (const script of html.match(/<script\b[^>]*>/g)) {
+  for (const script of html.match(/<script\b[^>]*>/gi)) {
     assert.match(script, /\ssrc="[\w-]+\.m?js"/, script);
   }
   assert.doesNotMatch(html, /\sstyle=/);
