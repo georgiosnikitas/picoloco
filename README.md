@@ -1,5 +1,17 @@
 # PicoLoco
 
+[![Host tests: CTest](https://img.shields.io/badge/Host%20tests-CTest-blue)](#build-and-test-by-hand)
+[![CodeQL workflow status on main](https://github.com/georgiosnikitas/picoloco/actions/workflows/codeql.yml/badge.svg?branch=main&event=push)](https://github.com/georgiosnikitas/picoloco/actions/workflows/codeql.yml)
+[![Advanced Security: GitHub dashboard](https://img.shields.io/badge/Advanced%20Security-GitHub-24292f)](https://github.com/georgiosnikitas/picoloco/security)
+[![Release workflow status](https://github.com/georgiosnikitas/picoloco/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/georgiosnikitas/picoloco/actions/workflows/release.yml)
+
+[![Hardware: Raspberry Pi Pico 2 W](https://img.shields.io/badge/Hardware-Pico%202%20W-c51a4a)](https://www.raspberrypi.com/products/raspberry-pi-pico-2/)
+[![Firmware stack: C++20, Pico SDK 2.3.1 and Mongoose](https://img.shields.io/badge/Firmware-C%2B%2B20%20%7C%20Pico%20SDK%202.3.1%20%7C%20Mongoose-00599c)](docs/reference.md#pico-2-w-firmware)
+[![Console: HTML, CSS and JavaScript](https://img.shields.io/badge/Console-HTML%20%7C%20CSS%20%7C%20JavaScript-f7df1e)](docs/reference.md#console)
+[![Integration: Spotify Web API](https://img.shields.io/badge/Integration-Spotify%20Web%20API-1db954)](docs/reference.md#spotify-access)
+[![Project code license: MIT](https://img.shields.io/badge/Project%20code-MIT-blue)](LICENSE)
+[![Firmware binaries: GPLv2-encumbered](https://img.shields.io/badge/Firmware%20binaries-GPLv2--encumbered-orange)](#license)
+
 PicoLoco turns a bare **Raspberry Pi Pico 2 W** into a Spotify remote for
 your home network. The Pico joins your Wi-Fi, talks to the Spotify Web API
 over verified TLS, and serves a polished browser console at
