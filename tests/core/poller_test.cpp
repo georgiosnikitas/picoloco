@@ -798,42 +798,52 @@ TEST_F(PollerTest, OnlySuccessesSetTheSuccessTime) {
   EXPECT_EQ(model_.last_success_ms(), 8500U);
 }
 
-TEST_F(PollerTest, PollNowMakesThePollDueAtOnceAfterASettledPoll) {
+TEST_F(PollerTest, PollNowCoalescesRepeatedRequestsAtTheMinimumPlaybackGap) {
   read_and_poll(1000);
   EXPECT_FALSE(poller_.poll_due(1100));
   poller_.poll_now(1100);
-  EXPECT_TRUE(poller_.poll_due(1100));
-  poll(1100);
-  EXPECT_EQ(next_due(1100, 10000), 1100 + kDelayMs) << "the cadence resumes from there";
+  poller_.poll_now(2000);
+  EXPECT_FALSE(poller_.poll_due(3499));
+  EXPECT_TRUE(poller_.poll_due(3500));
+  poll(3500);
+  EXPECT_EQ(next_due(3500, 10000), 3500 + kDelayMs) << "the cadence resumes from there";
 
-  // It also cuts a Backoff wait short.
+  // It can shorten a longer backoff, but not the send-to-send floor.
   of_kind(Kind::kFailed);
-  for (const std::uint64_t now_ms : {std::uint64_t{3600}, std::uint64_t{6100},
-                                     std::uint64_t{8600}, std::uint64_t{11100}}) {
+  for (const std::uint64_t now_ms : {std::uint64_t{6000}, std::uint64_t{8500},
+                                     std::uint64_t{11000}, std::uint64_t{13500}}) {
     poller_.state_read(now_ms);
     poll(now_ms);
   }
-  EXPECT_FALSE(poller_.poll_due(11200)) << "the fourth failure waits 4 s";
-  poller_.poll_now(11200);
-  EXPECT_TRUE(poller_.poll_due(11200));
+  EXPECT_FALSE(poller_.poll_due(13600)) << "the fourth failure waits 4 s";
+  poller_.poll_now(13600);
+  EXPECT_FALSE(poller_.poll_due(15999)) << "a forced poll still respects the send gap";
+  EXPECT_TRUE(poller_.poll_due(16000));
 }
 
 TEST_F(PollerTest, PollNowNeverGoesBeforeAPendingRetryAfter) {
   poller_.state_read(1000);
+  listing({"device-a"});
+  poll_devices(1000);
   of_kind(Kind::kRateLimited);
-  reply_.retry_after_s = 10;
+  reply_.retry_after_s = 30;
   poll(1000);
   poller_.poll_now(2000);
   EXPECT_FALSE(poller_.poll_due(2000));
-  EXPECT_FALSE(poller_.poll_due(10999));
-  EXPECT_TRUE(poller_.poll_due(11000));
+  EXPECT_FALSE(poller_.poll_due(30999));
+  EXPECT_TRUE(poller_.poll_due(31000));
+  EXPECT_FALSE(poller_.devices_due(30999));
+  EXPECT_TRUE(poller_.devices_due(31000));
 
-  // A Retry-After under 2.5 s holds it back only until the wait ends.
+  // A short Retry-After still holds both poll kinds until the shared wait
+  // expires, even when either send-to-send floor has already elapsed.
   reply_.retry_after_s = 1;
-  poll(11000);
-  poller_.poll_now(11200);
-  EXPECT_FALSE(poller_.poll_due(11999));
-  EXPECT_TRUE(poller_.poll_due(12000));
+  poll(31000);
+  poller_.poll_now(31200);
+  EXPECT_FALSE(poller_.poll_due(33499));
+  EXPECT_TRUE(poller_.poll_due(33500));
+  EXPECT_FALSE(poller_.devices_due(31999));
+  EXPECT_TRUE(poller_.devices_due(32000));
 }
 
 TEST_F(PollerTest, APollInFlightAbsorbsPollNow) {
@@ -1009,33 +1019,44 @@ TEST_F(PollerTest, PlaybackPollRateLimitHoldsTheDevicePollToo) {
   EXPECT_TRUE(poller_.devices_due(31000));
 }
 
-TEST_F(PollerTest, PollNowMakesBothPollsDueAndOneInFlightAbsorbsItForItsKind) {
+TEST_F(PollerTest, PollNowBoundsBothPollKindsAndInFlightPollsAbsorbIt) {
   poller_.state_read(1000);
   listing({"device-a"});
   poll_devices(1000);
   poll(1000);
   EXPECT_EQ(poller_.next_due(1100), Due::kNone);
   poller_.poll_now(1100);
-  EXPECT_TRUE(poller_.devices_due(1100));
-  EXPECT_TRUE(poller_.poll_due(1100));
-  EXPECT_EQ(poller_.next_due(1100), Due::kDevices);
+  poller_.poll_now(2000);
+  EXPECT_FALSE(poller_.devices_due(3499));
+  EXPECT_FALSE(poller_.poll_due(3499));
+  EXPECT_EQ(poller_.next_due(3500), Due::kDevices);
 
-  // A playback poll in flight absorbs it; the device poll does not.
-  poll_devices(1100);
-  poller_.poll_sent(1150);
-  poller_.poll_now(1200);
-  EXPECT_FALSE(poller_.poll_due(1200));
-  EXPECT_TRUE(poller_.devices_due(1200));
-  poller_.poll_finished(reply_, 1300, 0);
-  EXPECT_EQ(next_due(1300, 10000), 1300 + kDelayMs);
+  // A playback poll in flight absorbs it; the device poll can still go.
+  poller_.poll_sent(3500);
+  poller_.poll_now(3600);
+  EXPECT_FALSE(poller_.poll_due(3600));
+  EXPECT_TRUE(poller_.devices_due(3600));
+  poller_.devices_sent(3600);
+  poller_.poll_finished(reply_, 3700, 0);
 
-  // And the other way round.
-  poller_.devices_sent(1300);
-  poller_.poll_now(1350);
-  EXPECT_FALSE(poller_.devices_due(1350));
-  EXPECT_TRUE(poller_.poll_due(1350));
-  poller_.devices_finished(devices_, 1400, 0);
-  EXPECT_EQ(devices_next_due(1400, 20000), 1400 + kDevicesDelayMs);
+  // Now the device poll is in flight and absorbs a repeated request. The
+  // playback poll may be forced, but only to its send-to-send boundary.
+  poller_.poll_now(3800);
+  EXPECT_FALSE(poller_.devices_due(3800));
+  EXPECT_FALSE(poller_.poll_due(5999));
+  EXPECT_TRUE(poller_.poll_due(6000));
+  poller_.devices_finished(devices_, 3900, 0);
+  EXPECT_EQ(devices_next_due(3900, 20000), 13900);
+
+  // Once the device poll settles, another force still respects the send gap.
+  poller_.poll_now(4000);
+  EXPECT_FALSE(poller_.devices_due(6099));
+  EXPECT_TRUE(poller_.devices_due(6100));
+  poller_.devices_sent(6100);
+  poller_.devices_finished(devices_, 6150, 0);
+  poller_.poll_now(6200);
+  EXPECT_FALSE(poller_.devices_due(8599));
+  EXPECT_TRUE(poller_.devices_due(8600));
 }
 
 TEST_F(PollerTest, DevicePollListsDevicesInOrderAndNoneActive) {

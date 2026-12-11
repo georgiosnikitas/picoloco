@@ -2964,7 +2964,11 @@ test("postCommand answers as sendCommand does, for any URL", async () => {
   const timeout = env.timeouts.find((timer) => timer.ms === COMMAND_TIMEOUT_MS && !timer.cleared);
   timeout.callback();
   assert.deepEqual(await abandoned, { message: "PicoLoco didn't answer." });
-  assert.ok(env.requests.every((request) => request.options.method === "POST" && request.options.cache === "no-store"));
+  assert.ok(env.requests.every((request) =>
+    request.options.method === "POST" &&
+    request.options.cache === "no-store" &&
+    request.options.headers?.["X-PicoLoco-Request"] === "1"
+  ));
 });
 
 // --- Volume -------------------------------------------------------------------
@@ -4014,6 +4018,7 @@ test("postSync answers ok only for a v1 202, else the envelope's message or Pico
     assert.equal(env.requests[0].url, "/api/sync");
     assert.equal(env.requests[0].options.method, "POST");
     assert.equal(env.requests[0].options.cache, "no-store");
+    assert.equal(env.requests[0].options.headers?.["X-PicoLoco-Request"], "1");
     assert.ok(env.timeouts.every((timer) => timer.cleared), "its timeout was cleared");
   }
 
@@ -4923,7 +4928,8 @@ test("the inspecting fetch passes exactly its arguments on, and the drawer never
   await flush();
   const [request] = env.requests.slice(count);
   assert.equal(request.url, "/api/volume?percent=30");
-  assert.deepEqual(Object.keys(request.options).sort(), ["cache", "method", "signal"]);
+  assert.deepEqual(Object.keys(request.options).sort(), ["cache", "headers", "method", "signal"]);
+  assert.deepEqual(request.options.headers, { "X-PicoLoco-Request": "1" });
   assert.equal(drawer(el).route, "POST /api/volume · 202", "the drawer never shows a query string");
 });
 

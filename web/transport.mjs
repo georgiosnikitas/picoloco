@@ -252,6 +252,7 @@ export async function postCommand(env, url) {
     const response = await env.fetch(url, {
       method: "POST",
       cache: "no-store",
+      headers: { "X-PicoLoco-Request": "1" },
       signal: controller.signal,
     });
     const body = await response.json().catch(() => null);

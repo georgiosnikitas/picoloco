@@ -26,11 +26,16 @@ namespace picoloco::adapters::http {
 // against the active device and its volume; each is queued with a 202, or
 // answered with the AD-5 error, and the dispatcher alone sends it later. A
 // RATE_LIMITED refusal carries the seconds left of the shared rate-limit
-// wait as the snapshot counts them down. Every answer first has the poller
-// republish its status, so a wait that ended since the last main-loop pass
-// no longer shows. POST /api/sync only makes both
-// polls due as the poller allows, and always answers 202; it is not a read
-// (AD-3). GET /api/diag answers the v1 diagnostics report (AD-12): the
+// wait as the snapshot counts them down. Routed API and asset requests first
+// have the poller republish its status, except rejected writes and preflights,
+// so a wait that ended since the last main-loop pass no longer shows.
+// POST /api/sync only makes both
+// polls due as the poller allows, with a 2.5 s minimum gap between forced
+// sends of the same kind, and always answers 202; it is not a read (AD-3).
+// Every supported mutating POST requires X-PicoLoco-Request: 1. This is a
+// browser cross-origin safeguard, not authentication; OPTIONS preflights are
+// denied and no CORS access is granted. GET /api/diag answers the v1
+// diagnostics report (AD-12): the
 // platform facts the DiagSource gathers, the model's status, the retry
 // schedules of the poller, the token renewal and the time sync, the open
 // connections, the upstream outcomes and the RAM log; it is not a read

@@ -19,8 +19,9 @@ namespace picoloco::core {
 // (AD-3), its status included (AD-5).
 //
 // Polls: the playback poll is due 2.5 s after the previous one settles, and
-// the device poll 10 s after its previous one; both are due as soon as a
-// command reaches Spotify or a browser asks for a Sync. Neither is due while
+// the device poll 10 s after its previous one; a command accepted by Spotify
+// or a browser Sync can force either poll earlier, but never sooner than
+// 2.5 s after that kind's previous send. Neither is due while
 // one of its kind is in flight, while the shared rate-limit wait is pending,
 // or unless a browser has read the state in the last 60 s, and neither once
 // the status is unprovisioned or auth_expired; a Sync is not a read. A
@@ -77,10 +78,10 @@ class Poller {
   [[nodiscard]] Due next_due(std::uint64_t now_ms) const;
 
   // A command reached Spotify at `now_ms`, or a browser asked for a Sync
-  // (AD-3): both polls are due now, but never before a pending rate-limit
-  // wait ends. A poll in flight absorbs it for its kind, since its settling
-  // schedules the next one. The reader window and the blocked statuses still
-  // apply, and it is not a read itself.
+  // (AD-3): both polls are requested now, but never before 2.5 s after that
+  // kind's previous send or a pending rate-limit wait. A poll in flight
+  // absorbs it for its kind, since its settling schedules the next one. The
+  // reader window and the blocked statuses still apply, and it is not a read.
   void poll_now(std::uint64_t now_ms);
 
   // A playback poll went out at `now_ms`; it is in flight until it settles
@@ -203,6 +204,8 @@ class Poller {
   Backoff rate_limit_backoff_;
   std::uint64_t next_poll_ms_ = 0;
   std::uint64_t next_devices_ms_ = 0;
+  std::uint64_t last_poll_sent_ms_ = 0;
+  std::uint64_t last_devices_sent_ms_ = 0;
   std::uint64_t last_read_ms_ = 0;
   std::uint32_t retry_after_s_ = 0;
   // The boot status, the auth_expired latch, or the status of the last
@@ -212,6 +215,8 @@ class Poller {
   // reply.
   std::optional<Outage> outage_;
   bool has_reader_ = false;
+  bool has_sent_poll_ = false;
+  bool has_sent_devices_ = false;
   bool in_flight_ = false;
   bool devices_in_flight_ = false;
   // The last usable device poll's devices, every one inactive.

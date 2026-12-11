@@ -835,8 +835,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         pico: FakePico = self.server.pico  # type: ignore[attr-defined]
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
         target = urllib.parse.urlsplit(self.path)
+        if target.path in {"/api/volume", "/api/debug/hang"} and self.headers.get(
+            "X-PicoLoco-Request"
+        ) != "1":
+            self.reply(403, None)
+            return
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
         if target.path == "/api/volume":
             with pico.lock:
                 pico.volume_posts.append(int(urllib.parse.parse_qs(target.query)["percent"][0]))

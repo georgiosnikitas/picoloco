@@ -254,9 +254,7 @@ void UpstreamDispatcher::send_poll(std::uint64_t now_ms, bool replay) {
     case SendResult::kAccepted:
       scheduler_.request_sent();
       held_ = InFlight::kNone;
-      if (!replay) {
-        poller_.poll_sent(now_ms);  // A replay continues the poll already in flight.
-      }
+      poller_.poll_sent(now_ms);  // Count every send, including a replay, for the minimum gap.
       in_flight_ = InFlight::kPoll;
       break;
     case SendResult::kNoConnection:
@@ -282,9 +280,7 @@ void UpstreamDispatcher::send_devices(std::uint64_t now_ms, bool replay) {
     case SendResult::kAccepted:
       scheduler_.request_sent();
       held_ = InFlight::kNone;
-      if (!replay) {
-        poller_.devices_sent(now_ms);  // A replay continues the poll already in flight.
-      }
+      poller_.devices_sent(now_ms);  // Count every send, including a replay, for the minimum gap.
       in_flight_ = InFlight::kDevices;
       break;
     case SendResult::kNoConnection:

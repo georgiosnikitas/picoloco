@@ -15,6 +15,7 @@ namespace {
 
 constexpr int kOk = 200;
 constexpr int kAccepted = 202;
+constexpr int kForbidden = 403;
 constexpr std::size_t kMaxPercentDigits = 3;
 constexpr unsigned kMaxPercent = 100;
 // A newly flashed console is never stale: browsers revalidate every asset,
@@ -45,6 +46,24 @@ std::optional<core::CommandKind> transport_kind(struct mg_str uri) {
     }
   }
   return std::nullopt;
+}
+
+bool mutating_route(struct mg_str uri) {
+  if (transport_kind(uri) || mg_strcmp(uri, mg_str("/api/device")) == 0 ||
+      mg_strcmp(uri, mg_str("/api/volume")) == 0 ||
+      mg_strcmp(uri, mg_str("/api/sync")) == 0) {
+    return true;
+  }
+#ifdef PICOLOCO_DEBUG_BUILD
+  return mg_strcmp(uri, mg_str("/api/debug/hang")) == 0;
+#else
+  return false;
+#endif
+}
+
+bool has_request_marker(mg_http_message& request) {
+  const mg_str* const marker = mg_http_get_header(&request, "X-PicoLoco-Request");
+  return marker != nullptr && mg_strcmp(*marker, mg_str("1")) == 0;
 }
 
 // The level a decoded `percent` value names: 1 to 3 ASCII digits, at most
@@ -146,6 +165,19 @@ void ConsoleServer::accept(mg_connection* c) {
 
 void ConsoleServer::answer(mg_connection* c, mg_http_message& request) {
   Slot* const slot = slot_of(c);
+  const bool mutating = mutating_route(request.uri);
+  const bool post_without_marker =
+      mutating && mg_strcmp(request.method, mg_str("POST")) == 0 &&
+      !has_request_marker(request);
+  const bool preflight = mutating && mg_strcmp(request.method, mg_str("OPTIONS")) == 0;
+  if (post_without_marker || preflight) {
+    mg_http_reply(c, kForbidden, "", "");
+    if (slot != nullptr) {
+      slot->answered = true;
+      slot->since_ms = clock_.now_ms();
+    }
+    return;
+  }
   if (slot != nullptr && slot->refused) {
     mg_http_reply(c, kServiceUnavailable, kRefusalHeaders, "");
     slot->answered = true;
@@ -263,11 +295,12 @@ void ConsoleServer::queue_volume(mg_connection* c, const mg_http_message& reques
                 static_cast<unsigned long>(accepted.id));
 }
 
-// A browser asked for a fresh snapshot: both polls are due now, as
-// poll_now() allows, so one in flight absorbs it and a Retry-After, the
-// reader window and the blocked statuses still hold. AD-5 gives Sync no
-// error, so it always answers 202; the query and the body are ignored. It is
-// not a read, and only the dispatcher ever sends the polls (AD-3).
+// A browser asked for a fresh snapshot: both polls are requested now as
+// poll_now() allows, subject to the 2.5 s same-kind send gap and any
+// Retry-After; one in flight absorbs it, and the reader window and blocked
+// statuses still hold. AD-5 gives Sync no error, so it always answers 202;
+// the query and the body are ignored. It is not a read, and only the
+// dispatcher ever sends the polls (AD-3).
 void ConsoleServer::sync(mg_connection* c) {
   poller_.poll_now(clock_.now_ms());
   mg_http_reply(c, kAccepted, kJsonHeaders, "{\"v\":1}");

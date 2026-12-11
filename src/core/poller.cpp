@@ -73,16 +73,24 @@ Poller::Due Poller::next_due(std::uint64_t now_ms) const {
 }
 
 void Poller::poll_now(std::uint64_t now_ms) {
-  const std::uint64_t due_ms = std::max(now_ms, model_.retry_until_ms_);
+  const std::uint64_t retry_due_ms = std::max(now_ms, model_.retry_until_ms_);
   if (!in_flight_) {
-    next_poll_ms_ = std::min(next_poll_ms_, due_ms);
+    const std::uint64_t gap_due_ms =
+        has_sent_poll_ ? last_poll_sent_ms_ + kPollDelayMs : now_ms;
+    next_poll_ms_ = std::min(next_poll_ms_, std::max(retry_due_ms, gap_due_ms));
   }
   if (!devices_in_flight_) {
-    next_devices_ms_ = std::min(next_devices_ms_, due_ms);
+    const std::uint64_t gap_due_ms =
+        has_sent_devices_ ? last_devices_sent_ms_ + kPollDelayMs : now_ms;
+    next_devices_ms_ = std::min(next_devices_ms_, std::max(retry_due_ms, gap_due_ms));
   }
 }
 
-void Poller::poll_sent(std::uint64_t /*now_ms*/) { in_flight_ = true; }
+void Poller::poll_sent(std::uint64_t now_ms) {
+  in_flight_ = true;
+  has_sent_poll_ = true;
+  last_poll_sent_ms_ = now_ms;
+}
 
 void Poller::poll_finished(const PlayerReply& reply, std::uint64_t now_ms, std::uint32_t random) {
   switch (reply.kind) {
@@ -112,7 +120,11 @@ void Poller::poll_failed(std::uint64_t now_ms, std::uint32_t random) {
   settle(now_ms, std::max<std::uint64_t>(kPollDelayMs, backoff_.next_delay_ms(random)));
 }
 
-void Poller::devices_sent(std::uint64_t /*now_ms*/) { devices_in_flight_ = true; }
+void Poller::devices_sent(std::uint64_t now_ms) {
+  devices_in_flight_ = true;
+  has_sent_devices_ = true;
+  last_devices_sent_ms_ = now_ms;
+}
 
 void Poller::devices_finished(const DevicesReply& reply, std::uint64_t now_ms,
                               std::uint32_t random) {

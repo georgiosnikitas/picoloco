@@ -48,6 +48,7 @@ export async function postSync(env, cancel) {
     const response = await env.fetch(SYNC_URL, {
       method: "POST",
       cache: "no-store",
+      headers: { "X-PicoLoco-Request": "1" },
       signal: controller.signal,
     });
     const body = await response.json().catch(() => null);

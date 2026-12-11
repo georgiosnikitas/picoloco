@@ -31,8 +31,9 @@ namespace picoloco::adapters::spotify {
 // once it has waited 5 s since its acceptance, even while held for its
 // replay; a device command is sent as a transfer to its target, and a volume
 // command as a volume PUT with its level, so every kind has a request. A
-// command Spotify accepts makes both polls due at once. It finishes each
-// request from the sender's callback, by what is in flight, saves a rotated
+// command Spotify accepts requests both polls early; the poller enforces a
+// 2.5 s minimum gap between sends of each kind. It finishes each request from
+// the sender's callback, by what is in flight, saves a rotated
 // refresh token from the main loop, and logs one fixed line per outcome that
 // needs one: never a token, the client ID or a body.
 //

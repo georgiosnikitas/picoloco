@@ -980,7 +980,14 @@ def http_request(host: str, method: str, path: str, timeout: float) -> Tuple[int
     connection = None
     try:
         connection = http.client.HTTPConnection(host, timeout=timeout)
-        connection.request(method, path, body=b"" if method == "POST" else None)
+        headers = (
+            {"X-PicoLoco-Request": "1"}
+            if method == "POST" and path.startswith("/api/")
+            else {}
+        )
+        connection.request(
+            method, path, body=b"" if method == "POST" else None, headers=headers
+        )
         response = connection.getresponse()
         return response.status, response.read()
     except (OSError, http.client.HTTPException) as error:

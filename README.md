@@ -582,6 +582,18 @@ for the track, or the cover does not load, the console draws a generated
 cover in the theme's colors, always the same design for the same track. Use
 a current Safari, Chrome or Firefox.
 
+Every mutating console API `POST` must include
+`X-PicoLoco-Request: 1`; the console adds it automatically. A cross-origin
+browser can send a simple `POST` without the marker, but PicoLoco rejects it
+without side effects. A request carrying the marker requires a CORS preflight,
+which PicoLoco does not approve. This public marker is only a browser
+cross-origin safeguard, not authentication: it does not protect the API from
+other LAN clients. API
+clients that send these `POST`s directly must include the header too.
+Missing-marker `POST`s and `OPTIONS` preflights to mutating routes get an
+empty `403` with no CORS permission; other unsupported methods keep their
+usual `404`.
+
 At the top of the console, the header shows the PicoLoco name and the theme
 button. Above the cover, a status light sits before the `Now Playing` or
 `Paused` label and repeats what the lines under the cover say in words (see
@@ -915,14 +927,18 @@ later. A failed poll is retried after the same jittered backoff as renewals,
 but never sooner than 2.5 seconds, or 10 for the device poll, and a `429` to
 any request holds both polls, and everything else, until the shared
 rate-limit wait has passed (see [Spotify access](#spotify-access)). Once
-Spotify accepts a command, though, or a console asks for a Sync, both polls
-are due at once, the device poll first, cutting short their waits or a
-backoff but never a rate-limit wait, and they go after any renewal or
-command already waiting. A poll already on its way counts for its kind: a Sync
-during the playback poll sends no second one, and the next playback poll
-still waits 2.5 seconds after it finishes. Only the playback poll says which
-output is active, so a switch shows up with the playback poll right after
-the device poll. When a request to Spotify fails, the Pico keeps the last
+Spotify accepts a command, or a console asks for a Sync, both polls are
+requested early, with the device poll first when both are due, and they go
+after any renewal or command already waiting. A forced request cannot make a
+poll send sooner than 2.5 seconds after the previous send of that same kind;
+repeated requests coalesce, and the shared rate-limit wait remains the lower
+bound, whether set by `Retry-After` or the fallback backoff. This does not
+change the normal playback cadence of 2.5 seconds or device cadence of 10
+seconds. A poll already on its way counts for its kind: a Sync during the
+playback poll sends no second one, and the next playback poll still waits
+2.5 seconds after it finishes. Only the playback poll says which output is
+active, so the active-output change appears when that poll next runs; the
+device poll refreshes the output list. When a request to Spotify fails, the Pico keeps the last
 track, outputs and position, so `age_ms` keeps growing, but its `status`
 says why: `offline` when it got no answer through a DNS, connection or TLS
 failure, or could not connect at all, and `spotify_unavailable` for no
@@ -992,7 +1008,8 @@ the state's `status` is `offline`, and `RATE_LIMITED` while it is
 `rate_limited`, its `Retry-After` and `retry_after_s` the seconds left of
 the wait, as the state counts them; `spotify_unavailable` refuses nothing,
 since Spotify may answer the next request. Only these replies to `POST`
-carry `Cache-Control: no-store`: any other method on these paths gets the
+carry `Cache-Control: no-store`: an `OPTIONS` preflight gets an empty `403`
+without CORS headers; any other unsupported method on these paths gets the
 console's usual `404`, as for a missing file. In the state,
 `commands.transport` is `{"id","kind","state","error"}`: `kind` is `play`,
 `pause`, `next` or `prev`, and `state` goes from `queued` to `sent` to `done`
@@ -1004,8 +1021,8 @@ only a later poll shows that. A `failed` command's `error` is
 one that is still queued, which is then never sent, while one already sent
 always finishes. The Pico sends one request to Spotify at a time: a due
 token renewal first, then the retry of a request that got a `401` and waited
-for that renewal, then commands, oldest first, then the device poll, then
-the playback poll, and none at all during a rate-limit wait. A command not
+for that renewal, then commands, oldest first, then any due device poll, then
+any due playback poll, and none at all during a rate-limit wait. A command not
 sent within 5 seconds of being accepted fails with `UPSTREAM_TIMEOUT` rather
 than change playback late, even one waiting for its retry after a `401`, or
 with `RATE_LIMITED` when a rate-limit wait held it back.
@@ -1021,7 +1038,8 @@ other commands, with `503` `STARTING`, `UNPROVISIONED`, `AUTH_EXPIRED` or
 listed output has that ID, or `409` `RESTRICTED_DEVICE` when it is
 restricted; otherwise `202` with `{"v":1,"command_id":<n>}`. Unlike the
 other commands it needs no active output, and the output that is already
-active is accepted too. Any other method on this path gets `404`. In the
+active is accepted too. An `OPTIONS` preflight gets an empty `403` without
+CORS headers; other unsupported methods get `404`. In the
 state, `commands.device` is `{"id","kind","state","error"}`, with `kind`
 `device` and no ID of its own target, and goes through the same states as
 `commands.transport`. Just before sending it, the Pico checks that the
@@ -1042,7 +1060,8 @@ transport commands, with `503` `STARTING`, `UNPROVISIONED`, `AUTH_EXPIRED` or
 `RESTRICTED_DEVICE`; then `409` `VOLUME_UNSUPPORTED` when the active output
 doesn't let Spotify set its volume or reports none, as the state's
 `volume.supported` `false` or `volume.percent` `null` shows; otherwise `202`
-with `{"v":1,"command_id":<n>}`. Any other method on this path gets `404`.
+with `{"v":1,"command_id":<n>}`. An `OPTIONS` preflight gets an empty `403`
+without CORS headers; other unsupported methods get `404`.
 In the state, `commands.volume` is `{"id","kind","state","error"}`, with
 `kind` `volume` and not the level, and goes through the same states as
 `commands.transport`. Just before sending it, the Pico checks again that
@@ -1057,15 +1076,18 @@ sends Spotify's Set Playback Volume,
 volume of 0, and the console remembers the level to unmute to.
 
 `POST /api/sync` asks the Pico to poll Spotify now, as `↻ Sync` does: both
-polls become due at once, the device poll first, as when Spotify accepts a
-command. It always answers `202` with `{"v":1}` and `Cache-Control:
-no-store`, whatever the state, and the query and the body are ignored; it
-never contacts Spotify itself, queues no command, and leaves the state's
-`seq` alone. A poll of either kind already in flight counts for its kind,
-and the polls still never go before a `Retry-After` has passed, while the
-Pico is `unprovisioned` or `auth_expired`, or unless a console has read the
-state with `GET /api/state` in the last 60 seconds: a Sync is not a read.
-Any other method on this path gets `404`.
+polls are requested early, with the device poll first when both are due, as
+when Spotify accepts a command. Neither kind can be sent sooner than 2.5
+seconds after its previous send; repeated Syncs coalesce, and the shared
+rate-limit wait remains the lower bound, whether set by `Retry-After` or the
+fallback backoff. It always answers `202` with `{"v":1}` and `Cache-Control: no-store`,
+whatever the state, and the query and the body are ignored; it never contacts
+Spotify itself, queues no command, and leaves the state's `seq` alone. A poll
+of either kind already in flight counts for its kind, and polling remains
+paused while the Pico is `unprovisioned` or `auth_expired`, or unless a
+console has read the state with `GET /api/state` in the last 60 seconds: a
+Sync is not a read. An `OPTIONS` preflight gets an empty `403` without CORS
+headers; other unsupported methods get `404`.
 
 `GET /api/diag` returns the Pico's diagnostics, version 1 of the report
 (`"v":1`), as JSON without white space; open `http://picoloco.local/api/diag`

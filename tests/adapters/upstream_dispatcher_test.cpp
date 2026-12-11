@@ -1256,17 +1256,18 @@ TEST_F(UpstreamDispatcherCommandTest, SendsEachTransportKindWithTheBearerHeaderA
     EXPECT_EQ(latest().state, CommandState::kDone);
     EXPECT_EQ(latest().error, std::nullopt);
 
-    // The polls it made due go next, and settle before the next command.
-    answer_device_poll(now_ms + 30);
-    EXPECT_EQ(poll(now_ms + 30), "");
-    ASSERT_EQ(sender_.sends, sends + 3);
-    EXPECT_EQ(sender_.last_target, kPlayerTarget);
-    ASSERT_EQ(respond(now_ms + 40, 200, fixture("player_playing.json")), "");
     now_ms += 100;
   }
+
+  // The repeated command triggers coalesce; their forced refreshes wait for
+  // the 2.5 s gap from the first polls.
+  answer_device_poll(3500);
+  EXPECT_EQ(poll(3500), "");
+  ASSERT_EQ(sender_.sends, 9);
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
 }
 
-TEST_F(UpstreamDispatcherCommandTest, DoneLeavesTheModelAndThePollGoesAtOnce) {
+TEST_F(UpstreamDispatcherCommandTest, DoneLeavesTheModelUntilTheBoundedPoll) {
   start_playing(1000);  // The next poll would be due at 3500.
   const std::uint32_t seq = model_.seq();
   enqueue(CommandKind::kNext, 1100);
@@ -1278,13 +1279,13 @@ TEST_F(UpstreamDispatcherCommandTest, DoneLeavesTheModelAndThePollGoesAtOnce) {
   ASSERT_TRUE(model_.track());
   EXPECT_EQ(model_.track()->title.view(), "Placeholder Track");
 
-  answer_device_poll(1210);
-  EXPECT_EQ(poll(1210), "");
+  answer_device_poll(3500);
+  EXPECT_EQ(poll(3500), "");
   ASSERT_EQ(sender_.sends, 6);
   EXPECT_EQ(sender_.last_method, "GET");
   EXPECT_EQ(sender_.last_target, kPlayerTarget);
   EXPECT_TRUE(poller_.in_flight());
-  ASSERT_EQ(respond(1300, 200, fixture("player_no_images.json")), "");
+  ASSERT_EQ(respond(3600, 200, fixture("player_no_images.json")), "");
   EXPECT_EQ(model_.track()->title.view(), "Placeholder Track Without Art");
 }
 
@@ -1298,8 +1299,8 @@ TEST_F(UpstreamDispatcherCommandTest, LatestQueuedCommandWinsAndTheOtherIsNeverS
   ASSERT_EQ(respond(1130, 204, ""), "");
   EXPECT_EQ(latest().id, 2U);
   EXPECT_EQ(latest().state, CommandState::kDone);
-  answer_device_poll(1140);
-  EXPECT_EQ(poll(1140), "");
+  answer_device_poll(3500);
+  EXPECT_EQ(poll(3500), "");
   ASSERT_EQ(sender_.sends, 6);
   EXPECT_EQ(sender_.last_target, kPlayerTarget) << "the superseded next never goes";
 }
@@ -1323,8 +1324,10 @@ TEST_F(UpstreamDispatcherCommandTest, CommandInFlightFinishesAndTheNewerOneGoesA
   expect_sent("PUT", kPauseTarget);
   ASSERT_EQ(respond(1150, 204, ""), "");
   EXPECT_EQ(latest().state, CommandState::kDone);
-  answer_device_poll(1160);
-  EXPECT_EQ(poll(1160), "");
+  EXPECT_EQ(poll(3499), "");
+  EXPECT_EQ(sender_.sends, 5);
+  answer_device_poll(3500);
+  EXPECT_EQ(poll(3500), "");
   ASSERT_EQ(sender_.sends, 7);
   EXPECT_EQ(sender_.last_target, kPlayerTarget);
 }
@@ -1372,6 +1375,10 @@ TEST_F(UpstreamDispatcherCommandTest, RenewalThenReplayThenCommandsOldestFirstTh
 
   answer_device_poll(3620);
   EXPECT_EQ(poll(3620), "");
+  EXPECT_EQ(sender_.sends, 9) << "the playback send gap starts at the replay";
+  EXPECT_EQ(poll(6059), "");
+  ASSERT_EQ(sender_.sends, 9);
+  EXPECT_EQ(poll(6060), "");
   ASSERT_EQ(sender_.sends, 10);
   EXPECT_EQ(sender_.last_target, kPlayerTarget);
 }
@@ -1561,8 +1568,8 @@ TEST_F(UpstreamDispatcherCommandTest, CommandGetsOneRenewalAndOneReplayAfterA401
   EXPECT_EQ(latest().state, CommandState::kSent);
   EXPECT_EQ(respond(1150, 204, ""), "");
   EXPECT_EQ(latest().state, CommandState::kDone);
-  answer_device_poll(1160);
-  EXPECT_EQ(poll(1160), "");
+  answer_device_poll(3500);
+  EXPECT_EQ(poll(3500), "");
   ASSERT_EQ(sender_.sends, 8);
   EXPECT_EQ(sender_.last_target, kPlayerTarget);
 }
@@ -1989,11 +1996,11 @@ TEST_F(UpstreamDispatcherCommandTest, ACommandsOutageStandsUntilAUsablePlaybackR
   ASSERT_EQ(respond(1400, 204, ""), "");
   EXPECT_EQ(latest().state, CommandState::kDone);
   EXPECT_EQ(model_.status(), core::Status::kSpotifyUnavailable);
-  answer_device_poll(1500);
+  answer_device_poll(3500);
   EXPECT_EQ(model_.status(), core::Status::kSpotifyUnavailable);
-  ASSERT_EQ(poll(1600), "");
+  ASSERT_EQ(poll(3500), "");
   ASSERT_EQ(sender_.last_target, kPlayerTarget);
-  ASSERT_EQ(respond(1700, 200, fixture("player_paused.json")), "");
+  ASSERT_EQ(respond(3600, 200, fixture("player_paused.json")), "");
   EXPECT_EQ(model_.status(), core::Status::kPaused);
 }
 
@@ -2241,9 +2248,17 @@ TEST_F(UpstreamDispatcherTest, DevicePollGetsOneRenewalAndOneReplayAfterA401) {
   // One device poll, settled at 1040; the playback poll goes next.
   EXPECT_FALSE(poller_.devices_due(11039));
   EXPECT_TRUE(poller_.devices_due(11040));
+  poller_.poll_now(1040);
   EXPECT_EQ(poll(1050), "");
   ASSERT_EQ(sender_.sends, 5);
   EXPECT_EQ(sender_.last_target, kPlayerTarget);
+  ASSERT_EQ(respond(1060, 200, fixture("player_playing.json")), "");
+
+  EXPECT_EQ(poll(3529), "");
+  EXPECT_EQ(sender_.sends, 5) << "the forced device poll waits 2.5 s after its replay";
+  EXPECT_EQ(poll(3530), "");
+  ASSERT_EQ(sender_.sends, 6);
+  EXPECT_EQ(sender_.last_target, kDevicesTarget);
 }
 
 TEST_F(UpstreamDispatcherTest, A401OnTheReplayFailsTheDevicePoll) {
@@ -2418,14 +2433,13 @@ TEST_F(UpstreamDispatcherTransferTest, IsAPutWithBothHeaderLinesAndTheExactBody)
   EXPECT_EQ(transfer().error, std::nullopt);
   EXPECT_EQ(model_.active_device_id().view(), kPlayingId) << "done is not active yet";
 
-  // Both polls go at once: the device poll, then the playback poll, which
-  // alone makes the phone active.
-  answer_device_poll(1210, fixture("devices_list.json"));
+  // The device poll, then the playback poll, honor the 2.5 s send gaps.
+  answer_device_poll(3500, fixture("devices_list.json"));
   EXPECT_EQ(listed(model_)[0], active(kPlayingId));
-  EXPECT_EQ(poll(1220), "");
+  EXPECT_EQ(poll(3500), "");
   ASSERT_EQ(sender_.sends, 6);
   EXPECT_EQ(sender_.last_target, kPlayerTarget);
-  ASSERT_EQ(respond(1230, 200, kPlayingOnPhone), "");
+  ASSERT_EQ(respond(3600, 200, kPlayingOnPhone), "");
   EXPECT_EQ(listed(model_), (std::vector<std::string>{std::string(kPlayingId), active(kPhoneId),
                                                       std::string(kKitchenId),
                                                       std::string(kCastId)}));
@@ -2619,14 +2633,13 @@ TEST_F(UpstreamDispatcherVolumeTest, IsAPutOfTheLevelWithOnlyTheBearerHeaderAndN
   EXPECT_EQ(volume().error, std::nullopt);
   EXPECT_EQ(level(), 59) << "done is no change yet";
 
-  // Both polls go at once: the device poll, then the playback poll, which
-  // alone shows the new level.
-  answer_device_poll(1210);
+  // The device poll, then the playback poll, honor the 2.5 s send gaps.
+  answer_device_poll(3500);
   EXPECT_EQ(level(), 59);
-  EXPECT_EQ(poll(1220), "");
+  EXPECT_EQ(poll(3500), "");
   ASSERT_EQ(sender_.sends, 6);
   EXPECT_EQ(sender_.last_target, kPlayerTarget);
-  ASSERT_EQ(respond(1230, 200, playing_on_speaker(true, "30")), "");
+  ASSERT_EQ(respond(3600, 200, playing_on_speaker(true, "30")), "");
   EXPECT_EQ(level(), 30);
   EXPECT_EQ(volume().state, CommandState::kDone);
 }
@@ -2758,8 +2771,8 @@ TEST_F(UpstreamDispatcherVolumeTest, ANewerLevelSupersedesAQueuedOneThatIsNeverS
   ASSERT_EQ(respond(1130, 204, ""), "");
   EXPECT_EQ(volume().id, 2U);
   EXPECT_EQ(volume().state, CommandState::kDone);
-  answer_device_poll(1140);
-  EXPECT_EQ(poll(1140), "");
+  answer_device_poll(3500);
+  EXPECT_EQ(poll(3500), "");
   ASSERT_EQ(sender_.sends, 6);
   EXPECT_EQ(sender_.last_target, kPlayerTarget) << "the superseded level never goes";
 }
@@ -2784,8 +2797,10 @@ TEST_F(UpstreamDispatcherVolumeTest, ALevelInFlightFinishesAndTheNewerOneGoesAft
   expect_sent("PUT", kVolumeTarget30);
   ASSERT_EQ(respond(1150, 204, ""), "");
   EXPECT_EQ(volume().state, CommandState::kDone);
-  answer_device_poll(1160);
-  EXPECT_EQ(poll(1160), "");
+  EXPECT_EQ(poll(3499), "");
+  EXPECT_EQ(sender_.sends, 5);
+  answer_device_poll(3500);
+  EXPECT_EQ(poll(3500), "");
   ASSERT_EQ(sender_.sends, 7);
   EXPECT_EQ(sender_.last_target, kPlayerTarget);
 }

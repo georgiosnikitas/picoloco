@@ -228,7 +228,16 @@ class ConsoleServerTest : public ::testing::Test {
   }
 
   std::string post(std::string_view target, std::string_view body = {}) {
-    return request("POST", target, "Content-Length: " + std::to_string(body.size()) + "\r\n",
+    return request("POST", target,
+                   "X-PicoLoco-Request: 1\r\nContent-Length: " +
+                       std::to_string(body.size()) + "\r\n",
+                   body);
+  }
+
+  std::string post_without_marker(std::string_view target, std::string_view body = {}) {
+    return request("POST", target,
+                   "Origin: http://untrusted.example\r\nContent-Length: " +
+                       std::to_string(body.size()) + "\r\n",
                    body);
   }
 
@@ -449,6 +458,32 @@ TEST_F(ConsoleServerTest, ConnectionsBeyondTheSixGetAnEmpty503AndTheSixCarryOn) 
   replacement.send(kStateRequest);
   ASSERT_TRUE(poll_until([&] { return replacement.closed; }));
   EXPECT_EQ(Response(replacement.received).status(), 200) << "a freed slot serves again";
+}
+
+TEST_F(ConsoleServerTest, MarkerlessMutatingPostIsForbiddenEvenInARefusalSlot) {
+  list_devices({"device-a"});
+  poll_with(speaker(true, false, true));
+  clock_.set(1000);
+  ASSERT_EQ(poller_.next_due(1000), core::Poller::Due::kNone);
+
+  for (std::size_t i = 0; i < ConsoleServer::kMaxConnections; ++i) {
+    connect();
+  }
+  ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 6; }));
+  RawClient& refused = connect();
+  ASSERT_TRUE(poll_until([&] { return server_.open_connections() == 7; }));
+  refused.send("POST /api/sync HTTP/1.1\r\nHost: picoloco.local\r\n"
+               "Content-Length: 0\r\n\r\n");
+
+  ASSERT_TRUE(poll_until([&] { return refused.closed; }));
+  Response response(refused.received);
+  ASSERT_TRUE(response.parsed()) << response.text();
+  EXPECT_EQ(response.status(), 403);
+  EXPECT_TRUE(response.body().empty());
+  EXPECT_EQ(response.header("Access-Control-Allow-Origin"), "<none>");
+  EXPECT_EQ(response.header("Access-Control-Allow-Headers"), "<none>");
+  EXPECT_FALSE(poller_.poll_due(1000));
+  EXPECT_FALSE(poller_.devices_due(2500));
 }
 
 TEST_F(ConsoleServerTest, AThirteenthConnectionIsClosedOnAccept) {
@@ -694,7 +729,68 @@ TEST_F(ConsoleServerTest, OnlyPostQueuesACommand) {
     Response response(post(target));
     EXPECT_EQ(response.status(), 404) << target;
   }
+  Response markerless_unknown(post_without_marker("/api/unknown"));
+  EXPECT_EQ(markerless_unknown.status(), 404);
   EXPECT_EQ(commands_.latest(core::CommandClass::kTransport), nullptr);
+}
+
+TEST_F(ConsoleServerTest, MutatingPostsRequireMarkerAndOptionsAreNotCorsApproved) {
+  list_devices({"device-a"});
+  poll_with(speaker(true, false, true));
+  clock_.set(1000);
+  ASSERT_EQ(poller_.next_due(1000), core::Poller::Due::kNone);
+
+  std::vector<std::string> targets = {
+      "/api/play", "/api/pause", "/api/next", "/api/prev", "/api/device?id=device-a",
+      "/api/volume?percent=30", "/api/sync"};
+#ifdef PICOLOCO_DEBUG_BUILD
+  targets.emplace_back("/api/debug/hang");
+#endif
+  for (const std::string& target : targets) {
+    SCOPED_TRACE(target);
+    Response response(post_without_marker(target));
+    ASSERT_TRUE(response.parsed()) << response.text();
+    EXPECT_EQ(response.status(), 403);
+    EXPECT_TRUE(response.body().empty());
+    EXPECT_EQ(response.header("Access-Control-Allow-Origin"), "<none>");
+    EXPECT_EQ(response.header("Access-Control-Allow-Headers"), "<none>");
+  }
+  EXPECT_EQ(commands_.revision(), 0U);
+  EXPECT_EQ(commands_.latest(core::CommandClass::kTransport), nullptr);
+  EXPECT_EQ(commands_.latest(core::CommandClass::kDevice), nullptr);
+  EXPECT_EQ(commands_.latest(core::CommandClass::kVolume), nullptr);
+  EXPECT_FALSE(poller_.poll_due(1000));
+  EXPECT_FALSE(poller_.devices_due(1000));
+  EXPECT_FALSE(poller_.devices_due(2500)) << "the rejected Sync did not force a device poll";
+#ifdef PICOLOCO_DEBUG_BUILD
+  EXPECT_FALSE(server_.hang_requested());
+#endif
+
+  Response invalid_marker(request("POST", "/api/sync",
+                                  "X-PicoLoco-Request: true\r\nContent-Length: 0\r\n"));
+  ASSERT_TRUE(invalid_marker.parsed()) << invalid_marker.text();
+  EXPECT_EQ(invalid_marker.status(), 403);
+  EXPECT_TRUE(invalid_marker.body().empty());
+  EXPECT_EQ(invalid_marker.header("Access-Control-Allow-Origin"), "<none>");
+  EXPECT_FALSE(poller_.devices_due(2500));
+
+  const std::string preflight_headers =
+      "Origin: http://untrusted.example\r\n"
+      "Access-Control-Request-Method: POST\r\n"
+      "Access-Control-Request-Headers: x-picoloco-request\r\n";
+  for (const std::string& target : targets) {
+    SCOPED_TRACE(target);
+    Response preflight(request("OPTIONS", target, preflight_headers));
+    ASSERT_TRUE(preflight.parsed()) << preflight.text();
+    EXPECT_EQ(preflight.status(), 403);
+    EXPECT_TRUE(preflight.body().empty());
+    EXPECT_EQ(preflight.header("Access-Control-Allow-Origin"), "<none>");
+    EXPECT_EQ(preflight.header("Access-Control-Allow-Headers"), "<none>");
+  }
+  EXPECT_EQ(commands_.revision(), 0U);
+  EXPECT_FALSE(poller_.poll_due(1000));
+  EXPECT_FALSE(poller_.devices_due(1000));
+  EXPECT_FALSE(poller_.devices_due(2500));
 }
 
 // --- Device commands ---------------------------------------------------------
@@ -1059,9 +1155,9 @@ INSTANTIATE_TEST_SUITE_P(
 
 constexpr std::string_view kSynced = R"({"v":1})";
 
-// With a read at 0 and both polls settled then, the playback poll is next due
-// at 2500 and the device poll at 10000; a Sync makes both due at once.
-TEST_F(ConsoleServerTest, SyncMakesBothPollsDueAtOnceAndChangesNothingElse) {
+// With a read at 0 and both polls sent then, a Sync at 1000 cannot make either
+// kind due before its 2.5 s send-to-send floor.
+TEST_F(ConsoleServerTest, SyncRespectsTheMinimumGapAndChangesNothingElse) {
   list_devices({"device-a"});
   poll_with(speaker(true, false));
   ASSERT_EQ(poller_.next_due(1000), core::Poller::Due::kNone);
@@ -1070,9 +1166,11 @@ TEST_F(ConsoleServerTest, SyncMakesBothPollsDueAtOnceAndChangesNothingElse) {
   // The query and the body are ignored.
   Response response(post("/api/sync?id=device-a", R"({"kind":"next"})"));
   expect_api_reply(response, 202, kSynced);
-  EXPECT_TRUE(poller_.poll_due(1000));
-  EXPECT_TRUE(poller_.devices_due(1000));
-  EXPECT_EQ(poller_.next_due(1000), core::Poller::Due::kDevices) << "the device poll goes first";
+  EXPECT_FALSE(poller_.poll_due(1000));
+  EXPECT_FALSE(poller_.devices_due(1000));
+  EXPECT_EQ(poller_.next_due(1000), core::Poller::Due::kNone);
+  EXPECT_EQ(poller_.next_due(2500), core::Poller::Due::kDevices)
+      << "the device poll goes first at the gap boundary";
   EXPECT_EQ(commands_.revision(), 0U) << "a Sync queues nothing";
   EXPECT_EQ(model_.seq(), seq);
 }
@@ -1300,7 +1398,8 @@ TEST_F(ConsoleServerTest, OnlyGetAsksForTheReport) {
 // --- Debug hang ------------------------------------------------------------------
 
 constexpr std::string_view kHangRequest =
-    "POST /api/debug/hang HTTP/1.1\r\nHost: picoloco.local\r\nContent-Length: 0\r\n\r\n";
+    "POST /api/debug/hang HTTP/1.1\r\nHost: picoloco.local\r\n"
+    "X-PicoLoco-Request: 1\r\nContent-Length: 0\r\n\r\n";
 
 #ifdef PICOLOCO_DEBUG_BUILD
 
@@ -1578,7 +1677,7 @@ TEST_F(ConsoleEndToEndTest, AReadServesTheCacheAndTheNextLoopPassPolls) {
 }
 
 // AC 2: a Next is accepted, queued, sent and done while the track is
-// unchanged; the polls that follow at once show the new track.
+// unchanged; bounded forced polls show the new track.
 TEST_F(ConsoleEndToEndTest, NextIsAcceptedThenSentThenDoneThenPolledAtOnce) {
   start_playing();
   clock_.set(1300);
@@ -1600,16 +1699,20 @@ TEST_F(ConsoleEndToEndTest, NextIsAcceptedThenSentThenDoneThenPolledAtOnce) {
             R"({"id":1,"kind":"next","state":"done","error":null})");
   EXPECT_EQ(state_at(1800, "$.track.title"), R"("Placeholder Track")") << "done is no change yet";
 
-  // The polls go on the following passes, 0.7 s after the last one settled:
-  // the device poll, then the playback poll.
-  answer_device_poll(1900);
-  ASSERT_EQ(loop(1950), "");
+  // Forced sends wait 2.5 s from each kind's previous send.
+  ASSERT_EQ(loop(3499), "");
+  EXPECT_EQ(sender_.sends, 4);
+  ASSERT_EQ(loop(3500), "");
+  ASSERT_EQ(sender_.sends, 5);
+  EXPECT_EQ(sender_.last_target, kDevicesTarget);
+  ASSERT_EQ(respond(3500, 200, kNoDevices), "");
+  ASSERT_EQ(loop(3600), "");
   ASSERT_EQ(sender_.sends, 6);
   EXPECT_EQ(sender_.last_method, "GET");
   EXPECT_EQ(sender_.last_target, kPlayerTarget);
-  ASSERT_EQ(respond(2000, 200, fixture("player_no_images.json")), "");
-  EXPECT_EQ(state_at(2100, "$.track.title"), R"("Placeholder Track Without Art")");
-  EXPECT_EQ(state_at(2100, "$.commands.transport"),
+  ASSERT_EQ(respond(3700, 200, fixture("player_no_images.json")), "");
+  EXPECT_EQ(state_at(3800, "$.track.title"), R"("Placeholder Track Without Art")");
+  EXPECT_EQ(state_at(3800, "$.commands.transport"),
             R"({"id":1,"kind":"next","state":"done","error":null})");
 }
 
@@ -1631,9 +1734,12 @@ TEST_F(ConsoleEndToEndTest, ANewerNextSupersedesAQueuedOneAndOnlyItIsSent) {
   ASSERT_EQ(respond(1700, 204, ""), "");
   EXPECT_EQ(state_at(1800, "$.commands.transport"),
             R"({"id":2,"kind":"next","state":"done","error":null})");
-  ASSERT_EQ(loop(1900), "");
+  ASSERT_EQ(loop(3499), "");
+  EXPECT_EQ(sender_.sends, 4) << "the forced refresh respects the send gap";
+  ASSERT_EQ(loop(3500), "");
   ASSERT_EQ(sender_.sends, 5);
   EXPECT_EQ(sender_.last_method, "GET") << "the superseded next is never sent";
+  EXPECT_EQ(sender_.last_target, kDevicesTarget);
 }
 
 // AC 3: a transfer to B is accepted, queued, sent and done while A is still
@@ -1667,24 +1773,29 @@ TEST_F(ConsoleEndToEndTest, TransferIsAcceptedThenSentThenDoneThenShownByThePlay
   EXPECT_EQ(state_at(1800, "$.active_device_id"), quoted(kDeviceA)) << "done is no change yet";
   EXPECT_EQ(state_at(1800, "$.devices[1].active"), "false");
 
-  // The next passes send the device poll, then the playback poll.
-  answer_device_poll(1900, fixture("devices_list.json"));
-  EXPECT_EQ(state_at(1950, "$.active_device_id"), quoted(kDeviceA));
-  ASSERT_EQ(loop(2000), "");
+  // The bounded forced polls go at their independent 2.5 s boundaries.
+  ASSERT_EQ(loop(3499), "");
+  EXPECT_EQ(sender_.sends, 4);
+  ASSERT_EQ(loop(3500), "");
+  ASSERT_EQ(sender_.sends, 5);
+  EXPECT_EQ(sender_.last_target, kDevicesTarget);
+  ASSERT_EQ(respond(3500, 200, fixture("devices_list.json")), "");
+  EXPECT_EQ(state_at(3550, "$.active_device_id"), quoted(kDeviceA));
+  ASSERT_EQ(loop(3600), "");
   ASSERT_EQ(sender_.sends, 6);
   EXPECT_EQ(sender_.last_target, kPlayerTarget);
-  ASSERT_EQ(respond(2050, 200, kPlayingOnB), "");
-  EXPECT_EQ(state_at(2100, "$.active_device_id"), quoted(kDeviceB));
-  EXPECT_EQ(state_at(2100, "$.devices[0].id"), quoted(kDeviceA));
-  EXPECT_EQ(state_at(2100, "$.devices[0].active"), "false");
-  EXPECT_EQ(state_at(2100, "$.devices[1].id"), quoted(kDeviceB));
-  EXPECT_EQ(state_at(2100, "$.devices[1].active"), "true");
-  EXPECT_EQ(state_at(2100, "$.commands.device"),
+  ASSERT_EQ(respond(3700, 200, kPlayingOnB), "");
+  EXPECT_EQ(state_at(3800, "$.active_device_id"), quoted(kDeviceB));
+  EXPECT_EQ(state_at(3800, "$.devices[0].id"), quoted(kDeviceA));
+  EXPECT_EQ(state_at(3800, "$.devices[0].active"), "false");
+  EXPECT_EQ(state_at(3800, "$.devices[1].id"), quoted(kDeviceB));
+  EXPECT_EQ(state_at(3800, "$.devices[1].active"), "true");
+  EXPECT_EQ(state_at(3800, "$.commands.device"),
             R"({"id":1,"kind":"device","state":"done","error":null})");
 }
 
 // AC 3: a volume command for 30 is accepted, queued, sent and done while the
-// level is still 59; the polls that follow at once show 30.
+// level is still 59; bounded forced polls then show 30.
 TEST_F(ConsoleEndToEndTest, VolumeIsAcceptedThenSentThenDoneThenShownByThePlaybackPoll) {
   start_playing();
   ASSERT_EQ(state_at(1250, "$.volume"), R"({"supported":true,"percent":59})");
@@ -1709,16 +1820,21 @@ TEST_F(ConsoleEndToEndTest, VolumeIsAcceptedThenSentThenDoneThenShownByThePlayba
             R"({"id":1,"kind":"volume","state":"done","error":null})");
   EXPECT_EQ(state_at(1800, "$.volume.percent"), "59") << "done is no change yet";
 
-  // The next passes send the device poll, then the playback poll.
-  answer_device_poll(1900);
-  EXPECT_EQ(state_at(1950, "$.volume.percent"), "59");
-  ASSERT_EQ(loop(2000), "");
+  // The forced device and playback polls honor their send-to-send gaps.
+  ASSERT_EQ(loop(3499), "");
+  EXPECT_EQ(sender_.sends, 4);
+  ASSERT_EQ(loop(3500), "");
+  ASSERT_EQ(sender_.sends, 5);
+  EXPECT_EQ(sender_.last_target, kDevicesTarget);
+  ASSERT_EQ(respond(3500, 200, kNoDevices), "");
+  EXPECT_EQ(state_at(3550, "$.volume.percent"), "59");
+  ASSERT_EQ(loop(3600), "");
   ASSERT_EQ(sender_.sends, 6);
   EXPECT_EQ(sender_.last_method, "GET");
   EXPECT_EQ(sender_.last_target, kPlayerTarget);
-  ASSERT_EQ(respond(2050, 200, playing_at_volume(30)), "");
-  EXPECT_EQ(state_at(2100, "$.volume"), R"({"supported":true,"percent":30})");
-  EXPECT_EQ(state_at(2100, "$.commands.volume"),
+  ASSERT_EQ(respond(3700, 200, playing_at_volume(30)), "");
+  EXPECT_EQ(state_at(3800, "$.volume"), R"({"supported":true,"percent":30})");
+  EXPECT_EQ(state_at(3800, "$.commands.volume"),
             R"({"id":1,"kind":"volume","state":"done","error":null})");
 }
 
@@ -1746,10 +1862,9 @@ TEST_F(ConsoleEndToEndTest, ADevicePollGoes10sAfterTheLastAndNoReadSendsAnything
   answer_device_poll(11100);
 }
 
-// AC: with both polls settled by 1200, a Sync at 1300 sends nothing itself;
-// the next passes send the device poll, then the playback poll, long before
-// they were due at 11100 and 3700.
-TEST_F(ConsoleEndToEndTest, ASyncSendsNothingItselfAndBothPollsGoAtOnce) {
+// A Sync at 1300 sends nothing itself. Forced sends honor each kind's 2.5 s
+// gap from its previous send (1000 for devices, 1100 for playback).
+TEST_F(ConsoleEndToEndTest, ASyncSendsNothingItselfAndHonorsBothSendGaps) {
   start_playing();
   clock_.set(1300);
   Response synced(post("/api/sync"));
@@ -1757,24 +1872,31 @@ TEST_F(ConsoleEndToEndTest, ASyncSendsNothingItselfAndBothPollsGoAtOnce) {
   EXPECT_EQ(sender_.sends, 3) << "the handler sent something upstream";
   EXPECT_EQ(commands_.revision(), 0U);
 
-  answer_device_poll(1300);
-  ASSERT_EQ(loop(1300), "");
-  ASSERT_EQ(sender_.sends, 5);
+  ASSERT_EQ(loop(3499), "");
+  EXPECT_EQ(sender_.sends, 3);
+  ASSERT_EQ(loop(3500), "");
+  ASSERT_EQ(sender_.sends, 4);
   EXPECT_EQ(sender_.last_method, "GET");
-  EXPECT_EQ(sender_.last_target, kPlayerTarget);
-  ASSERT_EQ(respond(1400, 200, fixture("player_playing.json")), "");
-
-  // Then the usual timing again: the next playback poll 2.5 s after this one.
-  ASSERT_EQ(loop(3899), "");
+  EXPECT_EQ(sender_.last_target, kDevicesTarget);
+  ASSERT_EQ(respond(3500, 200, kNoDevices), "");
+  ASSERT_EQ(loop(3599), "");
+  EXPECT_EQ(sender_.sends, 4);
+  ASSERT_EQ(loop(3600), "");
   EXPECT_EQ(sender_.sends, 5);
-  ASSERT_EQ(loop(3900), "");
+  EXPECT_EQ(sender_.last_target, kPlayerTarget);
+  ASSERT_EQ(respond(3700, 200, fixture("player_playing.json")), "");
+
+  // The normal playback cadence resumes from the successful response.
+  ASSERT_EQ(loop(6199), "");
+  EXPECT_EQ(sender_.sends, 5);
+  ASSERT_EQ(loop(6200), "");
   EXPECT_EQ(sender_.sends, 6);
   EXPECT_EQ(sender_.last_target, kPlayerTarget);
 }
 
-// AC: a Sync while the playback poll is in flight sends nothing while it is;
-// once Spotify answers, the next pass sends the device poll, and the next
-// playback poll still waits 2.5 s from that answer.
+// A Sync while the playback poll is in flight is absorbed by that poll; once
+// Spotify answers, the device poll proceeds, and playback keeps its normal
+// 2.5 s settle-based cadence.
 TEST_F(ConsoleEndToEndTest, ASyncDuringThePlaybackPollMergesIntoIt) {
   start_playing();  // The next playback poll is due at 3700.
   ASSERT_EQ(loop(3700), "");
@@ -1791,7 +1913,7 @@ TEST_F(ConsoleEndToEndTest, ASyncDuringThePlaybackPollMergesIntoIt) {
   ASSERT_EQ(respond(4000, 200, fixture("player_playing.json")), "");
   answer_device_poll(4000);
   ASSERT_EQ(loop(6499), "");
-  EXPECT_EQ(sender_.sends, 5) << "the Sync cut the playback poll's wait short";
+  EXPECT_EQ(sender_.sends, 5) << "the in-flight poll absorbed the Sync";
   ASSERT_EQ(loop(6500), "");
   EXPECT_EQ(sender_.sends, 6);
   EXPECT_EQ(sender_.last_target, kPlayerTarget);
