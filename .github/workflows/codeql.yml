@@ -3,10 +3,11 @@ name: CodeQL
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
-    branches: [main]
+  schedule:
+    - cron: "17 5 * * 1"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   actions: read
@@ -25,13 +26,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: github/codeql-action/init@bd1677e6543e453c6fa94c1e3b3227af5a7d69d6 # v3.39.6
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: ${{ matrix.language }}
           build-mode: none
           queries: security-and-quality
 
-      - uses: github/codeql-action/analyze@bd1677e6543e453c6fa94c1e3b3227af5a7d69d6 # v3.39.6
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         id: codeql
         with:
           output: codeql-results
@@ -43,8 +44,9 @@ jobs:
         continue-on-error: true
         run: python3 tools/check_codeql_sarif.py codeql-results
 
-      - uses: github/codeql-action/upload-sarif@bd1677e6543e453c6fa94c1e3b3227af5a7d69d6 # v3.39.6
-        if: always()
+      # Fork PRs are scanned and fail on findings, but GitHub grants them read-only tokens.
+      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         with:
           sarif_file: codeql-results
           category: "/language:${{ matrix.language }}"

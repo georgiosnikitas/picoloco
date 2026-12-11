@@ -1240,10 +1240,16 @@ tag to run the [release workflow](../.github/workflows/release.yml). The
 workflow verifies that the tag still identifies the commit it tested and
 fails if a release for the tag already exists before the gate. It repeats
 checks 2 and 3 on GitHub, together with host and browser-console tests and an
-unprovisioned Release and Debug firmware build, and publishes a source-only
-release only when they all pass. It cannot check item 1 or the on-device
-checks below, so do those before you tag. Run it by hand from the Actions tab
+unprovisioned Release and Debug firmware build; it also waits for the CodeQL
+`security-and-quality` scan of that tag. It publishes a source-only release
+only when they all pass. It cannot check item 1 or the on-device checks below,
+so do those before you tag. Run it by hand from the Actions tab
 (`workflow_dispatch`) to get the checks without publishing anything.
+
+CodeQL scans fork pull requests too, but GitHub's read-only fork token cannot
+upload SARIF; findings still fail the check. Secret scanning is a repository
+feature rather than a workflow job, so keep it enabled and confirm the default
+branch has no open alerts in the repository's Security page.
 
 The workflow cannot prevent someone with repository permissions from moving
 or deleting a tag. Configure a GitHub tag ruleset for `v*` before using gated

@@ -78,11 +78,26 @@ class ReleaseGuardTest(unittest.TestCase):
             self.assertFalse(check_release.check_no_existing_release("v1.0.0"))
 
     def test_absent_github_release_is_distinguished_from_api_errors(self) -> None:
-        response = subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="HTTP 404: Not Found")
+        response = subprocess.CompletedProcess(
+            ["gh"],
+            1,
+            stdout="",
+            stderr="HTTP 404: Not Found (https://api.github.com/repos/owner/repo/releases/tags/v1.0.0)",
+        )
         with mock.patch.object(check_release.subprocess, "run", return_value=response):
             self.assertTrue(check_release.check_no_existing_release("v1.0.0"))
 
         response = subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="API unavailable")
+        with mock.patch.object(check_release.subprocess, "run", return_value=response):
+            self.assertFalse(check_release.check_no_existing_release("v1.0.0"))
+
+    def test_repository_not_found_is_not_treated_as_an_absent_release(self) -> None:
+        response = subprocess.CompletedProcess(
+            ["gh"],
+            1,
+            stdout="",
+            stderr="HTTP 404: Not Found (https://api.github.com/repos/owner/missing)",
+        )
         with mock.patch.object(check_release.subprocess, "run", return_value=response):
             self.assertFalse(check_release.check_no_existing_release("v1.0.0"))
 

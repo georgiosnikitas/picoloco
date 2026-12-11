@@ -814,11 +814,12 @@ So that no release is published unless it builds, passes its tests and meets the
 **Given** a tag `v*` is pushed  
 **When** the release workflow runs  
 **Then** it installs the pinned toolchain (checksums verified), runs `ctest --preset host`, and builds the `pico2_w` and `pico2_w_debug` presets without `config.local`, with every post-build budget check  
+**And** it waits for the CodeQL `security-and-quality` scan of the same tag to pass<br>
 **And** it verifies the notice checksums and that no commit holds a firmware binary, `config.local` or `picoloco_config.h`.
 
 **Given** every check passed  
 **When** the workflow publishes  
-**Then** it creates (or keeps) the GitHub release for the tag with generated notes and no attached files, and fails if the release has any attached file.
+**Then** it creates a new GitHub release for the tag with generated notes and no attached files, and fails if a release for that tag already exists before the gate.
 
 **Given** the workflow is started by hand (`workflow_dispatch`)  
 **When** it runs  
@@ -850,7 +851,8 @@ So that real problems stand out the moment they appear.
 
 **When** the `security-and-quality` suite completes for C/C++, JavaScript/TypeScript and Python
 
-**Then** any SARIF finding fails the check, and the SARIF is uploaded for GitHub alert tracking.
+**Then** any SARIF finding fails the check, and the SARIF is uploaded for GitHub alert tracking when the workflow has write permission<br>
+**And** fork pull requests are scanned and fail on findings, but do not upload SARIF because GitHub grants their workflows read-only tokens.
 
 ### Story 2.4: Make the README a short front door
 
@@ -882,7 +884,7 @@ So that it opens like an app.
 **Decision needed (George), options:**
 
 1. **Home-screen lite** — a small web app manifest, one icon and Apple touch meta. iOS Safari's Add to Home Screen opens it standalone; Android and desktop Chrome create a shortcut that opens in a tab. Costs one or two extra requests per page load against the six-connection cap; revisits AI-4's "no favicon request" and UX-DR29.
-2. **Full PWA** — HTTPS on the Pico with a certificate every household browser trusts (private CA installed on each device), plus a service worker. Large: TLS server memory, certificate provisioning, and a reversal of UX-DR29.
+2. **Full PWA** — HTTPS on the Pico with a certificate every household browser trusts (private CA installed on each device). A service worker and offline cache are only needed if offline behavior is separately chosen. Large: TLS server memory, certificate provisioning, and a reversal of UX-DR29.
 3. **Stay as is** — bookmarks only.
 
 **Acceptance Criteria (once an option is chosen):** the chosen option is recorded in UX-DR29 and EXPERIENCE.md; for an installable option, the selected browsers actually install or add the console to the home screen and relaunch it successfully, or for bookmarks-only, the bookmark route is verified; the page-load request count is re-verified against the connection cap with a two-browser reload test; and the console tests are updated to match. Installability and relaunch do not imply offline behavior: service-worker caching and offline acceptance are required only if that separate option is selected.

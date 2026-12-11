@@ -331,6 +331,10 @@ add_test(NAME check_release_guards
 set_tests_properties(check_release_guards PROPERTIES
     ENVIRONMENT "PICOLOCO_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/release_guard_work"
 )
+add_test(NAME release_workflow_gate
+    COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_release_workflow
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools
+)
 add_test(NAME check_codeql_sarif
     COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_check_codeql_sarif
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools

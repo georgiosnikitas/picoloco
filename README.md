@@ -44,6 +44,9 @@ and 4 MB of flash: no extra computer, no cloud relay, and no false success
    python3 tools/auth_helper.py
    ```
 
+   If the Spotify app is in development mode, add your Premium account under
+   the app's User Management in the developer dashboard.
+
 2. **Build and flash.** Connect the Pico over USB and run:
 
    ```sh
@@ -87,9 +90,11 @@ checks a running Pico on the LAN, including a 48-hour soak and the watchdog
 
 Push a tag such as `v1.0.0` to release. The
 [release workflow](.github/workflows/release.yml) runs the host tests,
-builds the Release and Debug firmware without credentials, checks the
-licence notices and that no firmware binary or credential was ever committed,
-then publishes a **source-only** GitHub release; tags with a `-` (such as
+builds the Release and Debug firmware without credentials, requires a passing
+CodeQL security-and-quality scan, checks the licence notices and that no
+firmware binary, `config.local` or `picoloco_config.h` appears in reachable
+history, then publishes a
+**source-only** GitHub release; tags with a `-` (such as
 `v1.0.0-rc.1`) become pre-releases. Run it by hand from the Actions tab for
 the checks alone. Complete the
 [release checklist](docs/reference.md#before-a-release) and the

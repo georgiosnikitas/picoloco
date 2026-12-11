@@ -17,8 +17,8 @@ Make PicoLoco straightforward to build, flash, release and understand: provide a
 ## Requirements & Constraints
 
 - Deployment must configure/build the appropriate firmware preset and flash a connected Pico 2 W; a failed build or missing UF2/tool must stop safely with a useful error. Support Debug builds and flashing the last build without rebuilding.
-- A `v*` tag must pass host tests, unprovisioned Release and Debug firmware builds, all existing post-build budget/layering/dependency gates, notice checksums, and checks that prohibited generated or secret-bearing files are not committed. Only then publish a GitHub release with generated notes and no attachments. Manual runs check without publishing.
-- Keep CodeQL and secret scanning at zero open findings on the default branch. Fix findings in code without weakening test coverage; new scripts and workflows must add none.
+- A `v*` tag must pass host tests, unprovisioned Release and Debug firmware builds, all existing post-build budget/layering/dependency gates, notice checksums, and checks that prohibited generated or secret-bearing files are not committed. The release job must also wait for the `security-and-quality` CodeQL scan of that tag. Only then publish a GitHub release with generated notes and no attachments. Manual runs check without publishing.
+- Keep CodeQL and secret scanning at zero open findings on the default branch. Run CodeQL's `security-and-quality` suite for C/C++, JavaScript/TypeScript, and Python on all PRs, `main`, and release tags; fail CI on any SARIF result and upload SARIF when the workflow has write permission. Fork PRs are still scanned and fail on findings but cannot upload SARIF with GitHub's read-only token. Verify repository-level secret scanning in GitHub. Fix findings in code without weakening test coverage; new scripts and workflows must add none.
 - README should briefly explain the project, hardware/features, provisioning/build/flash/test/release paths, documentation links and license. Put detailed operating instructions in `docs/reference.md`; keep requirements and architecture decisions in planning documents.
 - Never commit or publish firmware binaries, `config.local`, or generated configuration headers. CI builds must work without provisioned secrets.
 
@@ -32,7 +32,7 @@ Make PicoLoco straightforward to build, flash, release and understand: provide a
 ## UX & Interaction Patterns
 
 - Deployment should replace extension-UI steps and manual BOOTSEL entry when PicoLoco is already running. README quick-start instructions should lead newcomers through provisioning, building, flashing, testing and release guidance, with links for detail.
-- Story 2.5 is a decision, not an implementation commitment. Options are home-screen-lite, a full PWA, or bookmarks only. Plain-HTTP LAN hosting does not provide the trusted HTTPS context required by a full PWA; extra manifest/icon requests also consume the Pico's six-connection capacity. Once George chooses, record the decision in UX-DR29 and EXPERIENCE.md, recheck page-load requests against the connection cap with a two-browser reload test, and align console tests.
+- Story 2.5 is a decision, not an implementation commitment. Options are home-screen-lite, a full PWA, or bookmarks only. Plain-HTTP LAN hosting does not provide the trusted HTTPS context required for installation; service-worker/offline behavior is a separate choice. Extra manifest/icon requests also consume the Pico's six-connection capacity. Once George chooses, record the decision in UX-DR29 and EXPERIENCE.md, recheck page-load requests against the connection cap with a two-browser reload test, and align console tests.
 
 ## Cross-Story Dependencies
 

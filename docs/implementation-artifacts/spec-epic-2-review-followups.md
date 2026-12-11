@@ -67,3 +67,36 @@ context:
 
 ## Implementation Notes
 
+- The release workflow reuses the CodeQL workflow and waits for its successful `security-and-quality` scan before publishing.
+- The CodeQL workflow scans pull requests from all target branches. Fork pull requests still fail on findings, but SARIF upload is skipped because GitHub gives fork workflows read-only tokens.
+- Secret scanning is a GitHub repository feature, not a workflow job; the release reference now says where to verify its open-alert count.
+- A workflow-level test now asserts that publishing depends on both release verification and CodeQL.
+- GitHub's hosted CodeQL scan and alert closure remain pending a push; no firmware build or physical flash was run because `config.local` was present.
+- The implementation agent created local commit `6720b342d20347bfa8f3349322f1542d7e99acea`; it has not been pushed or rewritten.
+
+## Verification
+
+- Earlier full host suite: 595/595 tests passed with browser-console tests required.
+- Latest focused CTest selection: 5/5 passed, including release guards, workflow dependency, SARIF checks, console registration, and browser-console tests.
+- Direct release-guard and workflow tests: 7/7 passed.
+- Release-history scan found no prohibited paths; both workflow files passed YAML parsing; `git diff --check` passed.
+- `actionlint` was unavailable in the final environment (neither its executable nor Go was installed).
+- Hosted CodeQL, GitHub alert closure, firmware builds, and physical flashing remain unverified.
+
+## Review Triage Log
+
+| Reviewer finding | Verdict | Evidence and route |
+|---|---|---|
+| Blind hunter: CodeQL only ran on PRs targeting `main`. | patch | Removed the base-branch filter; workflow now scans pull requests to any branch. |
+| Blind hunter: fork PR SARIF is not uploaded. | low | Verified: GitHub's fork token is read-only, so upload is intentionally skipped while the SARIF check still fails on findings. Documented the limitation in the workflow, planning artifacts, and release reference; routed to patch as a documentation correction. |
+| Blind hunter: secret-scanning status was not described or checked. | patch | Secret scanning is a repository-level GitHub feature, not a workflow job. Added an explicit Security-page verification step to the release reference. |
+| Blind hunter: README overstated its history scan as checking any credential ever committed. | patch | Narrowed the claim to the exact firmware/configuration paths inspected by `check_release.py`. |
+| Blind hunter: an unexpected asset can remain on a release after the post-create check fails. | false | `gh release create` is called without asset arguments, and pre-existing releases are rejected before publishing. The only remaining trigger is a concurrent external repository writer, outside the workflow's normal path. |
+| Blind hunter: Epic 2 said an existing release may be kept although the guard rejects one. | patch | Updated Story 2.2 to require a new release and to fail when one already exists before the gate. |
+| Blind hunter: the PRD's out-of-scope text contradicted one-command deployment. | patch | Updated the scope statement to identify the one-command script as the local deployment route. |
+| Blind hunter: README omitted the Spotify development-mode user allowlist step. | patch | Added the User Management instruction to the provisioning quick start; the detailed reference remains linked. |
+| Blind hunter: any diagnostic containing “not found” could be mistaken for an absent release. | patch | The guard now accepts only an explicit “release not found” or a 404 for the tag-specific release endpoint; added a repository-404 regression test. |
+| Blind hunter: flash failures only report a generic picotool status. | false | `subprocess.run` inherits picotool's stdout/stderr, so the device-specific diagnostic is already shown before the wrapper's exit-status message. |
+| Edge-case hunter: fork PR findings fail CI but are not uploaded as code-scanning alerts. | low | Same platform constraint as the blind-hunter finding above; retained the safe read-only-token behavior and documented its effect. |
+| Verification-gap reviewer: release could publish without waiting for CodeQL if the dependency regressed. | medium | Added `release_workflow_gate`, which asserts the `release` job depends on both `verify` and `codeql`; the test passed in CTest. |
+

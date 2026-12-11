@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 PROHIBITED_PATH = re.compile(
     r"(?:\.(?:uf2|elf|bin|hex)$)|(?:^|/)(?:config\.local|picoloco_config\.h)$",
@@ -82,7 +83,10 @@ def check_no_existing_release(tag: str) -> bool:
         print(f"release: release {tag} already exists; refusing to treat it as gated", file=sys.stderr)
         return False
     diagnostic = result.stderr.lower()
-    if "not found" in diagnostic or "http 404" in diagnostic:
+    release_path = f"/releases/tags/{quote(tag, safe='')}".lower()
+    if "release not found" in diagnostic or (
+        "http 404: not found" in diagnostic and release_path in diagnostic
+    ):
         return True
     print(f"release: could not check whether release {tag} exists: {result.stderr.strip()}", file=sys.stderr)
     return False
