@@ -23,6 +23,16 @@ It is a hobby project about fitting a rich, honest console into 520 KB of RAM
 and 4 MB of flash: no extra computer, no cloud relay, and no false success
 (a command is shown as done only once Spotify's own state confirms it).
 
+## Gallery
+
+### PicoLoco console
+
+![Screenshot of the PicoLoco Spotify remote in a browser](images/Picoloco.jpeg)
+
+### Hardware
+
+![The Raspberry Pi Pico 2 W board that hosts PicoLoco](images/raspberry-pi-pico-2-w.jpg)
+
 ## Features
 
 - Now playing with cover art (or a generated cover), progress and status
