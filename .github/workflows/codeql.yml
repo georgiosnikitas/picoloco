@@ -49,6 +49,8 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
           queries: security-and-quality
+          # CodeQL 2.27.6 aborts finalizing a C/C++ database when its TRAP cache is empty.
+          trap-caching: false
 
       - name: Build the host tests and the unprovisioned firmware
         if: matrix.build-mode == 'manual'
