@@ -53,7 +53,7 @@ flowchart LR
 
 - **Binds:** all networking, FR-9, FR-11–FR-13, NFR-1
 - **Prevents:** linking two TCP/IP stacks (lwIP plus Mongoose's built-in stack) or two TLS libraries, which would double RAM and give two sources of truth for sockets.
-- **Rule:** Vendor Mongoose 7.24 (`mongoose.c`/`mongoose.h`) under `third_party/mongoose/`. The only allowed settings are in `src/adapters/mongoose_config.h`: `MG_ARCH=MG_ARCH_PICOSDK`, `MG_ENABLE_TCPIP=1`, `MG_ENABLE_DRIVER_PICO_W=1`, `MG_ENABLE_LWIP=0`, `MG_TLS=MG_TLS_BUILTIN`, `MG_OTA=MG_OTA_NONE`, `MG_ENABLE_PACKED_FS=1`. Do not link `pico_cyw43_arch_lwip_*`, `pico_lwip*` or `pico_mbedtls`; link only what Mongoose's Pico W driver requires: `pico_cyw43_driver`, `pico_cyw43_arch_none` and `pico_rand`. Parse and generate JSON with `mg_json_get_*` and `mg_snprintf`/`mg_print_esc`; add no other JSON library. The firmware is GPLv2-encumbered: the repository's `LICENSE`/`README` must say so before the first release.
+- **Rule:** Vendor Mongoose 7.24 (`mongoose.c`/`mongoose.h`) under `third_party/mongoose/`. The only allowed settings are in `src/adapters/mongoose_config.h`: `MG_ARCH=MG_ARCH_PICOSDK`, `MG_ENABLE_TCPIP=1`, `MG_ENABLE_DRIVER_PICO_W=1`, `MG_ENABLE_LWIP=0`, `MG_TLS=MG_TLS_BUILTIN`, `MG_OTA=MG_OTA_NONE`, `MG_ENABLE_PACKED_FS=1`. Do not link `pico_cyw43_arch_lwip_*`, `pico_lwip*` or `pico_mbedtls`; link only what Mongoose's Pico W driver requires: `pico_cyw43_driver`, `pico_cyw43_arch_none` and `pico_rand`. Parse and generate JSON with `mg_json_get_*` and `mg_snprintf`/`mg_print_esc`; add no other JSON library. The exception is JSON string escape decoding in `src/adapters/spotify/json_text.cpp`: it decodes string tokens without `mg_json_get_str` (which allocates) or `mg_json_unescape` (which mishandles `\u` escapes). The firmware is GPLv2-encumbered: the repository's `LICENSE`/`README` must say so before the first release.
 
 ### AD-2 — One thread, one event loop, no blocking
 
@@ -65,7 +65,7 @@ flowchart LR
 
 - **Binds:** FR-1, FR-5, FR-9, FR-13, NFR-3
 - **Prevents:** every open browser multiplying Spotify traffic and triggering rate limits, and two browsers seeing different truths.
-- **Rule:** `core::PlaybackModel` is the only owner of playback and device state. Its only writer is `core::Poller`, which issues `GET /v1/me/player?market=from_token&additional_types=track` about 2.5 s after the previous poll settles, `GET /v1/me/player/devices` every 10 s, and both immediately after any command reaches Spotify or a Sync request arrives. Polls never overlap; Sync merges into a poll already in flight. The poller pauses when no browser has called `/api/state` for 60 s and resumes on the next call. Browser reads (`GET /api/state`) are served from the cache and **never** trigger an upstream request directly.
+- **Rule:** `core::PlaybackModel` is the only owner of playback and device state. Its only writer is `core::Poller`, which issues `GET /v1/me/player?market=from_token&additional_types=track` about 2.5 s after the previous poll settles and `GET /v1/me/player/devices` every 10 s. A poll is requested for both kinds when a command is accepted by Spotify or a Sync request arrives, subject to a 2.5 s minimum send gap per poll kind and any active Spotify `Retry-After`; repeated requests coalesce and an in-flight poll absorbs them. Polls never overlap. The poller pauses when no browser has called `/api/state` for 60 s and resumes on the next call. Browser reads (`GET /api/state`) are served from the cache and **never** trigger an upstream request directly.
 
 ### AD-4 — Commands are accepted, queued and confirmed only by later state
 
@@ -85,11 +85,13 @@ flowchart LR
 | `POST /api/play` · `/api/pause` · `/api/next` · `/api/prev` | `202` | `transport` class |
 | `POST /api/volume?percent=0..100` | `202` | `volume` class |
 | `POST /api/device?id=<spotify device id>` | `202` | `device` class |
-| `POST /api/sync` | `202 {"v":1}` | Asks the poller for an immediate poll (AD-3) |
+| `POST /api/sync` | `202 {"v":1}` | Requests polls subject to AD-3's minimum-gap and rate-limit rules |
 | `GET /api/diag` | `200` | Diagnostics from AD-10; redacted by construction |
 | `GET /*` | `200` | Packed console assets (AD-9) |
 
 Snapshot fields: `status` is one of `starting|unprovisioned|offline|spotify_unavailable|auth_expired|rate_limited|idle|no_active_device|paused|playing`. `offline` means the Pico has no internet path (DNS, SNTP or TCP fails); `spotify_unavailable` means Spotify returned a `5xx` or timed out. A Pico the browser can't reach at all is detected client-side. When `status` is `idle` or `no_active_device`, `track` is `null` and `progress_ms` is `0`. The rest are `seq` (increments on every model change), `age_ms` (milliseconds since the last successful `/me/player` response was received; device-only refreshes do not reset it), `retry_after_s`, `track{title,artist,cover_url,duration_ms}|null`, `progress_ms`, `active_device_id|null`, `volume{supported,percent|null}`, `devices[{id,name,type,active,restricted,supports_volume}]` and `commands` (AD-4). The console shows progress as `min(duration_ms, progress_ms + (status==playing ? age_ms + time since this response arrived : 0))`. Errors use `{"v":1,"error":{"code":"UPPER_SNAKE","message":"plain text","retry_after_s"?}}` with this mapping: `400 BAD_REQUEST`, `404 NO_ACTIVE_DEVICE`, `409 RESTRICTED_DEVICE|VOLUME_UNSUPPORTED`, `429 RATE_LIMITED` (plus a `Retry-After` header), and `503 UNPROVISIONED|OFFLINE|AUTH_EXPIRED|STARTING`. Upstream failures after acceptance appear only in `commands.<class>.error`, using the same `{code,message}` shape and the codes `UPSTREAM_TIMEOUT`, `UPSTREAM_REJECTED`, `NO_ACTIVE_DEVICE`, `RESTRICTED_DEVICE`, `VOLUME_UNSUPPORTED`, `RATE_LIMITED`, `AUTH_EXPIRED` and `OFFLINE`. The UX spines' references to `204`/`404` describe these statuses and codes, not HTTP statuses of `/api/state`. Changing a field means bumping `v`.
+
+Trust boundary: Mutating console API `POST`s require `X-PicoLoco-Request: 1`; missing-marker requests and `OPTIONS` preflights for those routes receive an empty `403` with no CORS approval before any side effect. A cross-origin browser's simple POST can reach the server but is rejected without executing the command; adding the marker requires a preflight that the server does not approve. The marker is public and is not authentication, and does not stop non-browser LAN clients. The LAN remains the access boundary.
 
 ### AD-6 — Credentials, tokens and secrets
 
@@ -145,7 +147,7 @@ Snapshot fields: `status` is one of `starting|unprovisioned|offline|spotify_unav
 | --- | --- |
 | Language | C++20 for firmware and host. The only C is vendored Mongoose and the generated packed-FS file. |
 | Naming | Types `PascalCase`; functions and variables `snake_case`; constants `kPascalCase`; files `snake_case.{hpp,cpp}`; one primary type per file. |
-| Error handling | No exceptions. Fallible functions return `core::Result<T>` (a value or a `core::Error{code, message}`). `Error::code` uses the AD-5 `UPPER_SNAKE` vocabulary. |
+| Error handling | No exceptions. Core operations that report API failures return `std::optional<core::ApiError>`: empty means no error, and a value is the AD-5 error code. `core::ApiError` values map to the AD-5 `UPPER_SNAKE` vocabulary. |
 | Time | `uint64_t` monotonic milliseconds from `ports::Clock::now_ms()` for all deadlines. Wall time (SNTP) is used only by TLS validation. |
 | Spotify IDs | Spotify device IDs are opaque strings, compared exactly and never parsed. The active device is re-read from each snapshot, because Spotify device IDs can change. |
 | Config | Keys are the `config.local` names (`WIFI_SSID`, `WIFI_PASSWORD`, `SPOTIFY_CLIENT_ID`, `SPOTIFY_REFRESH_TOKEN`). Read only through `ports::ConfigStore`; a rotated refresh token is written only through `ports::ConfigWriter`. |

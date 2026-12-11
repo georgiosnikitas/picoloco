@@ -30,7 +30,7 @@
 # - Retrospective appends its action items to action_items; the status view surfaces open ones
 
 generated: 11-29-2026 22:25
-last_updated: 12-07-2026 22:08
+last_updated: 12-11-2026 21:18
 project: picoloco
 project_key: NOKEY
 tracking_system: file-system
@@ -83,9 +83,9 @@ action_items:
     ref: "docs/implementation-artifacts/epic-1-retro-2026-12-07.md"
   - id: "epic-1-retro-item-4-harden-console-server"
     epic: 1
-    action: "Before the first release, refuse cross-origin console POSTs, add a minimum
-      gap for Sync-triggered polls, and fix the connection cap if the reload stress
-      test fails (R5, R12, R4)"
+    action: "R5 (cross-origin POST guard) and R12 (forced-poll gap) implemented in
+      commit 3d2081e48a4a765ba44f0ac893adda508f275f2c; re-run the Pico reload stress
+      test for R4 and implement a fix before release if it reproduces"
     owner: "George, then bmad-build"
     status: open
     ref: "docs/implementation-artifacts/epic-1-retro-2026-12-07.md"
@@ -103,7 +103,7 @@ action_items:
       AD-1 JSON exception, cross-origin trust boundary) and the story 1.8 AC wording
       (F3, F4, R5, R18)"
     owner: "George"
-    status: open
+    status: done
     ref: "docs/implementation-artifacts/epic-1-retro-2026-12-07.md"
   - id: "epic-1-retro-item-7-commit-signing"
     epic: 1
