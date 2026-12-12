@@ -27,7 +27,7 @@ and 4 MB of flash: no extra computer, no cloud relay, and no false success
 
 ### PicoLoco console
 
-![Screenshot of the PicoLoco Spotify remote in a browser](images/Picoloco.jpeg)
+![Screenshot of the PicoLoco Spotify remote in a browser](images/picolo.jpeg)
 
 ### Hardware
 
