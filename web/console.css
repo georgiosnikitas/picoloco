@@ -386,7 +386,7 @@ body {
 .screw.br { bottom: 9px; right: 9px; }
 
 /* ==========================================================================
-   Header: the brand and the theme pill
+   Header: the brand, the coffee link and the theme pill
    ========================================================================== */
 .hw-header {
   display: flex;
@@ -439,8 +439,17 @@ body {
   stroke: none;
 }
 
-/* The theme pill: 36px tall to the eye, and 44px to a finger through the
+/* The coffee link and the theme pill sit together at the header's end. */
+.header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+/* The pills: 36px tall to the eye, and 44px to a finger through the
    invisible ::before. */
+.coffee-pill,
 .theme-pill-btn {
   position: relative;
   display: inline-flex;
@@ -458,20 +467,22 @@ body {
   box-shadow: var(--control-shadow);
   transition: transform var(--motion-press) var(--ease-tactile), border-color var(--motion-hover) ease, background var(--motion-hover) ease;
   user-select: none;
-  margin-left: auto;
 }
 
+.coffee-pill::before,
 .theme-pill-btn::before {
   content: "";
   position: absolute;
   inset: -5px -1px;
 }
 
+.coffee-pill:hover,
 .theme-pill-btn:hover {
   background: var(--glass-control-hover);
   border-color: var(--lavender);
 }
 
+.coffee-pill:active,
 .theme-pill-btn:active {
   transform: translateY(1px) scale(0.97);
 }
@@ -479,6 +490,26 @@ body {
 .theme-pill-btn svg {
   color: var(--theme-icon);
   flex-shrink: 0;
+}
+
+.coffee-pill {
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.coffee-pill svg {
+  color: var(--peach-text);
+  flex-shrink: 0;
+}
+
+/* On the narrowest phones the cup alone stands for the link; its
+   aria-label still names it. */
+@media (max-width: 420px) {
+  .coffee-pill-label {
+    display: none;
+  }
 }
 
 /* Both icons are in the markup; each theme shows its own: the moon in

@@ -629,8 +629,10 @@ Missing-marker `POST`s and `OPTIONS` preflights to mutating routes get an
 empty `403` with no CORS permission; other unsupported methods keep their
 usual `404`.
 
-At the top of the console, the header shows the PicoLoco name and the theme
-button. Above the cover, a status light sits before the `Now Playing` or
+At the top of the console, the header shows the PicoLoco name, a "Buy me a
+coffee" link (to the author's Buy Me a Coffee page, in a new tab; just the
+cup on screens 420 px wide or less) and the theme button. Above the cover, a
+status light sits before the `Now Playing` or
 `Paused` label and repeats what the lines under the cover say in words (see
 below): green and pulsing while a track plays; peach before the first state,
 while the Pico is `starting`, while playback is paused, and while Spotify
@@ -1213,8 +1215,8 @@ come from two icon sets. From
 MIT License: volume-1, volume-2, volume-x, skip-back, skip-forward and
 chevron-down on the page, and monitor, smartphone, speaker, cast and lock on
 the device cards. From [Lucide](https://github.com/lucide-icons/lucide), by
-Lucide Icons and Contributors, under the ISC License: pause, bug, moon and
-sun. Their notices are [`LICENSES/Feather-MIT.txt`](../LICENSES/Feather-MIT.txt)
+Lucide Icons and Contributors, under the ISC License: pause, bug, moon,
+sun and coffee. Their notices are [`LICENSES/Feather-MIT.txt`](../LICENSES/Feather-MIT.txt)
 and [`LICENSES/Lucide-ISC.txt`](../LICENSES/Lucide-ISC.txt), each project's
 `LICENSE` file copied unmodified.
 

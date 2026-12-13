@@ -5743,7 +5743,8 @@ test("the console loads nothing from outside the Pico", () => {
   ]);
   for (const name of files) {
     if (name === "picoloco-icon.png") continue;
-    const text = readFileSync(new URL(name, WEB_DIR), "utf8");
+    // A link the user follows loads nothing; only anchors may point outside.
+    const text = readFileSync(new URL(name, WEB_DIR), "utf8").replace(/<a\b[^>]*>/g, "");
     assert.doesNotMatch(text, external, name);
     assert.doesNotMatch(text, /serviceWorker|prefers-color-scheme/, name);
   }
@@ -5934,6 +5935,7 @@ test("the controls come in index.html in reading order, with no positive tabinde
     .filter(([, name, attributes]) => ["a", "button", "input", "select", "textarea"].includes(name) || /\stabindex="/.test(attributes))
     .map(([, , attributes]) => attributes.match(/\sid="([^"]+)"/)?.[1]);
   assert.deepEqual(focusable, [
+    "lnkBuyCoffee",
     "btnThemeToggle",
     "btnPrev",
     "btnPlayPause",
@@ -6064,6 +6066,17 @@ test("the page has lang=en, one main and a single h1", () => {
   for (const id of ELEMENT_IDS) {
     assert.match(html, new RegExp(`id="${id}"`), id);
   }
+});
+
+test("the header's coffee link opens Buy Me a Coffee in a new tab, sending no opener or referrer", () => {
+  const html = readFileSync(new URL("index.html", WEB_DIR), "utf8");
+  const link = html.match(/<a [^>]*id="lnkBuyCoffee"[^>]*>/)?.[0] ?? "";
+  assert.match(link, /\shref="https:\/\/buymeacoffee\.com\/georgiosnikitas"/);
+  assert.match(link, /\starget="_blank"/);
+  assert.match(link, /\srel="noopener noreferrer"/);
+  assert.match(link, /\saria-label="Buy me a coffee \(opens in a new tab\)"/);
+  const header = html.slice(html.indexOf('<header class="hw-header">'), html.indexOf("</header>"));
+  assert.ok(header.includes('id="lnkBuyCoffee"'), "in the header");
 });
 
 test("the page's policy keeps it local and sends no referrer", () => {

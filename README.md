@@ -11,6 +11,7 @@
 [![Integration: Spotify Web API](https://img.shields.io/badge/Integration-Spotify%20Web%20API-1db954)](docs/reference.md#spotify-access)
 [![Project code license: MIT](https://img.shields.io/badge/Project%20code-MIT-blue)](LICENSE)
 [![Firmware binaries: GPLv2-encumbered](https://img.shields.io/badge/Firmware%20binaries-GPLv2--encumbered-orange)](#license)
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-support-ffdd00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/georgiosnikitas)
 
 PicoLoco turns a bare **Raspberry Pi Pico 2 W** into a Spotify remote for
 your home network. The Pico joins your Wi-Fi, talks to the Spotify Web API
@@ -146,6 +147,11 @@ the checks alone. Complete the
 hold your Wi-Fi password and Spotify refresh token: never commit or share
 them. The console has no login; your LAN is the access boundary, and
 everyone on it shares control of the account.
+
+## Support
+
+PicoLoco is a hobby project. If it makes your evenings a little better,
+you can [buy me a coffee](https://buymeacoffee.com/georgiosnikitas). ☕
 
 ## License
 
